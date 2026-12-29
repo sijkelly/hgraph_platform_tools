@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from hgraph_api.app import create_app
+from tests.credit_lines import grant_credit
 from hgraph_api.services import tenancy, tokens
 from hgraph_api.services.tenancy import database_schema, tenant_id
 from hgraph_api.services.tokens import OIDC, TokenError, TokenVerifier
@@ -154,6 +155,7 @@ def _tenant_app(tmp_path, url: str, schema: str, name: str) -> TestClient:
     (tmp_path / name).mkdir(exist_ok=True)
     app.state.database_url = url
     app.state.database_schema = schema
+    grant_credit(with_schema(url, schema))
     return TestClient(app, headers={"X-User-Id": "trader1"})
 
 
@@ -226,6 +228,7 @@ def acme_api(tmp_path, monkeypatch):
     app = create_app()
     app.state.db_dir = str(tmp_path)
     app.state.auth_mode = OIDC
+    grant_credit(str(tmp_path / "credit_data.db"))
     app.state.token_verifier = verifier(tenant_claim="org_id", tenant="acme")
     with TestClient(app) as client:
         yield client

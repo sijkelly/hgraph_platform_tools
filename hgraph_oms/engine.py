@@ -27,6 +27,7 @@ from hgraph import EvaluationMode, run_graph
 
 from hgraph_oms.engine_graph import Envelope, PermissionUpdate, Stop, build_engine_graph
 from hgraph_oms.db import get_database
+from hgraph_oms.exposure import CreditRules
 from hgraph_oms.event_log import append_events, init_event_log, read_events, replay
 from hgraph_oms.trades import TradeTicket, tickets_from_events
 from hgraph_oms.model import CreditPosition, CreditRemoved, OmsInput, OrderMessage, OrderResponse, OrderSnapshot
@@ -44,6 +45,7 @@ class OrderEngine:
     :param db_path: SQLite file path or PostgreSQL URL of the database holding the order event log.
     :param enforce_entitlements: When ``True``, users must hold ``execute_trade``
         (see :meth:`set_permissions`) for their messages to be applied.
+    :param credit_rules: How orders are valued for the credit check, and what happens without a limit.
     :param trade_sink: Called on the graph thread with the trade tickets of each batch's fills,
         after the batch is logged and before callers are answered.  On start it is also given
         the ticket of every fill in the event log, so it must skip trades it has already handled.
@@ -54,11 +56,13 @@ class OrderEngine:
         db_path: str,
         *,
         enforce_entitlements: bool = False,
+        credit_rules: CreditRules = CreditRules(),
         trade_sink: Callable[[tuple[TradeTicket, ...]], object] | None = None,
     ):
         self.db_path = db_path
         self._db = get_database(db_path)
         self.enforce_entitlements = enforce_entitlements
+        self.credit_rules = credit_rules
         self._trade_sink = trade_sink
         self._orders: dict[str, OrderSnapshot] = {}
         self._pending: dict[str, Future] = {}
@@ -150,7 +154,7 @@ class OrderEngine:
         self._push(position)
 
     def clear_credit(self, counterparty: str) -> None:
-        """Tell the graph the counterparty no longer has a credit limit."""
+        """Tell the graph the counterparty is unknown, so that its orders are refused."""
         self._push(CreditRemoved(counterparty=counterparty))
 
     def set_permissions(self, user_id: str, actions: frozenset[str]) -> None:
@@ -253,4 +257,5 @@ class OrderEngine:
             on_output=self._on_output,
             enforce_entitlements=self.enforce_entitlements,
             initial_orders=tuple(self._orders.values()),
+            rules=self.credit_rules,
         )

@@ -24,6 +24,8 @@ from hg_oap.portfolio.portfolio_info import (
 )
 
 from hgraph_api.app import create_app
+from tests.credit_lines import grant_credit
+from hgraph_oms.exposure import CreditRules
 from hgraph_static_admin.credit_store import (
     init_credit_db,
     upsert_credit_limit,
@@ -58,8 +60,15 @@ def db_dir(tmp_path):
 
 
 @pytest.fixture()
-def client(db_dir):
-    """Create a FastAPI TestClient with databases pointed at the temp dir."""
+def client(db_dir, empty_client):
+    """A TestClient whose default counterparty, ACME, has a credit limit."""
+    grant_credit(f"{db_dir}/credit_data.db")
+    return empty_client
+
+
+@pytest.fixture()
+def empty_client(db_dir):
+    """Create a FastAPI TestClient with empty databases in the temp dir."""
     app = create_app()
     app.state.db_dir = db_dir
     # The context manager runs the app's shutdown, which stops the order engine thread
@@ -81,7 +90,7 @@ def seeded_credit_db(db_dir):
             limit_amount=50_000_000.0,
             limit_currency="USD",
             effective_date=date(2025, 1, 1),
-            expiry_date=date(2026, 1, 1),
+            expiry_date=date(2099, 1, 1),
             status=CreditStatus.ACTIVE,
             approved_by="Credit Committee",
             last_review_date=date(2025, 6, 15),
@@ -206,8 +215,8 @@ def test_health(client):
 # ---------------------------------------------------------------------------
 
 
-def test_credit_limits_empty(client):
-    r = client.get("/api/v1/credit/limits")
+def test_credit_limits_empty(empty_client):
+    r = empty_client.get("/api/v1/credit/limits")
     assert r.status_code == 200
     assert r.json() == []
 
@@ -743,9 +752,9 @@ def test_websocket_credit_initial_snapshot(client, seeded_credit_db):
         ws.send_text("close")
 
 
-def test_websocket_credit_empty_db(client):
+def test_websocket_credit_empty_db(empty_client):
     """Test WebSocket with empty database sends empty snapshots."""
-    with client.websocket_connect("/ws/credit") as ws:
+    with empty_client.websocket_connect("/ws/credit") as ws:
         msg1 = json.loads(ws.receive_text())
         assert msg1["type"] == "credit.limits"
         assert msg1["data"] == []
@@ -770,7 +779,7 @@ def _create_order_payload(**overrides):
         "quantity": "50000",
         "unit": "MMBtu",
         "price": "3.45",
-        "counterparty": "",
+        "counterparty": "ACME",
         "delivery_period": "January 2026",
         "order_type": "Limit",
         "portfolio": "GAS-TRADING",
@@ -1000,7 +1009,13 @@ def test_create_order_malformed_is_refused_and_not_recorded(client, overrides, e
     assert client.get("/api/v1/orders").json() == []
 
 
+def _value_market_orders(client):
+    """Configure the reference price a market order needs. Call before the first order."""
+    client.app.state.credit_rules = CreditRules(reference_prices=(("Henry Hub Natural Gas", 3.5),))
+
+
 def test_create_market_order(client):
+    _value_market_orders(client)
     r = client.post("/api/v1/orders", json=_create_order_payload(order_type="Market", price=""))
     assert r.status_code == 201
     assert (r.json()["order_type"], r.json()["price"]) == ("Market", "")
@@ -1085,6 +1100,7 @@ def test_fill_endpoint_records_executions(client):
 
 
 def test_fill_on_market_order_needs_price(client):
+    _value_market_orders(client)
     order_id = _working_order(client, order_type="Market", price="")
 
     assert client.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "100"}).status_code == 400
@@ -1144,6 +1160,8 @@ def test_amend_is_credit_checked(client, seeded_credit_db):
 
 
 def test_orders_survive_api_restart(db_dir):
+    grant_credit(f"{db_dir}/credit_data.db")
+
     def _client():
         app = create_app()
         app.state.db_dir = db_dir
@@ -1195,14 +1213,14 @@ def test_fill_books_a_trade_through_the_pipeline(client, db_dir):
 
 def test_fill_that_cannot_be_booked_is_still_filled_and_reported_as_failed(client):
     """The execution happened, so the order fills; the booking failure is visible, not swallowed."""
-    order_id = _working_order(client, instrument="Unobtainium", counterparty="ACME")
+    order_id = _working_order(client, delivery_period="next winter")
 
     r = client.patch(f"/api/v1/orders/{order_id}", json={"status": "Filled"})
     assert r.json()["status"] == "Filled"
 
     (trade,) = client.get("/api/v1/trades", params={"status": "Failed"}).json()
     assert trade["order_id"] == order_id
-    assert "not in the product reference data" in trade["detail"]
+    assert "Delivery period 'next winter' is not understood" in trade["detail"]
 
 
 def test_fill_id_must_be_safe_for_a_trade_id(client):
@@ -1222,6 +1240,7 @@ def test_booked_trades_are_published_when_a_topic_is_configured(db_dir, monkeypa
         published.append((topic, trade_id, message["tradeHeader"]["tradeHeader"]["parties"][1]))
         arrived.set()
 
+    grant_credit(f"{db_dir}/credit_data.db")
     app = create_app()
     app.state.db_dir = db_dir
     app.state.trade_sender = _send
@@ -1248,6 +1267,7 @@ def test_undelivered_trades_show_as_pending_with_the_error(db_dir, monkeypatch):
         attempted.set()
         raise ConnectionError("broker unavailable")
 
+    grant_credit(f"{db_dir}/credit_data.db")
     app = create_app()
     app.state.db_dir = db_dir
     app.state.trade_sender = _send
@@ -1298,6 +1318,7 @@ def test_engine_enforces_entitlements_behind_the_middleware(db_dir, monkeypatch)
     roles = {"trader1": "Trader"}
     monkeypatch.setattr("hgraph_entitlements.example_code.get_user_role", lambda conn, user_id: roles.get(user_id))
 
+    grant_credit(f"{db_dir}/credit_data.db")
     with TestClient(app) as c:
         allowed = c.post("/api/v1/orders", json=_create_order_payload(), headers={"X-User-Id": "trader1"})
         denied = c.post("/api/v1/orders", json=_create_order_payload(), headers={"X-User-Id": "stranger"})

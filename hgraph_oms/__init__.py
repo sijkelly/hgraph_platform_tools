@@ -3,6 +3,7 @@ hgraph_oms — the order management core.
 
 * :mod:`hgraph_oms.model` — immutable messages, snapshots and responses
 * :mod:`hgraph_oms.state_machine` — order lifecycle transitions (pure)
+* :mod:`hgraph_oms.exposure` — what an order is worth against a credit limit (pure)
 * :mod:`hgraph_oms.pre_trade` — credit and entitlement checks (pure)
 * :mod:`hgraph_oms.order_book` — the hgraph node combining the two
 * :mod:`hgraph_oms.event_log` — append-only SQLite log and replay

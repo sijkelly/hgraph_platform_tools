@@ -18,6 +18,7 @@ from hgraph_api.schemas.orders import (
     NLPParseRequest,
     NLPParseResponse,
     OrderResponse,
+    SubmitOrderRequest,
     TradeBookingResponse,
     UpdateOrderRequest,
 )
@@ -62,9 +63,8 @@ trades_router = APIRouter(prefix="/api/v1/trades", tags=["trades"])
 _FILL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
-def _credit_db_path(request: Request) -> str:
-    db_dir = getattr(request.app.state, "db_dir", ".")
-    return order_db_target(request.app, db_dir, "credit_data.db")
+def _db_path(request: Request, filename: str) -> str:
+    return order_db_target(request.app, getattr(request.app.state, "db_dir", "."), filename)
 
 
 # ---------------------------------------------------------------------------
@@ -77,7 +77,7 @@ def _known_counterparties(request: Request) -> list[str]:
     try:
         from hgraph_static_admin.party_store import get_all_legal_entities, init_party_db
 
-        db = order_db_target(request.app, getattr(request.app.state, "db_dir", "."), "party_data.db")
+        db = _db_path(request, "party_data.db")
         init_party_db(db)
         return [entity.symbol for entity in get_all_legal_entities(db)]
     except Exception as exc:
@@ -143,10 +143,10 @@ def _existing(engine: OrderEngine, order_id: str) -> OrderSnapshot:
 
 def _refresh_credit(request: Request, engine: OrderEngine, counterparty: str) -> None:
     """Give the engine the counterparty's latest credit position. Fails closed."""
-    if not counterparty:
-        return
+    if not counterparty.strip():
+        return  # the engine refuses it
     try:
-        sync_credit(engine, _credit_db_path(request), counterparty)
+        sync_credit(engine, _db_path(request, "credit_data.db"), _db_path(request, "party_data.db"), counterparty)
     except Exception as exc:
         logger.error("Credit check failed for %s: %s (rejecting order)", counterparty, exc)
         raise HTTPException(
@@ -169,7 +169,8 @@ def _refusal_status(reason: str) -> int:
 def _submit(request: Request, engine: OrderEngine, message: OrderMessage) -> EngineResponse:
     """Send a message to the engine and return its response, whether applied or refused."""
     try:
-        sync_permissions(engine, message.user_id)
+        overriding = isinstance(message, (NewOrder, AmendOrder)) and bool(message.credit_override_reason.strip())
+        sync_permissions(engine, message.user_id, overriding_credit=overriding)
     except Exception as exc:
         logger.error("Entitlements lookup failed for %s: %s (denying)", message.user_id, exc)
         raise HTTPException(status_code=503, detail="Entitlements check unavailable — request denied")
@@ -227,26 +228,38 @@ def order_details_from_request(request_body: CreateOrderRequest) -> OrderDetails
     return details
 
 
-def submit_new_order(request: Request, details: OrderDetails, *, order_id: str | None = None) -> OrderResponse:
+def submit_new_order(
+    request: Request, details: OrderDetails, *, order_id: str | None = None, credit_override_reason: str = ""
+) -> OrderResponse:
     """Credit check and submit a new order as the requesting user.
 
+    :param credit_override_reason: Why to go ahead if the counterparty has no credit limit.
     :raises HTTPException: 422 if a pre-trade check refuses it (the order is then on record as
         ``Rejected``), 403 if the user is not entitled, 503 if the engine or a check is unavailable.
     """
     engine = _engine(request)
     _refresh_credit(request, engine, details.counterparty)
-    message = NewOrder(order_id=order_id or new_order_id(), user_id=_user_id(request), details=details)
+    message = NewOrder(
+        order_id=order_id or new_order_id(),
+        user_id=_user_id(request),
+        details=details,
+        credit_override_reason=credit_override_reason,
+    )
     return _apply(request, engine, message)
 
 
 @router.post("", response_model=OrderResponse, status_code=201)
-def create_order(request_body: CreateOrderRequest, request: Request) -> OrderResponse:
+def create_order(request_body: SubmitOrderRequest, request: Request) -> OrderResponse:
     """Submit a new order.
 
     A malformed order is refused with 400 and nothing is recorded.  A well-formed order that
     fails the credit check is recorded as ``Rejected`` and refused with 422.
     """
-    return submit_new_order(request, order_details_from_request(request_body))
+    return submit_new_order(
+        request,
+        order_details_from_request(request_body),
+        credit_override_reason=request_body.credit_override_reason,
+    )
 
 
 @router.get("", response_model=list[OrderResponse])
@@ -288,6 +301,7 @@ def update_order(order_id: str, request_body: UpdateOrderRequest, request: Reque
             user_id=user_id,
             quantity=None if body.quantity is None else _number(body.quantity, "Quantity"),
             price=None if body.price is None else _number(body.price, "Price"),
+            credit_override_reason=body.credit_override_reason,
         )
         _refresh_credit(request, engine, order.details.counterparty)
     elif body.status == OrderStatus.PENDING.value:

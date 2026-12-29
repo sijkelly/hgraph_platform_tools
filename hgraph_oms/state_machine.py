@@ -26,6 +26,7 @@ from hgraph_oms.model import (
     FillOrder,
     NewOrder,
     OrderDetails,
+    OrderFill,
     OrderMessage,
     OrderSnapshot,
     OrderStatus,
@@ -185,6 +186,7 @@ def _fill(current: OrderSnapshot, message: FillOrder, at: datetime | None) -> tu
             filled_quantity=current.details.quantity if done else filled,
             filled_notional=current.filled_notional + message.quantity * message.price,
             fill_ids=current.fill_ids + (message.fill_id,),
+            fills=current.fills + (OrderFill(quantity=message.quantity, price=message.price, at=at),),
         ),
         "",
     )

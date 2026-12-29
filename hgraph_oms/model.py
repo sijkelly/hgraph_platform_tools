@@ -8,7 +8,7 @@ state machine, the hgraph order book graph and the event log.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 
 __all__ = (
@@ -25,6 +25,7 @@ __all__ = (
     "FillOrder",
     "CreditPosition",
     "CreditRemoved",
+    "OrderFill",
     "OrderSnapshot",
     "OrderResponse",
 )
@@ -87,9 +88,14 @@ class OrderMessage(OmsInput):
 
 @dataclass(frozen=True, kw_only=True)
 class NewOrder(OrderMessage):
-    """Create an order. It is pre-trade checked and, if it passes, starts as ``Pending``."""
+    """Create an order. It is pre-trade checked and, if it passes, starts as ``Pending``.
+
+    :param credit_override_reason: Why the order should go ahead although its counterparty has no
+        credit limit.  Ignored if there is a limit; the user must hold ``override_credit``.
+    """
 
     details: OrderDetails
+    credit_override_reason: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -99,10 +105,14 @@ class AcceptOrder(OrderMessage):
 
 @dataclass(frozen=True, kw_only=True)
 class AmendOrder(OrderMessage):
-    """Change the quantity and/or limit price of an open order. ``None`` leaves a field unchanged."""
+    """Change the quantity and/or limit price of an open order. ``None`` leaves a field unchanged.
+
+    :param credit_override_reason: As for :class:`NewOrder`.
+    """
 
     quantity: float | None = None
     price: float | None = None
+    credit_override_reason: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -133,18 +143,41 @@ class FillOrder(OrderMessage):
 
 @dataclass(frozen=True, kw_only=True)
 class CreditPosition(OmsInput):
-    """A counterparty's credit limit and the amount already utilised by booked trades."""
+    """A known counterparty's credit limit and the amount already utilised by booked trades.
+
+    :param limit_amount: The limit, or ``None`` if the counterparty has none.
+    :param status: The limit's status in the credit system; only an ``Active`` limit can be used.
+    :param effective_date: First day the limit can be used, if it has one.
+    :param expiry_date: Last day the limit can be used, if it has one.
+    :param utilized_as_of: The utilisation includes our trades executed up to this time.  ``None``
+        means it is not known to include any.
+    """
 
     counterparty: str
-    limit_amount: float
+    limit_amount: float | None
+    currency: str = "USD"
+    status: str = "Active"
+    effective_date: date | None = None
+    expiry_date: date | None = None
     utilized_amount: float = 0.0
+    utilized_currency: str = "USD"
+    utilized_as_of: datetime | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class CreditRemoved(OmsInput):
-    """The counterparty no longer has a credit limit configured."""
+    """The counterparty is not known: orders for it are refused."""
 
     counterparty: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class OrderFill:
+    """One execution applied to an order. ``at`` is when the order book processed it (UTC)."""
+
+    quantity: float
+    price: float
+    at: datetime | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -164,6 +197,7 @@ class OrderSnapshot:
     filled_quantity: float = 0.0
     filled_notional: float = 0.0
     fill_ids: tuple[str, ...] = ()
+    fills: tuple[OrderFill, ...] = ()
     reason: str = ""
     created_by: str = ""
     updated_by: str = ""
@@ -181,13 +215,6 @@ class OrderSnapshot:
     @property
     def average_price(self) -> float | None:
         return self.filled_notional / self.filled_quantity if self.filled_quantity else None
-
-    @property
-    def open_exposure(self) -> float:
-        """Notional still to be executed; zero for closed orders and market orders."""
-        if not self.is_open or self.details.price is None:
-            return 0.0
-        return self.remaining_quantity * self.details.price
 
 
 @dataclass(frozen=True, kw_only=True)

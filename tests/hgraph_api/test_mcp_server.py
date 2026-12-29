@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hgraph_api.app import create_app
+from tests.credit_lines import grant_credit
 from hgraph_api.mcp_server import OmsApiError, OmsApiTools, build_server
 
 _TRADER = {"X-User-Id": "trader1"}
@@ -28,6 +29,7 @@ def api(tmp_path):
     """The OMS API, called as the agent's own user."""
     app = create_app()
     app.state.db_dir = str(tmp_path)
+    grant_credit(str(tmp_path / "credit_data.db"))
     with TestClient(app, headers={"X-User-Id": "ai-agent"}) as client:
         yield client
 
@@ -104,7 +106,10 @@ def test_agent_can_follow_an_order_through_to_its_trades(api, tools):
 def test_reference_data_tools(tools):
     assert "Henry Hub Natural Gas" in [p["instrument"] for p in tools.list_products()]
     assert tools.list_counterparties() == []
-    assert tools.get_credit("NOLIMIT") == {"counterparty_symbol": "NOLIMIT", "note": "No credit limit is configured"}
+    assert tools.get_credit("NOLIMIT") == {
+        "counterparty_symbol": "NOLIMIT",
+        "note": "No credit utilization is reported",
+    }
 
 
 def test_api_refusals_reach_the_agent_with_the_reason(tools):

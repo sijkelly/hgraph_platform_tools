@@ -1,0 +1,186 @@
+"""Tests for valuing orders and checking them against a credit limit."""
+
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from hgraph_oms.exposure import CreditRules, order_exposure, priced_quantity
+from hgraph_oms.model import CreditPosition, OrderDetails, OrderFill, OrderSnapshot, OrderStatus
+from hgraph_oms.pre_trade import check_credit
+from hgraph_oms.trades import find_product
+
+NOW = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+GAS = OrderDetails(
+    instrument="Henry Hub Natural Gas",
+    side="Buy",
+    quantity=100.0,
+    unit="MMBtu",
+    price=10.0,
+    counterparty="ACME",
+    delivery_period="January 2027",
+)
+POWER = replace(
+    GAS, instrument="PJM Western Hub Power", quantity=1_000.0, unit="MW", price=45.0, delivery_period="Cal 2027"
+)
+LIMIT = CreditPosition(counterparty="ACME", limit_amount=2_000.0)
+
+
+def _order(details=GAS, order_id="NEW", status=OrderStatus.PENDING, **fields) -> OrderSnapshot:
+    return OrderSnapshot(order_id=order_id, details=details, status=status, **fields)
+
+
+def _check(details=GAS, position=LIMIT, others=(), rules=CreditRules(), **kwargs) -> str:
+    return check_credit(_order(details), others, position, rules, at=NOW, **kwargs)
+
+
+# ---------- valuing an order ----------
+
+
+@pytest.mark.parametrize(
+    "instrument,unit,period,expected",
+    [
+        ("Henry Hub Natural Gas", "MMBtu", "", 10.0),  # a volume is already the total
+        ("Henry Hub Natural Gas", "mmbtu/day", "January 2027", 310.0),
+        ("WTI Crude Oil", "barrels", "", 10.0),
+        ("PJM Western Hub Power", "MWh", "", 10.0),
+        ("PJM Western Hub Power", "MW", "Cal 2027", 87_600.0),
+        ("PJM Western Hub Power", "MW", "Cal 2028", 87_840.0),  # leap year
+        ("PJM Western Hub Power", "mw", "Q1 2027", 21_600.0),
+        ("TTF Natural Gas", "MW", "February 2027", 6_720.0),
+    ],
+)
+def test_priced_quantity(instrument, unit, period, expected):
+    assert priced_quantity(10.0, unit, period, find_product(instrument)) == expected
+
+
+@pytest.mark.parametrize(
+    "instrument,unit,period,expected",
+    [
+        ("Henry Hub Natural Gas", "lots", "January 2027", "unit 'lots' cannot be used"),
+        ("Henry Hub Natural Gas", "MW", "January 2027", "unit 'MW' cannot be used"),
+        ("PJM Western Hub Power", "MMBtu", "January 2027", "use MWh, MWh/day or MW"),
+        ("PJM Western Hub Power", "", "January 2027", "a unit is needed"),
+        ("PJM Western Hub Power", "MW", "next winter", "is not understood"),
+        ("PJM Western Hub Power", "MW", "", "Delivery period is required"),
+    ],
+)
+def test_quantity_that_cannot_be_priced(instrument, unit, period, expected):
+    with pytest.raises(ValueError, match=expected):
+        priced_quantity(10.0, unit, period, find_product(instrument))
+
+
+def test_exposure_is_the_open_part_plus_unreported_fills():
+    order = _order(
+        status=OrderStatus.PARTIALLY_FILLED,
+        filled_quantity=60.0,
+        fills=(
+            OrderFill(quantity=40.0, price=9.0, at=NOW - timedelta(hours=2)),
+            OrderFill(quantity=20.0, price=8.0, at=NOW),
+        ),
+    )
+    assert order_exposure(order, CreditRules(), "USD") == 400.0 + 360.0 + 160.0
+    assert order_exposure(order, CreditRules(), "USD", reported_to=NOW - timedelta(hours=1)) == 400.0 + 160.0
+    assert order_exposure(order, CreditRules(), "USD", reported_to=NOW) == 400.0
+    cancelled = replace(order, status=OrderStatus.CANCELLED)
+    assert order_exposure(cancelled, CreditRules(), "USD", reported_to=NOW - timedelta(hours=1)) == 160.0
+
+
+def test_filled_power_is_multiplied_by_hours_too():
+    fill = OrderFill(quantity=1_000.0, price=45.0, at=NOW)
+    order = _order(POWER, status=OrderStatus.FILLED, filled_quantity=1_000.0, fills=(fill,))
+    assert order_exposure(order, CreditRules(), "USD") == 1_000 * 8_760 * 45
+
+
+# ---------- the check ----------
+
+
+@pytest.mark.parametrize(
+    "limit,utilized,other_quantity,expect_pass",
+    [
+        (2_000.0, 0.0, 0.0, True),
+        (1_000.0, 0.0, 0.0, True),  # exactly at the limit is allowed
+        (999.0, 0.0, 0.0, False),
+        (2_000.0, 1_500.0, 0.0, False),
+        (2_000.0, 500.0, 60.0, False),  # other open orders count
+        (2_000.0, 500.0, 50.0, True),
+        (2_000.0, 2_000.0, 0.0, False),
+        (0.0, 0.0, 0.0, False),
+    ],
+)
+def test_check_credit_amounts(limit, utilized, other_quantity, expect_pass):
+    position = replace(LIMIT, limit_amount=limit, utilized_amount=utilized)
+    others = [
+        _order(replace(GAS, quantity=other_quantity), "OTHER"),
+        _order(replace(GAS, quantity=1e9, counterparty="GLOBEX"), "ELSEWHERE"),
+    ]
+    assert (_check(position=position, others=others) == "") is expect_pass
+
+
+def test_power_order_is_refused_on_its_value_over_the_period():
+    reason = _check(POWER, replace(LIMIT, limit_amount=35_000_000.0))
+    assert "Order exposure 394,200,000 USD would breach credit limit for ACME" in reason
+
+
+@pytest.mark.parametrize("rules", [CreditRules(), CreditRules(require_limit=False)])
+def test_unknown_or_missing_counterparty_is_always_refused(rules):
+    override = {"override_reason": "Approved by phone"}
+    assert "Unknown counterparty 'acme'" in _check(
+        replace(GAS, counterparty="acme"), position=None, rules=rules, **override
+    )
+    assert "counterparty is required" in _check(replace(GAS, counterparty=" "), position=None, rules=rules, **override)
+
+
+def test_no_limit_is_refused_unless_overridden_or_not_required():
+    no_limit = replace(LIMIT, limit_amount=None)
+    assert _check(position=no_limit) == "No credit limit is set for ACME"
+    assert _check(position=no_limit, override_reason="Approved by phone") == ""
+    assert _check(position=no_limit, override_reason="Approved", override_failure="not you") == "not you"
+    assert _check(position=no_limit, rules=CreditRules(require_limit=False)) == ""
+
+
+@pytest.mark.parametrize(
+    "changes,expected",
+    [
+        ({"expiry_date": date(2026, 12, 28)}, "expired on 2026-12-28"),
+        ({"expiry_date": date(2026, 12, 29)}, ""),  # the last day still counts
+        ({"effective_date": date(2026, 12, 30)}, "does not start until 2026-12-30"),
+        ({"effective_date": date(2026, 12, 29)}, ""),
+        ({"status": "Suspended"}, "not active (status: Suspended)"),
+        ({"status": "Breach"}, "not active (status: Breach)"),
+        ({"limit_amount": 10.0}, "would breach credit limit"),
+    ],
+)
+def test_limit_must_be_in_force_and_an_override_does_not_lift_it(changes, expected):
+    reason = _check(position=replace(LIMIT, **changes), override_reason="Approved by phone")
+    assert (expected in reason) if expected else reason == ""
+
+
+def test_market_order_needs_a_reference_price():
+    market = replace(GAS, price=None)
+    assert "no reference price for a market order" in _check(market)
+
+    rules = CreditRules(reference_prices=(("henry hub natural gas", 10.0),), market_order_buffer=0.2)
+    assert _check(market, replace(LIMIT, limit_amount=1_200.0), rules=rules) == ""
+    assert "Order exposure 1,200" in _check(market, replace(LIMIT, limit_amount=1_199.0), rules=rules)
+
+
+def test_currencies_are_converted_or_refused():
+    ttf = replace(GAS, instrument="TTF Natural Gas", unit="MWh")
+    assert "no exchange rate is configured from EUR to USD" in _check(ttf)
+    for rates, exposure in (((("EUR/USD", 1.25),), "1,250"), ((("USD/EUR", 0.5),), "2,000")):
+        reason = _check(ttf, replace(LIMIT, limit_amount=1_249.0), rules=CreditRules(fx_rates=rates))
+        assert f"Order exposure {exposure} USD" in reason
+
+    reason = _check(position=replace(LIMIT, utilized_amount=1.0, utilized_currency="GBP"))
+    assert "Credit used by ACME cannot be compared with its limit" in reason
+
+
+def test_unlisted_instrument_is_refused():
+    assert "not in the product reference data" in _check(replace(GAS, instrument="Unobtainium"))
+
+
+def test_existing_order_that_cannot_be_valued_blocks_new_ones_by_name():
+    old = _order(replace(GAS, unit="lots"), "ORD-OLD")
+    assert "Existing order ORD-OLD for ACME cannot be valued" in _check(others=[old])
+    assert _check(others=[replace(old, status=OrderStatus.CANCELLED)]) == ""

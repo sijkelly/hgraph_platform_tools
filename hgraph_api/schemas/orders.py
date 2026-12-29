@@ -5,6 +5,7 @@ from typing import Optional
 from pydantic import BaseModel
 
 __all__ = (
+    "ConfirmProposalRequest",
     "CreateOrderRequest",
     "FillRequest",
     "NLPParseRequest",
@@ -14,6 +15,7 @@ __all__ = (
     "ProposalDecisionRequest",
     "ProposalResponse",
     "ProposeOrderRequest",
+    "SubmitOrderRequest",
     "TradeBookingResponse",
     "UpdateOrderRequest",
 )
@@ -70,6 +72,17 @@ class CreateOrderRequest(BaseModel):
     book: str = ""
 
 
+class SubmitOrderRequest(CreateOrderRequest):
+    """Request to submit an order.
+
+    ``credit_override_reason`` lets an order through for a counterparty that has no credit limit,
+    if the user holds ``override_credit``.  It is kept apart from the order fields so that a
+    proposal cannot carry one: the person confirming gives it.
+    """
+
+    credit_override_reason: str = ""
+
+
 class UpdateOrderRequest(BaseModel):
     """Request to move an order to a new status, or to amend it.
 
@@ -81,7 +94,8 @@ class UpdateOrderRequest(BaseModel):
       total filled quantity after the fill (optional for ``Filled``).  ``fill_price``
       defaults to the order's limit price and is required for a market order.
 
-    Without ``status``, ``quantity`` and/or ``price`` amend an open order.
+    Without ``status``, ``quantity`` and/or ``price`` amend an open order;
+    ``credit_override_reason`` then works as for a new order.
     """
 
     status: Optional[str] = None
@@ -90,6 +104,7 @@ class UpdateOrderRequest(BaseModel):
     quantity: Optional[str] = None
     price: Optional[str] = None
     reason: str = ""
+    credit_override_reason: str = ""
 
 
 class FillRequest(BaseModel):
@@ -169,6 +184,12 @@ class ProposalDecisionRequest(BaseModel):
     """Optional reason when dismissing a proposal."""
 
     reason: str = ""
+
+
+class ConfirmProposalRequest(BaseModel):
+    """Optional credit override when confirming a proposal, as for a new order."""
+
+    credit_override_reason: str = ""
 
 
 class ProposalResponse(BaseModel):

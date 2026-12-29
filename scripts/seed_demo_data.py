@@ -7,7 +7,7 @@ Usage:
 
 import argparse
 import os
-from datetime import date
+from datetime import date, timedelta
 
 from hg_oap.credit.credit_limit import (
     CreditLimit,
@@ -42,7 +42,14 @@ from hgraph_static_admin.portfolio_store import (
     upsert_portfolio,
 )
 from hgraph_entitlements import get_db_connection, initialize_db, update_user_role
-from hgraph_api.services.order_engine import ORDER_EVENTS_DB, details_from_fields, new_order_id, order_db_target
+from hgraph_api.services.credit_rules import credit_rules_from_settings
+from hgraph_api.services.order_engine import (
+    ORDER_EVENTS_DB,
+    details_from_fields,
+    new_order_id,
+    order_db_target,
+    sync_credit,
+)
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.model import NewOrder
 
@@ -163,6 +170,8 @@ def seed(db_dir: str) -> None:
     # -----------------------------------------------------------------------
     print("Seeding credit limits and utilizations...")
     init_credit_db(credit_db)
+    # An expired limit refuses every order, so the demo limits run for a year from today
+    limit_expiry = date.today() + timedelta(days=365)
 
     limits = [
         CreditLimit(
@@ -171,7 +180,7 @@ def seed(db_dir: str) -> None:
             limit_amount=50_000_000.0,
             limit_currency="USD",
             effective_date=date(2025, 1, 1),
-            expiry_date=date(2026, 12, 31),
+            expiry_date=limit_expiry,
             status=CreditStatus.ACTIVE,
             approved_by="Credit Committee",
             last_review_date=date(2025, 6, 15),
@@ -189,7 +198,7 @@ def seed(db_dir: str) -> None:
             limit_amount=200_000_000.0,
             limit_currency="USD",
             effective_date=date(2025, 3, 1),
-            expiry_date=date(2026, 3, 1),
+            expiry_date=limit_expiry,
             status=CreditStatus.ACTIVE,
             approved_by="Risk Board",
         ),
@@ -206,7 +215,7 @@ def seed(db_dir: str) -> None:
             limit_amount=30_000_000.0,
             limit_currency="USD",
             effective_date=date(2025, 1, 1),
-            expiry_date=date(2025, 12, 31),
+            expiry_date=limit_expiry,
             status=CreditStatus.ACTIVE,
             approved_by="Credit Committee",
             last_review_date=date(2025, 9, 1),
@@ -251,6 +260,7 @@ def seed(db_dir: str) -> None:
         CreditUtilization(
             counterparty_symbol="MASSIVEDN",
             utilized_amount=45_000_000.0,
+            utilization_currency="EUR",
             limit_amount=150_000_000.0,
             available_amount=105_000_000.0,
             utilization_percentage=30.0,
@@ -394,7 +404,7 @@ def seed(db_dir: str) -> None:
             "quantity": "200",
             "unit": "MW",
             "price": "45.00",
-            "counterparty": "MASSIVEDN",
+            "counterparty": "GLOBEX",
             "delivery_period": "Q3 2026",
             "order_type": "Limit",
             "portfolio": "POWER-TRADING",
@@ -405,10 +415,10 @@ def seed(db_dir: str) -> None:
             "side": "Buy",
             "quantity": "25000",
             "unit": "MWh",
-            "price": "",
+            "price": "30.00",
             "counterparty": "MASSIVEDN",
             "delivery_period": "Cal 2027",
-            "order_type": "Market",
+            "order_type": "Limit",
             "portfolio": "POWER-TRADING",
             "book": "POWER-BOOK-2",
         },
@@ -425,11 +435,15 @@ def seed(db_dir: str) -> None:
             "book": "GAS-BOOK-1",
         },
     ]
-    engine = OrderEngine(order_db)
+    engine = OrderEngine(order_db, credit_rules=credit_rules_from_settings())
     engine.start()
     try:
         for o in sample_orders:
-            engine.submit(NewOrder(order_id=new_order_id(), user_id="seed", details=details_from_fields(**o)))
+            details = details_from_fields(**o)
+            sync_credit(engine, credit_db, party_db, details.counterparty)
+            response = engine.submit(NewOrder(order_id=new_order_id(), user_id="seed", details=details))
+            if not response.accepted:
+                print(f"  - refused: {response.reason}")
     finally:
         engine.stop()
 

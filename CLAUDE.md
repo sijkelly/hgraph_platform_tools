@@ -166,6 +166,7 @@ hgraph_platform_tools/
 ├── hgraph_oms/                         # Order core (hgraph_api's order endpoints run on it)
 │   ├── model.py                        # Immutable messages, snapshots, responses
 │   ├── state_machine.py                # Lifecycle transitions (pure)
+│   ├── exposure.py                     # What an order is worth against a credit limit (pure)
 │   ├── pre_trade.py                    # Credit and entitlement checks (pure)
 │   ├── order_book.py                   # hgraph compute_node: checks + state machine
 │   ├── db.py                           # Database access: SQLite path or postgresql:// URL

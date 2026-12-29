@@ -6,50 +6,90 @@ order may proceed.  They are given everything they need as arguments, so they
 can be run live inside the order book graph and re-run offline for audit.
 """
 
-from typing import Mapping
+from datetime import datetime
+from typing import Iterable, Mapping
 
-from hgraph_oms.model import CreditPosition, OrderDetails
+from hgraph_oms.exposure import CreditRules, convert, order_exposure
+from hgraph_oms.model import CreditPosition, OrderSnapshot
 
-__all__ = ("EXECUTE_TRADE", "order_notional", "check_credit", "check_entitlement")
+__all__ = ("EXECUTE_TRADE", "OVERRIDE_CREDIT", "check_credit", "check_entitlement")
 
 # Entitlements action required to create or change an order
 EXECUTE_TRADE = "execute_trade"
+# Entitlements action required to trade with a counterparty that has no credit limit
+OVERRIDE_CREDIT = "override_credit"
 
 
-def order_notional(details: OrderDetails, quantity: float | None = None) -> float | None:
-    """Return ``quantity x price`` for the order, or ``None`` for a market order."""
-    if details.price is None:
-        return None
-    return (details.quantity if quantity is None else quantity) * details.price
+def check_credit(
+    order: OrderSnapshot,
+    others: Iterable[OrderSnapshot],
+    position: CreditPosition | None,
+    rules: CreditRules,
+    *,
+    at: datetime,
+    override_reason: str = "",
+    override_failure: str = "",
+) -> str:
+    """Check an order against its counterparty's credit limit.
 
+    What is committed is the utilisation the credit system reports, plus the counterparty's other
+    open orders, plus fills made since that report.  An order that cannot be checked is refused.
+    Buys and sells add up; they are not netted.
 
-def check_credit(details: OrderDetails, position: CreditPosition | None, *, open_exposure: float = 0.0) -> str:
-    """Check the order against the counterparty's credit limit.
-
-    Headroom is the limit minus what booked trades already utilise minus the
-    notional of the counterparty's other open orders, so two orders cannot both
-    spend the same headroom.
-
-    :param position: The counterparty's credit position, or ``None`` if no limit is configured
-        (the order is allowed).
-    :param open_exposure: Notional of the counterparty's other open orders.
+    :param order: The order as it would be if accepted.
+    :param others: Every other order.  Those for other counterparties are ignored.
+    :param position: The counterparty's credit position, or ``None`` if the counterparty is unknown.
+    :param at: When the order is being checked; a limit must be in force on that (UTC) date.
+    :param override_reason: Why the order should go ahead with no limit.  Only applies when the
+        counterparty is known and has no limit; it never lifts a limit that exists.
+    :param override_failure: Why the user may not override, or empty if they may.
     :returns: A rejection reason, or an empty string.
     """
-    if not details.counterparty or position is None:
-        return ""
+    counterparty = order.details.counterparty
+    if not counterparty.strip():
+        return "A counterparty is required for the credit check"
+    if position is None:
+        return f"Unknown counterparty '{counterparty}': use the exact symbol from the counterparty list"
 
-    committed = position.utilized_amount + open_exposure
-    if committed >= position.limit_amount:
-        return (
-            f"Credit limit exceeded for {details.counterparty}: "
-            f"{committed:,.0f} of {position.limit_amount:,.0f} committed"
-        )
+    if position.limit_amount is None:
+        if not rules.require_limit:
+            return ""
+        if override_reason.strip():
+            return override_failure
+        return f"No credit limit is set for {counterparty}"
 
-    notional = order_notional(details)
-    if notional is not None and committed + notional > position.limit_amount:
+    today = at.date()
+    if position.status != "Active":
+        return f"The credit limit for {counterparty} is not active (status: {position.status})"
+    if position.effective_date is not None and today < position.effective_date:
+        return f"The credit limit for {counterparty} does not start until {position.effective_date.isoformat()}"
+    if position.expiry_date is not None and today > position.expiry_date:
+        return f"The credit limit for {counterparty} expired on {position.expiry_date.isoformat()}"
+
+    limit, currency = position.limit_amount, position.currency
+    try:
+        exposure = order_exposure(order, rules, currency, reported_to=position.utilized_as_of)
+    except ValueError as exc:
+        return f"The order cannot be valued for the credit check: {exc}"
+
+    try:
+        committed = convert(position.utilized_amount, position.utilized_currency, currency, rules)
+    except ValueError as exc:
+        return f"Credit used by {counterparty} cannot be compared with its limit: {exc}"
+    for other in others:
+        if other.details.counterparty != counterparty:
+            continue
+        try:
+            committed += order_exposure(other, rules, currency, reported_to=position.utilized_as_of)
+        except ValueError as exc:
+            return f"Existing order {other.order_id} for {counterparty} cannot be valued for the credit check: {exc}"
+
+    if committed >= limit:
+        return f"Credit limit exceeded for {counterparty}: {committed:,.0f} of {limit:,.0f} {currency} committed"
+    if committed + exposure > limit:
         return (
-            f"Order exposure {notional:,.0f} would breach credit limit for {details.counterparty}: "
-            f"{committed:,.0f} of {position.limit_amount:,.0f} already committed"
+            f"Order exposure {exposure:,.0f} {currency} would breach credit limit for {counterparty}: "
+            f"{committed:,.0f} of {limit:,.0f} {currency} already committed"
         )
     return ""
 

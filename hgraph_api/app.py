@@ -15,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from hgraph_api.config import api_config
 from hgraph_api.routers import credit, orders, parties, portfolios, proposals, entitlements, health
 from hgraph_api.middleware.auth import AuthMiddleware
+from hgraph_api.services.credit_rules import credit_rules_from_settings
 from hgraph_api.services.order_engine import stop_order_engine
 from hgraph_api.services.tenancy import tenant_id
 from hgraph_api.services.tokens import HEADER, auth_settings
@@ -73,6 +74,11 @@ def create_app() -> FastAPI:
     # Entitlements enforcement on write endpoints (off by default for dev;
     # when on, errors in the checker fail closed)
     app.state.enforce_entitlements = os.getenv("API_ENFORCE_ENTITLEMENTS", "").lower() in ("1", "true", "yes")
+
+    # How orders are valued for the credit check; a setting that makes no sense stops the start
+    app.state.credit_rules = credit_rules_from_settings()
+    if not app.state.credit_rules.require_limit:
+        logger.warning("CREDIT_REQUIRE_LIMIT=false: orders for counterparties with no credit limit are not checked.")
 
     # Register routers
     app.include_router(health.router)

@@ -8,7 +8,7 @@ import pytest
 
 from hgraph_oms.booking import BOOKED, FAILED, TradeBooker
 from hgraph_oms.engine import OrderEngine
-from hgraph_oms.model import AcceptOrder, FillOrder, NewOrder, OrderDetails
+from hgraph_oms.model import CreditPosition, AcceptOrder, FillOrder, NewOrder, OrderDetails
 from tests.hgraph_oms.test_trades import DETAILS, TICKET
 
 
@@ -22,6 +22,7 @@ def _engine(db, booker=None) -> OrderEngine:
 
 
 def _working_order(engine, order_id="ORD-1", details: OrderDetails = DETAILS) -> None:
+    engine.set_credit(CreditPosition(counterparty=details.counterparty, limit_amount=1_000_000.0))
     assert engine.submit(NewOrder(order_id=order_id, user_id="trader1", details=details)).accepted
     assert engine.submit(AcceptOrder(order_id=order_id, user_id="desk")).accepted
 

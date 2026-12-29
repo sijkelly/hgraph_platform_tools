@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from hgraph_api.app import create_app
+from tests.credit_lines import grant_credit
 from hgraph_api.client_auth import BearerTokenAuth, ClientAuthError, ClientCredentialsAuth, client_auth_from_env
 from hgraph_api.services import tokens
 from hgraph_api.services.tokens import OIDC, TokenError, TokenServiceError, TokenVerifier, auth_settings
@@ -223,6 +224,7 @@ def api(tmp_path, verifier, no_auth_settings):
     app = create_app()
     app.state.db_dir = str(tmp_path)
     app.state.auth_mode = OIDC
+    grant_credit(str(tmp_path / "credit_data.db"))
     app.state.token_verifier = verifier
     with TestClient(app) as client:
         yield client

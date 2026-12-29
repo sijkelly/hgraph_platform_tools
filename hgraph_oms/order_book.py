@@ -7,7 +7,8 @@ or in simulation against recorded inputs with identical results.
 
 Checking and applying happen in one step on purpose: an order that passes the
 credit check reserves its notional immediately, so the next order in the same
-engine cycle sees the reduced headroom.
+engine cycle sees the reduced headroom.  A filled order keeps its credit until
+the credit system reports a utilisation that includes the fill.
 """
 
 from dataclasses import dataclass, field, replace
@@ -16,6 +17,7 @@ from typing import Mapping
 
 from hgraph import STATE, TS, TSB, TSD, TimeSeriesSchema, compute_node
 
+from hgraph_oms.exposure import CreditRules
 from hgraph_oms.model import (
     AmendOrder,
     CreditPosition,
@@ -24,34 +26,20 @@ from hgraph_oms.model import (
     OrderMessage,
     OrderResponse,
     OrderSnapshot,
+    OrderStatus,
 )
-from hgraph_oms.pre_trade import EXECUTE_TRADE, check_credit, check_entitlement
+from hgraph_oms.pre_trade import EXECUTE_TRADE, OVERRIDE_CREDIT, check_credit, check_entitlement
 from hgraph_oms.state_machine import amended_details, apply_message
 
 __all__ = ("OrderBookOutput", "process_messages", "order_book")
 
 
-def _open_exposure(orders: Mapping[str, OrderSnapshot], counterparty: str, *, exclude: str = "") -> float:
-    """Notional of the counterparty's open orders, optionally leaving one order out."""
-    return sum(
-        o.open_exposure for o in orders.values() if o.details.counterparty == counterparty and o.order_id != exclude
-    )
-
-
-def _credit_failure(
-    details: OrderDetails,
-    orders: Mapping[str, OrderSnapshot],
-    credit: Mapping[str, CreditPosition],
-    *,
-    exclude: str = "",
-) -> str:
-    if not details.counterparty:
-        return ""
-    return check_credit(
-        details,
-        credit.get(details.counterparty),
-        open_exposure=_open_exposure(orders, details.counterparty, exclude=exclude),
-    )
+def _reduces(current: OrderSnapshot, details: OrderDetails) -> bool:
+    """Whether amending an order to ``details`` leaves it taking no more credit than it does now."""
+    if details.price is None or current.details.price is None:
+        return details.price is current.details.price and details.quantity <= current.details.quantity
+    remaining = max(details.quantity - current.filled_quantity, 0.0)
+    return remaining * details.price <= current.remaining_quantity * current.details.price
 
 
 def process_messages(
@@ -60,7 +48,9 @@ def process_messages(
     credit: Mapping[str, CreditPosition],
     permissions: Mapping[str, frozenset[str]] | None = None,
     *,
-    at: datetime | None = None,
+    at: datetime,
+    rules: CreditRules = CreditRules(),
+    override_permissions: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[dict[str, OrderSnapshot], tuple[OrderResponse, ...]]:
     """Check and apply a batch of messages in order.
 
@@ -68,7 +58,10 @@ def process_messages(
     :param messages: The messages to process, in arrival order.
     :param credit: Credit position per counterparty symbol.
     :param permissions: Allowed actions per user, or ``None`` when entitlements are not enforced.
-    :param at: Processing time stamped on the orders and responses.
+    :param at: Processing time stamped on the orders and responses, and the date limits must be valid on.
+    :param rules: How orders are valued for the credit check.
+    :param override_permissions: Allowed actions per user, for credit overrides.  These are checked
+        even when ``permissions`` is ``None``: a user not listed cannot override.
     :returns: ``(changed, responses)`` — the orders that changed, and one response per message.
     """
     changed: dict[str, OrderSnapshot] = {}
@@ -78,12 +71,26 @@ def process_messages(
         current = orders.get(message.order_id)
         failure = check_entitlement(message.user_id, EXECUTE_TRADE, permissions)
 
+        proposed: OrderSnapshot | None = None
         if isinstance(message, NewOrder):
-            failure = failure or _credit_failure(message.details, orders, credit)
-        elif isinstance(message, AmendOrder) and current is not None and current.is_open and not failure:
+            proposed = OrderSnapshot(order_id=message.order_id, details=message.details, status=OrderStatus.PENDING)
+        elif isinstance(message, AmendOrder) and current is not None and current.is_open:
             details = amended_details(current.details, message)
-            still_to_fill = replace(details, quantity=max(details.quantity - current.filled_quantity, 0.0))
-            failure = _credit_failure(still_to_fill, orders, credit, exclude=current.order_id)
+            # Taking risk off is always allowed, whatever has happened to the limit
+            if not _reduces(current, details):
+                proposed = replace(current, details=details)
+
+        if isinstance(message, (NewOrder, AmendOrder)):
+            if proposed is not None and not failure:
+                failure = check_credit(
+                    proposed,
+                    (o for o in orders.values() if o.order_id != message.order_id),
+                    credit.get(proposed.details.counterparty),
+                    rules,
+                    at=at,
+                    override_reason=message.credit_override_reason,
+                    override_failure=check_entitlement(message.user_id, OVERRIDE_CREDIT, override_permissions or {}),
+                )
         elif failure:
             # Not entitled: refuse without touching the order
             responses.append(
@@ -127,6 +134,7 @@ def order_book(
     permissions: TSD[str, TS[frozenset[str]]],
     enforce_entitlements: bool = False,
     initial_orders: tuple[OrderSnapshot, ...] = (),
+    rules: CreditRules = CreditRules(),
     _state: STATE[_OrderBookState] = None,
 ) -> TSB[OrderBookOutput]:
     """Check and apply order messages, publishing order snapshots and responses.
@@ -136,18 +144,28 @@ def order_book(
     the engine time of the cycle, so a simulation run reproduces the same timestamps.
 
     :param messages: Batches of order messages.
-    :param credit: Credit position per counterparty symbol.  A counterparty with no entry has no limit.
+    :param credit: Credit position per counterparty symbol.  A counterparty with no entry is
+        unknown and its orders are refused.
     :param permissions: Allowed entitlement actions per user.
     :param enforce_entitlements: When ``True``, every message's user must hold ``execute_trade``.
     :param initial_orders: Orders to start with, e.g. rebuilt from the event log after a restart.
+    :param rules: How orders are valued for the credit check.
     """
     if not _state.seeded:
         _state.seeded = True
         _state.orders.update({o.order_id: o for o in initial_orders})
 
     credit_now = dict(credit.value) if credit.valid else {}
-    permissions_now = (dict(permissions.value) if permissions.valid else {}) if enforce_entitlements else None
+    held = dict(permissions.value) if permissions.valid else {}
 
     at = messages.last_modified_time.replace(tzinfo=timezone.utc)
-    changed, responses = process_messages(_state.orders, messages.value, credit_now, permissions_now, at=at)
+    changed, responses = process_messages(
+        _state.orders,
+        messages.value,
+        credit_now,
+        held if enforce_entitlements else None,
+        at=at,
+        rules=rules,
+        override_permissions=held,
+    )
     return {"orders": changed, "responses": responses}

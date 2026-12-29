@@ -12,11 +12,16 @@ import math
 import os
 import threading
 import uuid
-from typing import Any
+from dataclasses import replace
+from datetime import date, datetime, timezone
+from typing import Any, Iterable
 
 from fastapi import FastAPI
 
+from hg_oap.credit.credit_limit import CreditLimit, CreditLimitType, CreditStatus
+
 from hgraph_api.config import api_config
+from hgraph_api.services.credit_rules import credit_rules_from_settings
 from hgraph_oms.booking import BOOKED, PENDING, TradeBooker, TradeBooking
 from hgraph_oms.delivery import TradePublisher, TradeSender, kafka_trade_sender
 from hgraph_oms.engine import OrderEngine
@@ -123,6 +128,7 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         engine = OrderEngine(
             order_db_target(app, db_dir, ORDER_EVENTS_DB),
             enforce_entitlements=bool(getattr(app.state, "enforce_entitlements", False)),
+            credit_rules=getattr(app.state, "credit_rules", None) or credit_rules_from_settings(),
             trade_sink=trade_sink,
         )
         engine.start()
@@ -290,39 +296,103 @@ def orders_to_dicts(engine: OrderEngine, *, limit: int = 500) -> list[dict[str, 
 # ---------------------------------------------------------------------------
 
 
-def sync_credit(engine: OrderEngine, credit_db: str, counterparty: str) -> None:
+# Orders book as bilateral swaps, so these are the limits that apply to them, widest first.  Cleared,
+# Intraday and Settlement limits cover other risks and never let an order through.
+_APPLICABLE_LIMITS = (CreditLimitType.TOTAL, CreditLimitType.BILATERAL)
+
+
+def _in_force(limit: CreditLimit, today: date) -> bool:
+    return (
+        limit.status is CreditStatus.ACTIVE
+        and (limit.effective_date is None or limit.effective_date <= today)
+        and (limit.expiry_date is None or limit.expiry_date >= today)
+    )
+
+
+def _governing_limit(limits: Iterable[CreditLimit], today: date) -> CreditLimit | None:
+    """Return the limit an order is checked against, or ``None`` if there is none.
+
+    Every applicable limit must be in force, so one that is not governs and gets the order refused.
+    Otherwise the amount is the Total limit if there is one, because the credit system reports one
+    utilisation for the whole counterparty.
+    """
+    by_type = {limit.limit_type: limit for limit in limits}
+    applicable = [by_type[t] for t in _APPLICABLE_LIMITS if t in by_type]
+    lapsed = [limit for limit in applicable if not _in_force(limit, today)]
+    return next(iter(lapsed + applicable), None)
+
+
+def _utilized_as_of(counterparty: str, text: str | None, now: datetime) -> datetime | None:
+    """Return the time a utilisation covers, or ``None`` if it does not say or cannot be believed."""
+    try:
+        as_of = datetime.fromisoformat(text) if text else None
+    except ValueError:
+        as_of = None
+    if as_of is not None and as_of.tzinfo is None:
+        as_of = as_of.replace(tzinfo=timezone.utc)
+    if as_of is None or as_of > now:
+        logger.warning(
+            "Credit utilization for %s has no usable as-of time (%r): counting all fills", counterparty, text
+        )
+        return None
+    return as_of
+
+
+def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty: str) -> None:
     """Publish the counterparty's current credit position from the credit store to the engine.
 
     Call this before submitting a message that is credit checked.  The position and the
     message travel through the same queue in order, so the check sees this position.
 
-    :raises Exception: Whatever the credit store raises; the caller must fail closed.
+    A counterparty that has no limit but is in the party store is published as having no limit;
+    one that is in neither store is unknown to the engine.
+
+    :raises Exception: Whatever the stores raise; the caller must fail closed.
     """
-    from hgraph_static_admin import credit_store
+    from hgraph_static_admin import credit_store, party_store
 
     credit_store.init_credit_db(credit_db)
-    utilization = credit_store.get_credit_utilization(credit_db, counterparty)
-    if utilization is None:
-        engine.clear_credit(counterparty)  # no limit configured
+    now = datetime.now(timezone.utc)
+    limits = credit_store.get_credit_limits_for_counterparty(credit_db, counterparty)
+    limit = _governing_limit(limits, now.date())
+    if limit is None:
+        party_store.init_party_db(party_db)
+        if limits or party_store.get_legal_entity(party_db, counterparty) is not None:
+            engine.set_credit(CreditPosition(counterparty=counterparty, limit_amount=None))
+        else:
+            engine.clear_credit(counterparty)
         return
 
-    if utilization.utilization_percentage >= 90:
-        logger.warning("High credit utilization for %s: %.1f%%", counterparty, utilization.utilization_percentage)
-    engine.set_credit(
-        CreditPosition(
-            counterparty=counterparty,
-            limit_amount=utilization.limit_amount,
-            utilized_amount=utilization.utilized_amount,
-        )
+    position = CreditPosition(
+        counterparty=counterparty,
+        limit_amount=limit.limit_amount,
+        currency=limit.limit_currency.upper(),
+        status=limit.status.value,
+        effective_date=limit.effective_date,
+        expiry_date=limit.expiry_date,
     )
+    # With no report yet nothing is utilised, and all our own fills count
+    utilization = credit_store.get_credit_utilization(credit_db, counterparty)
+    if utilization is not None:
+        if utilization.utilization_percentage >= 90:
+            logger.warning("High credit utilization for %s: %.1f%%", counterparty, utilization.utilization_percentage)
+        position = replace(
+            position,
+            utilized_amount=utilization.utilized_amount,
+            utilized_currency=utilization.utilization_currency.upper(),
+            utilized_as_of=_utilized_as_of(counterparty, utilization.as_of_timestamp, now),
+        )
+    engine.set_credit(position)
 
 
-def sync_permissions(engine: OrderEngine, user_id: str) -> None:
-    """Publish the user's current entitlement actions to the engine, if it enforces them.
+def sync_permissions(engine: OrderEngine, user_id: str, *, overriding_credit: bool = False) -> None:
+    """Publish the user's current entitlement actions to the engine, if they will be checked.
+
+    They are when the engine enforces entitlements, and always for a credit override.
 
     :raises Exception: Whatever the entitlements store raises; the caller must fail closed.
     """
-    if not engine.enforce_entitlements:
+    if not engine.enforce_entitlements and not overriding_credit:
         return
 
     from hgraph_entitlements.checker import get_allowed_actions

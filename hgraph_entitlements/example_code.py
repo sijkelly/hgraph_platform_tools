@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 STATIC_ROLES: Dict[str, Set[str]] = {
     "Read_only": {"view_data"},
     "Trader": {"execute_trade", "place_order"},
-    "Trading Manager": {"execute_trade", "place_order", "approve_trade"},
+    "Trading Manager": {"execute_trade", "place_order", "approve_trade", "override_credit"},
     "Ops": {"view_logs"},
     "Ops Manager": {"view_logs", "manage_ops"},
     "Middle Office": {"settle_trade"},

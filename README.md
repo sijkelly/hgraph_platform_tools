@@ -8,14 +8,15 @@ notification pipelines for commodity and financial trade processing.
 
 ### Order Management API (`hgraph_api`)
 - **REST + WebSocket** — FastAPI service for orders, credit, parties, portfolios and entitlements
-- **Pre-trade credit check** — Orders are rejected when they would breach a counterparty credit limit
+- **Pre-trade credit check** — Orders are rejected when they would breach a counterparty credit limit, or
+  cannot be checked against one (see [Credit check](#credit-check))
 - **Natural-language order entry** — Free text or pasted chat parsed into order fields via the Claude API
 - **UI** — Served to the [hgraph_oms_ui](https://github.com/sijkelly/hgraph_oms_ui) React front end
 
 ### Order Core (`hgraph_oms`)
 - **Lifecycle state machine** — Pending → Working → Partially Filled → Filled, with reject, amend and cancel;
   invalid transitions are refused with a reason
-- **Pre-trade checks** — Credit (including notional reserved by other open orders) and entitlements
+- **Pre-trade checks** — Credit (including other open orders and unreported fills) and entitlements
 - **hgraph order book** — The checks and state machine run as an hgraph node, identically live or in simulation
 - **Event log and replay** — Every message and its outcome is appended to SQLite; orders are rebuilt from the
   log on restart
@@ -32,6 +33,28 @@ notification pipelines for commodity and financial trade processing.
   `Pending` and is retried until the broker acknowledges it, including across restarts. Delivery is
   at-least-once, so consumers should ignore a trade ID they have already processed.
   `GET /api/v1/trades?undelivered=true` lists what is still waiting.
+
+### Credit check
+Every new order, and every amendment that makes an order bigger, is checked. An order that cannot be checked
+is refused with the reason, and recorded as `Rejected`.
+
+- **What counts** — The utilisation the credit system reports, plus the counterparty's other open orders, plus
+  fills made since that report. The report's `as_of_timestamp` must mean "includes our trades executed up to
+  this time". If it is missing, unreadable or in the future, every fill counts. Buys and sells are added
+  together, not netted.
+- **What an order is worth** — Quantity x price over the whole delivery period. `MW` is multiplied by every
+  hour of the period (round the clock, because an order does not say peak or off-peak), and `MMBtu/day` by
+  every day. The unit must fit the product: lots and contracts are refused because their size is not in the
+  product data. Products are listed in `hgraph_oms/trades.py`; an order for any other instrument is refused.
+- **Which limit** — `Total` if there is one, otherwise `Bilateral`. Both must be active and within their dates
+  if both exist. `Cleared`, `Intraday` and `Settlement` limits are not used.
+- **No limit** — Refused. A user who holds `override_credit` (Trading Manager, Super User) can let the order
+  through by sending `credit_override_reason`, which is kept in the event log. The role is checked even when
+  entitlements are otherwise off. An override does not lift a limit that exists, and nothing admits an unknown
+  counterparty. Set `CREDIT_REQUIRE_LIMIT=false` to allow orders without a limit.
+- **Market orders** — Valued at `CREDIT_REFERENCE_PRICES` plus `CREDIT_MARKET_ORDER_BUFFER` (20%), and refused
+  if the product has no reference price.
+- **Currencies** — Converted to the limit's currency at `CREDIT_FX_RATES`, and refused if there is no rate.
 
 ### AI Layer
 - **Order parsing** — `POST /api/v1/orders/parse-nlp` turns free text or a pasted client message into order

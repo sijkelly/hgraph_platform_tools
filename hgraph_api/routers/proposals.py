@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from hgraph_api.routers.orders import order_details_from_request, submit_new_order
 from hgraph_api.schemas.orders import (
+    ConfirmProposalRequest,
     CreateOrderRequest,
     OrderResponse,
     ProposalDecisionRequest,
@@ -100,7 +101,9 @@ def get_proposal(proposal_id: str, request: Request) -> ProposalResponse:
 
 
 @router.post("/{proposal_id}/confirm", response_model=OrderResponse, status_code=201)
-def confirm_proposal(proposal_id: str, request: Request) -> OrderResponse:
+def confirm_proposal(
+    proposal_id: str, request: Request, request_body: ConfirmProposalRequest | None = None
+) -> OrderResponse:
     """Submit the proposed order as the confirming user.
 
     Refused with 403 if the confirming user drafted the proposal.  If a pre-trade check refuses
@@ -118,7 +121,12 @@ def confirm_proposal(proposal_id: str, request: Request) -> OrderResponse:
     if store.decide(proposal_id, CONFIRMED, decided_by=user_id, order_id=order_id) is None:
         raise HTTPException(status_code=409, detail=f"Proposal {proposal_id} has already been decided")
     try:
-        return submit_new_order(request, details, order_id=order_id)
+        return submit_new_order(
+            request,
+            details,
+            order_id=order_id,
+            credit_override_reason=request_body.credit_override_reason if request_body else "",
+        )
     except HTTPException as exc:
         if exc.status_code == 503:
             store.reopen(proposal_id)  # nothing was submitted; let it be confirmed again later
