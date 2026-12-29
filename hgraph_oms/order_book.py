@@ -22,6 +22,8 @@ from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
     ApproveCredit,
+    CancelFill,
+    CorrectFill,
     CreditPosition,
     DecideCreditExtension,
     DeclineCredit,
@@ -40,6 +42,7 @@ from hgraph_oms.pre_trade import (
     check_draft_only,
     check_extension_decision,
     check_fill,
+    check_fill_change,
     check_order_permission,
     check_override_decision,
     extension_terms,
@@ -205,6 +208,8 @@ def process_messages(
                 failure = failure or "Credit limit extensions are switched off"
         if not failure and isinstance(message, FillOrder):
             failure = check_fill(message, current, allow_self_fill=allow_self_fill)
+        if not failure and isinstance(message, (CorrectFill, CancelFill)):
+            failure = check_fill_change(message, current, allow_self_fill=allow_self_fill)
         if not failure:
             message, failure = _credit_checked(message, current, orders, credit, rules, at)
 

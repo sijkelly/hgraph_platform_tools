@@ -27,7 +27,8 @@ The project consumes hgraph as a dependency and follows its coding conventions.
 7. Keep business rules in **pure functions** and hgraph nodes thin. Modules whose signatures use time-series
    types (``TS[...]``, ``TSD[...]``) need a mypy override in ``pyproject.toml``; keep plain Python out of them.
 8. **An AI agent never changes an order.** Agents read and draft proposals (``hgraph_api/mcp_server.py``);
-   a person confirms. Do not add agent tools that submit, amend, fill or cancel. The API and the engine refuse
+   a person confirms. Do not add agent tools that submit, amend, fill or cancel, or that
+   correct or cancel a booked trade. The API and the engine refuse
    the ``AI Agent`` role anything else, whatever the settings; a new write endpoint needs an entry in
    ``_WRITE_RULES`` (``middleware/auth.py``) or it is refused to everyone.
 9. **No AI vendor is hard-wired.** Customers choose the model, or none. Only ``hgraph_api/services/language_model.py``

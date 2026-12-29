@@ -38,10 +38,14 @@ _PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stage.html")
 def trade_summary(message: dict[str, Any]) -> dict[str, Any]:
     """Return the terms of a trade as read from the message the platform publishes."""
     header = message["tradeHeader"]["tradeHeader"]
+    identifier = header["partyTradeIdentifier"]
     swap = message["tradeEconomics"]["commoditySwap"]
     fixed = swap["fixedLeg"]
     return {
-        "trade_id": header["partyTradeIdentifier"]["tradeId"],
+        "trade_id": identifier["tradeId"],
+        "version": identifier.get("version", 1),
+        "cancelled": message["messageHeader"]["messageType"] == "cancelTrade",
+        "change_reason": header.get("changeReason", ""),
         "trade_date": header["tradeDate"],
         "buyer": fixed["payerPartyReference"]["href"],
         "seller": fixed["receiverPartyReference"]["href"],
@@ -136,10 +140,15 @@ class Stage:
         return response.json()
 
     def receive_trade(self, message: dict[str, Any]) -> None:
-        """Take a trade from the feed. The platform may send one twice, so a repeat is ignored."""
+        """Take a trade from the feed. A later version replaces an earlier one.
+
+        The platform may send one twice, so a version already seen is ignored.
+        """
         trade = trade_summary(message)
         with self._lock:
-            self._trades.setdefault(trade["trade_id"], trade)
+            known = self._trades.get(trade["trade_id"])
+            if known is None or trade["version"] > known["version"]:
+                self._trades[trade["trade_id"]] = trade
 
     def feed_status(self, status: str) -> None:
         with self._lock:

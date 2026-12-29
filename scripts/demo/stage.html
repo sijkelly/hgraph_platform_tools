@@ -88,7 +88,9 @@ function tradeCard(t) {
   add("Fixed price", `${t.price} ${t.currency}`);
   add("Delivery", `${t.start} to ${t.end}`);
   add("Portfolio", t.portfolio); add("Book", t.book); add("Trade date", t.trade_date);
-  return el("article", "card", el("div", "who", `Trade ${t.trade_id}`), terms);
+  if (t.change_reason) add("Reason", t.change_reason);
+  const state = t.cancelled ? " (cancelled)" : t.version > 1 ? " (corrected)" : "";
+  return el("article", "card", el("div", "who", `Trade ${t.trade_id}${state}`), terms);
 }
 
 async function send(key) {

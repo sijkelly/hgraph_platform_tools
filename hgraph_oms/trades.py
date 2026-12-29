@@ -5,7 +5,8 @@ Every accepted fill is an execution, and every execution is a trade that the
 ETRM needs.  This module holds the pure steps of that hand-off:
 
 * :class:`TradeTicket` — what was executed, in the order's own terms.  A ticket
-  can always be produced from a fill.
+  can always be produced from a fill.  Correcting or cancelling the fill gives a
+  further ticket for the same trade, with the next version number.
 * :func:`ticket_to_trade_data` — the ticket in the input format of the booking
   pipeline (:mod:`hgraph_trade.hgraph_trade_booker`).  This needs reference data
   (which product the instrument name refers to, what dates the delivery period
@@ -15,12 +16,12 @@ Writing the trade out is I/O and lives in :mod:`hgraph_oms.booking`.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Iterable
 
 from hgraph_oms.event_log import LoggedEvent
-from hgraph_oms.model import FillOrder, OrderResponse, OrderSnapshot
+from hgraph_oms.model import CancelFill, CorrectFill, FillOrder, OrderMessage, OrderResponse, OrderSnapshot
 from hgraph_oms.products import (
     DEFAULT_PRODUCTS,
     ProductSpec,
@@ -32,10 +33,13 @@ from hgraph_oms.products import (
 from hgraph_oms.state_machine import apply_message
 
 __all__ = (
+    "NEW",
+    "AMEND",
+    "CANCEL",
     "TradeTicket",
     "ProductSpec",
     "DEFAULT_PRODUCTS",
-    "ticket_for_fill",
+    "ticket_for_message",
     "tickets_from_responses",
     "tickets_from_events",
     "parse_delivery_period",
@@ -43,17 +47,26 @@ __all__ = (
     "ticket_to_trade_data",
 )
 
+# What a ticket asks the ETRM to do; the trade types of the booking pipeline
+NEW = "newTrade"
+AMEND = "amendTrade"
+CANCEL = "cancelTrade"
+
 # Trade IDs become file names and downstream keys, so keep them to a safe alphabet
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
 @dataclass(frozen=True, kw_only=True)
 class TradeTicket:
-    """One execution against an order.
+    """One execution against an order, or a later change to it.
 
     :param trade_id: ``<order_id>-<fill_id>``; unique because fill IDs are unique per order.
     :param trader: The user who created the order.
-    :param executed_at: When the order book processed the fill (UTC).
+    :param executed_at: When the order book processed the fill (UTC); the same on every version.
+    :param version: 1 for the fill, then one more for each correction, and for a cancellation.
+    :param trade_type: :data:`NEW`, :data:`AMEND` or :data:`CANCEL`.  Every ticket has the trade's full
+        terms: a cancellation has the last ones.
+    :param changed_by: Who corrected or cancelled the trade; empty on version 1, as is ``change_reason``.
     """
 
     trade_id: str
@@ -70,6 +83,10 @@ class TradeTicket:
     book: str = ""
     trader: str = ""
     executed_at: datetime | None = None
+    version: int = 1
+    trade_type: str = NEW
+    changed_by: str = ""
+    change_reason: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -77,13 +94,16 @@ class TradeTicket:
 # ---------------------------------------------------------------------------
 
 
-def ticket_for_fill(order: OrderSnapshot, fill: FillOrder, executed_at: datetime | None = None) -> TradeTicket:
-    """Return the trade ticket for an accepted fill.
+def ticket_for_message(order: OrderSnapshot, message: OrderMessage) -> TradeTicket | None:
+    """Return the trade ticket an accepted message gives rise to, or ``None`` if it does not touch a trade.
 
-    :param order: The order the fill was applied to (before or after the fill; only its terms are used).
+    :param order: The order straight after the message was applied.
     """
+    if not isinstance(message, (FillOrder, CorrectFill, CancelFill)):
+        return None
+    fill = next(f for f in order.fills if f.fill_id == message.fill_id)
     details = order.details
-    return TradeTicket(
+    ticket = TradeTicket(
         trade_id=f"{order.order_id}-{fill.fill_id}",
         order_id=order.order_id,
         fill_id=fill.fill_id,
@@ -94,24 +114,30 @@ def ticket_for_fill(order: OrderSnapshot, fill: FillOrder, executed_at: datetime
         unit=details.unit,
         counterparty=details.counterparty,
         delivery_period=details.delivery_period,
-        portfolio=details.portfolio,
-        book=details.book,
+        portfolio=fill.portfolio,
+        book=fill.book,
         trader=order.created_by,
-        executed_at=executed_at,
+        executed_at=fill.at,
+    )
+    if isinstance(message, FillOrder):
+        return ticket
+    return replace(
+        ticket,
+        version=fill.version,
+        trade_type=CANCEL if isinstance(message, CancelFill) else AMEND,
+        changed_by=message.user_id,
+        change_reason=message.reason.strip(),
     )
 
 
 def tickets_from_responses(responses: Iterable[OrderResponse]) -> tuple[TradeTicket, ...]:
-    """Return one ticket per accepted fill among the order book's responses."""
-    return tuple(
-        ticket_for_fill(r.snapshot, r.message, r.processed_at)
-        for r in responses
-        if r.accepted and isinstance(r.message, FillOrder) and r.snapshot is not None
-    )
+    """Return one ticket per accepted fill, correction or cancellation among the order book's responses."""
+    tickets = (ticket_for_message(r.snapshot, r.message) for r in responses if r.accepted and r.snapshot is not None)
+    return tuple(ticket for ticket in tickets if ticket is not None)
 
 
 def tickets_from_events(events: Iterable[LoggedEvent | tuple]) -> tuple[TradeTicket, ...]:
-    """Return the ticket of every accepted fill in the event log, in order.
+    """Return the ticket of every accepted fill, correction and cancellation in the event log, in order.
 
     Gives the same tickets the live graph produced, so trades that were logged but not
     booked before a crash can be found and booked on restart.
@@ -126,8 +152,9 @@ def tickets_from_events(events: Iterable[LoggedEvent | tuple]) -> tuple[TradeTic
         if failure or updated is None:
             continue
         orders[updated.order_id] = updated
-        if isinstance(message, FillOrder):
-            tickets.append(ticket_for_fill(updated, message, at))
+        ticket = ticket_for_message(updated, message)
+        if ticket is not None:
+            tickets.append(ticket)
     return tuple(tickets)
 
 
@@ -176,9 +203,11 @@ def ticket_to_trade_data(
     }
 
     return {
-        "tradeType": "newTrade",
+        "tradeType": ticket.trade_type,
         "instrument": product.pricing_instrument,
         "trade_id": ticket.trade_id,
+        "trade_version": ticket.version,
+        "change_reason": ticket.change_reason,
         "order_id": ticket.order_id,
         "fill_id": ticket.fill_id,
         "trade_date": trade_date,

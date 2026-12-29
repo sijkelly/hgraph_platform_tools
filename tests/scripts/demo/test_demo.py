@@ -68,6 +68,14 @@ def test_gas_order_goes_from_message_to_trade(api, tmp_path):
     (received,) = stage.state()["trades"]
     assert (received["buyer"], received["quantity"], received["price"]) == ("LARKMOOR", 50000, 3.85)
 
+    change = {"price": "3.90", "reason": "Price misheard"}
+    assert api.post(f"/api/v1/trades/{trade['trade_id']}/correct", json=change, headers=_as("demo")).status_code == 200
+    with open(tmp_path / "booked_trades" / f"{trade['trade_id']}~v2.json") as file:
+        stage.receive_trade(json.load(file))
+    stage.receive_trade(message)  # a late repeat of the first version changes nothing
+    (received,) = stage.state()["trades"]
+    assert (received["price"], received["version"], received["cancelled"]) == (3.90, 2, False)
+
 
 def test_unclear_message_goes_to_a_person_and_drafts_nothing(api):
     status, reasons = _send(_stage(api), "unclear")

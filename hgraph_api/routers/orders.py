@@ -10,10 +10,13 @@ import logging
 import os
 import re
 from dataclasses import replace
+from typing import Iterable
 
 from fastapi import APIRouter, HTTPException, Request
 
 from hgraph_api.schemas.orders import (
+    CancelTradeRequest,
+    CorrectTradeRequest,
     CreateOrderRequest,
     FillRequest,
     NLPParseRequest,
@@ -37,12 +40,15 @@ from hgraph_api.services.order_engine import (
     sync_permissions,
     order_db_target,
 )
+from hgraph_oms.booking import TradeBooking
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
     ApproveCredit,
+    CancelFill,
     CancelOrder,
+    CorrectFill,
     DecideCreditExtension,
     DeclineCredit,
     FillOrder,
@@ -172,6 +178,7 @@ def _refusal_status(reason: str) -> int:
             "A limit extension must be decided",
             "Each credit override",
             "An order must be filled by someone",
+            "A trade must be corrected or cancelled by someone",
             "Only a trader or whoever entered",
         )
     ):
@@ -388,25 +395,75 @@ def cancel_order_endpoint(order_id: str, request: Request) -> OrderResponse:
 # ---------------------------------------------------------------------------
 
 
-def _trade_responses(request: Request, **filters) -> list[TradeBookingResponse]:
-    booker = get_trade_booker(request.app)
+def _trade_responses(request: Request, bookings: Iterable[TradeBooking]) -> list[TradeBookingResponse]:
     delivering = getattr(request.app.state, "trade_publisher", None) is not None
-    return [TradeBookingResponse(**booking_to_dict(b, delivery_enabled=delivering)) for b in booker.bookings(**filters)]
+    return [TradeBookingResponse(**booking_to_dict(b, delivery_enabled=delivering)) for b in bookings]
 
 
 @router.get("/{order_id}/trades", response_model=list[TradeBookingResponse])
 def list_order_trades(order_id: str, request: Request) -> list[TradeBookingResponse]:
     """List the trades created from an order's fills, with their booking and delivery status."""
     _existing(_engine(request), order_id)
-    return _trade_responses(request, order_id=order_id)
+    return _trade_responses(request, get_trade_booker(request.app).bookings(order_id=order_id))
 
 
 @trades_router.get("", response_model=list[TradeBookingResponse])
 def list_trades(request: Request, status: str | None = None, undelivered: bool = False) -> list[TradeBookingResponse]:
-    """List every trade created from a fill, oldest first.
+    """List every trade created from a fill as it now stands, oldest first.
 
-    ``status`` filters to ``Booked`` or ``Failed``; ``undelivered=true`` shows booked trades the
-    downstream system has not yet acknowledged.
+    ``status`` filters to ``Booked`` or ``Failed``; ``undelivered=true`` shows what the downstream system
+    has not yet acknowledged, which can be more than one version of a trade.
     """
     _engine(request)
-    return _trade_responses(request, status=status, undelivered=undelivered)
+    return _trade_responses(request, get_trade_booker(request.app).bookings(status=status, undelivered=undelivered))
+
+
+def _trade_history(request: Request, trade_id: str) -> list[TradeBooking]:
+    _engine(request)
+    versions = get_trade_booker(request.app).history(trade_id)
+    if not versions:
+        raise HTTPException(status_code=404, detail=f"Trade {trade_id} not found")
+    return versions
+
+
+@trades_router.get("/{trade_id}/history", response_model=list[TradeBookingResponse])
+def get_trade_history(trade_id: str, request: Request) -> list[TradeBookingResponse]:
+    """Get every version of a trade, oldest first: as booked, each correction, and its cancellation."""
+    return _trade_responses(request, _trade_history(request, trade_id))
+
+
+@trades_router.post("/{trade_id}/correct", response_model=TradeBookingResponse)
+def correct_trade(trade_id: str, request_body: CorrectTradeRequest, request: Request) -> TradeBookingResponse:
+    """Correct a trade's quantity, price, portfolio or book, and tell the downstream system.
+
+    Its order is worked out again from the corrected quantity and price.  The rest of the terms come from
+    the order, so if those are wrong the trade has to be cancelled and entered again.
+    """
+    trade = _trade_history(request, trade_id)[0]
+    body = request_body
+    message = CorrectFill(
+        order_id=trade.order_id,
+        user_id=_user_id(request),
+        fill_id=trade.fill_id,
+        reason=body.reason,
+        quantity=None if body.quantity is None else _number(body.quantity, "Quantity"),
+        price=None if body.price is None else _number(body.price, "Price"),
+        portfolio=None if body.portfolio is None else body.portfolio.strip(),
+        book=None if body.book is None else body.book.strip(),
+    )
+    return _change_trade(request, trade_id, message)
+
+
+@trades_router.post("/{trade_id}/cancel", response_model=TradeBookingResponse)
+def cancel_trade(trade_id: str, request_body: CancelTradeRequest, request: Request) -> TradeBookingResponse:
+    """Cancel a trade, and tell the downstream system. Its quantity goes back to the order, if that is still open."""
+    trade = _trade_history(request, trade_id)[0]
+    message = CancelFill(
+        order_id=trade.order_id, user_id=_user_id(request), fill_id=trade.fill_id, reason=request_body.reason
+    )
+    return _change_trade(request, trade_id, message)
+
+
+def _change_trade(request: Request, trade_id: str, message: CorrectFill | CancelFill) -> TradeBookingResponse:
+    _apply(request, _engine(request), message)
+    return _trade_responses(request, _trade_history(request, trade_id)[-1:])[0]

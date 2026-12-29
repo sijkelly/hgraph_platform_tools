@@ -36,13 +36,14 @@ logger = logging.getLogger(__name__)
 #   view_data      read orders, trades, proposals, credit, parties and portfolios
 #   place_order    enter orders and confirm proposals; amend and cancel the orders you entered
 #   execute_trade  accept, reject and fill orders; amend (with place_order) and cancel anyone's
+#   correct_trade  correct or cancel a booked trade
 #   propose_order  draft an order for a person to confirm
 #   draft_only     a restriction, not a right: whoever has it can only read and draft, whatever else they
 #                  have and whether or not entitlements are enforced
 STATIC_ROLES: Dict[str, Set[str]] = {
     "Read_only": {"view_data"},
-    "Trader": {"view_data", "execute_trade", "place_order"},
-    "Trading Manager": {"view_data", "execute_trade", "place_order", "approve_trade"},
+    "Trader": {"view_data", "execute_trade", "place_order", "correct_trade"},
+    "Trading Manager": {"view_data", "execute_trade", "place_order", "correct_trade", "approve_trade"},
     "Ops": {"view_data", "view_logs"},
     "Ops Manager": {"view_data", "view_logs", "manage_ops"},
     "Middle Office": {"view_data", "settle_trade"},

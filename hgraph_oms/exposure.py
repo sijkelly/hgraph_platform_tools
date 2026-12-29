@@ -14,7 +14,7 @@ for the trader, so that the credit check refuses the order rather than guess.
 from dataclasses import dataclass
 from datetime import datetime
 
-from hgraph_oms.model import OrderDetails, OrderSnapshot
+from hgraph_oms.model import FillTerms, OrderDetails, OrderFill, OrderSnapshot
 from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, find_product, priced_quantity
 
 __all__ = ("CreditRules", "priced_quantity", "assumed_price", "convert", "order_exposure", "order_value")
@@ -98,6 +98,25 @@ def convert(amount: float, currency: str, to_currency: str, rules: CreditRules) 
     raise ValueError(f"no exchange rate is configured from {currency} to {to_currency}")
 
 
+def _unreported(fill: OrderFill, instrument: str, rules: CreditRules, reported_to: datetime | None) -> float:
+    """Return what a fill takes from credit beyond what the credit system knows of it.
+
+    If the credit system had the fill before it was corrected, only an increase counts.  After a decrease
+    or a cancellation nothing is given back until the credit system's next report includes it.
+    """
+
+    def value(terms: OrderFill | FillTerms) -> float:
+        return terms.quantity * _price_at_risk(terms.price, instrument, rules)
+
+    now = 0.0 if fill.cancelled else value(fill)
+    if reported_to is None or fill.at is None or fill.at > reported_to:
+        return now
+    if fill.changed_at is None or fill.changed_at <= reported_to:
+        return 0.0
+    known = [terms for terms in fill.earlier if terms.at is not None and terms.at <= reported_to]
+    return max(now - value(known[-1]), 0.0) if known else now
+
+
 def order_exposure(
     order: OrderSnapshot, rules: CreditRules, currency: str, *, reported_to: datetime | None = None
 ) -> float:
@@ -114,8 +133,9 @@ def order_exposure(
     if order.is_open:
         amount += order.remaining_quantity * assumed_price(order.details, rules)
     for fill in order.fills:
-        if reported_to is None or fill.at is None or fill.at > reported_to:
-            amount += fill.quantity * _price_at_risk(fill.price, order.details.instrument, rules)
+        unreported = _unreported(fill, order.details.instrument, rules, reported_to)
+        if unreported:
+            amount += unreported
             counts = True
     if not counts:
         return 0.0

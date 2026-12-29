@@ -305,3 +305,68 @@ def test_a_setting_that_makes_no_sense_stops_the_start(monkeypatch):
     monkeypatch.setenv("API_ENFORCE_ENTITLEMENTS", "flase")
     with pytest.raises(RuntimeError, match="must be true or false"):
         create_app()
+
+
+# ---------- correcting and cancelling trades ----------
+
+
+def _trade(api, user="sales1", filler="trader1") -> str:
+    order_id = _enter(api, user)
+    assert _accept(api, order_id, filler).status_code == 200
+    assert _fill(api, order_id, filler).status_code == 200
+    return api.get(f"/api/v1/orders/{order_id}/trades", headers=_as("viewer")).json()[0]["trade_id"]
+
+
+def _change(api, trade_id, action, user, **body):
+    return api.post(f"/api/v1/trades/{trade_id}/{action}", json={"reason": "typo", **body}, headers=_as(user))
+
+
+def test_a_trader_corrects_then_cancels_a_trade(start):
+    with start() as api:
+        trade_id = _trade(api)
+        corrected = _change(api, trade_id, "correct", "trader1", quantity="600", price="3.4", book=" B2 ")
+        assert corrected.status_code == 200, corrected.text
+        seen = {k: corrected.json()[k] for k in ("quantity", "price", "version", "cancelled", "changed_by", "status")}
+        assert seen == {
+            "quantity": "600",
+            "price": "3.4",
+            "version": 2,
+            "cancelled": False,
+            "changed_by": "trader1",
+            "status": "Booked",
+        }
+        order = api.get(f"/api/v1/orders/{corrected.json()['order_id']}", headers=_as("viewer")).json()
+        assert (order["status"], order["filled_quantity"]) == ("Partially Filled", "600")
+
+        assert _change(api, trade_id, "cancel", "trader2").json()["cancelled"] is True
+        _refused(_change(api, trade_id, "cancel", "trader2"), "it has been cancelled", 409)
+        history = api.get(f"/api/v1/trades/{trade_id}/history", headers=_as("viewer")).json()
+        assert [(t["version"], t["changed_by"]) for t in history] == [(1, ""), (2, "trader1"), (3, "trader2")]
+        assert len(api.get("/api/v1/trades", headers=_as("viewer")).json()) == 1
+
+
+@pytest.mark.parametrize("action,body", [("correct", {"price": "3.4"}), ("cancel", {})])
+def test_who_cannot_change_a_trade(start, action, body):
+    with start() as api:
+        trade_id = _trade(api)
+        for user in ("sales2", "viewer", "dev"):
+            _refused(_change(api, trade_id, action, user, **body), "lacks permission 'correct_trade'")
+        _refused(_change(api, "ORD-0-F1", action, "trader1", **body), "not found", 404)
+        _refused(_change(api, trade_id, action, "trader1", **body, reason=" "), "A reason is required", 422)
+        _refused(_change(api, _trade(api, "boss"), action, "boss", **body), "someone other than whoever entered")
+
+
+@pytest.mark.parametrize("enforce", ["true", "false"])
+@pytest.mark.parametrize("action,body", [("correct", {"price": "3.4"}), ("cancel", {})])
+def test_an_agent_can_never_change_a_trade(start, monkeypatch, enforce, action, body):
+    monkeypatch.setitem(STATIC_ROLES, "AI Agent", STATIC_ROLES["AI Agent"] | {"correct_trade"})
+    with start(API_ENFORCE_ENTITLEMENTS=enforce, ORDER_ALLOW_SELF_FILL="true") as api:
+        trade_id = _trade(api)
+        _refused(_change(api, trade_id, action, "agent2", **body), "is an AI agent")
+        monkeypatch.setattr("hgraph_api.middleware.auth._refusal", lambda *_, **__: "")  # and the engine refuses it too
+        _refused(_change(api, trade_id, action, "agent2", **body), "is an AI agent")
+
+
+def test_a_corrected_price_worse_than_the_limit_is_refused(start):
+    with start() as api:
+        _refused(_change(api, _trade(api), "correct", "trader1", price="3.6"), "worse than the order's limit", 422)

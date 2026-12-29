@@ -203,6 +203,12 @@ class Database:
         with self.transaction() as tx:
             return tx.query(sql, params)
 
+    def has_table(self, name: str) -> bool:
+        """Whether the database has this table."""
+        if self.dialect == POSTGRES:
+            return self.query("SELECT to_regclass(?) IS NOT NULL AS found", (name,))[0]["found"]
+        return bool(self.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)))
+
     def needs_init(self, name: str) -> bool:
         """Whether a store's tables may still need creating: always on SQLite (the file can be
         replaced at any time), once per process and store on PostgreSQL."""

@@ -23,6 +23,8 @@ __all__ = (
     "CancelOrder",
     "RejectOrder",
     "FillOrder",
+    "CorrectFill",
+    "CancelFill",
     "ApproveCredit",
     "DeclineCredit",
     "RequestCreditExtension",
@@ -33,6 +35,7 @@ __all__ = (
     "CreditApproval",
     "CreditPosition",
     "CreditRemoved",
+    "FillTerms",
     "OrderFill",
     "OrderSnapshot",
     "OrderResponse",
@@ -156,6 +159,30 @@ class FillOrder(OrderMessage):
 
 
 @dataclass(frozen=True, kw_only=True)
+class CorrectFill(OrderMessage):
+    """Put right a fill that was recorded wrongly, and with it the trade. ``None`` leaves a field unchanged.
+
+    Who the trade is with, what it is in and when it delivers come from the order: if those are wrong,
+    the trade has to be cancelled and entered again.
+    """
+
+    fill_id: str
+    reason: str
+    quantity: float | None = None
+    price: float | None = None
+    portfolio: str | None = None
+    book: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class CancelFill(OrderMessage):
+    """Take a fill, and with it the trade, off an order. Its quantity goes back to the order."""
+
+    fill_id: str
+    reason: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class ApproveCredit(OrderMessage):
     """One of the approvals an order needs to go ahead without a credit limit.
 
@@ -253,12 +280,37 @@ class CreditRemoved(OmsInput):
 
 
 @dataclass(frozen=True, kw_only=True)
-class OrderFill:
-    """One execution applied to an order. ``at`` is when the order book processed it (UTC)."""
+class FillTerms:
+    """What a fill was recorded as from ``at`` (UTC) until it was next corrected or cancelled."""
 
     quantity: float
     price: float
     at: datetime | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class OrderFill:
+    """One execution applied to an order, as it stands after any corrections.
+
+    :param at: When the order book first processed it (UTC); a correction does not change this.
+    :param portfolio: The portfolio the trade is in: the order's, unless corrected.
+    :param book: The same, for the book.
+    :param version: Starts at 1 and increases by one with every correction, and when it is cancelled.
+    :param cancelled: It no longer counts towards the order. Its quantity and price are the last it had.
+    :param changed_at: When it was last corrected or cancelled (UTC).
+    :param earlier: What it was recorded as before each change, oldest first.
+    """
+
+    quantity: float
+    price: float
+    at: datetime | None = None
+    fill_id: str = ""
+    portfolio: str = ""
+    book: str = ""
+    version: int = 1
+    cancelled: bool = False
+    changed_at: datetime | None = None
+    earlier: tuple[FillTerms, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -291,6 +343,8 @@ class OrderSnapshot:
 
     :param version: Starts at 0 and increases by one with every applied message.
     :param reason: Why the order was rejected or cancelled; empty otherwise.
+    :param filled_quantity: What has been filled, without cancelled fills.
+    :param fill_ids: Every fill ID used, including those of cancelled fills, which cannot be used again.
     :param credit_hold: Why the order cannot be accepted until a credit override is approved or the limit is
         raised; empty if it can.
     :param credit_hold_by: Who entered or enlarged the order that is on hold.
