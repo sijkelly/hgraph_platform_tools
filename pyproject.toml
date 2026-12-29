@@ -87,6 +87,7 @@ packages = [
     "hgraph_oap_adapter",
     "hgraph_api",
     "hgraph_oms",
+    "hgraph_admin",
 ]
 
 # The CLI entry point and the shared configuration are top-level modules
@@ -114,6 +115,7 @@ source_pkgs = [
     "hgraph_oap_adapter",
     "hgraph_api",
     "hgraph_oms",
+    "hgraph_admin",
 ]
 branch = true
 parallel = true

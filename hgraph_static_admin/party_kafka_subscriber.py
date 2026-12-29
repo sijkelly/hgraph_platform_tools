@@ -47,7 +47,7 @@ Message formats
 
 import logging
 from datetime import date
-from typing import Any, Dict, Tuple
+from typing import Any, Callable, Dict, Tuple
 
 from hg_oap.parties.agreement import MasterAgreement, MasterAgreementType
 from hg_oap.parties.party import LegalEntity, PartyClassification
@@ -155,6 +155,8 @@ def _parse_agreement(data: Dict[str, Any] | None, agreement_type: MasterAgreemen
 def parse_relationship_message(
     msg: Dict[str, Any],
     db_path: str,
+    *,
+    find_entity: Callable[[str], LegalEntity | None] | None = None,
 ) -> Tuple[str, TradingRelationship | None]:
     """Parse a trading relationship Kafka message.
 
@@ -163,6 +165,7 @@ def parse_relationship_message(
 
     :param msg: Deserialised JSON message dict.
     :param db_path: Path to the party SQLite database (for entity lookup).
+    :param find_entity: Looks a party up by symbol, in place of the store at ``db_path``.
     :returns: A tuple of ``(action, relationship)``.  For ``DELETE``
         actions the relationship is ``None``.
     :raises ValueError: If required fields are missing, parties not found,
@@ -181,11 +184,12 @@ def parse_relationship_message(
         return action, None
 
     # Look up parties from the store
-    internal = get_legal_entity(db_path, int_sym)
+    find = find_entity or (lambda symbol: get_legal_entity(db_path, symbol))
+    internal = find(int_sym)
     if internal is None:
         raise ValueError(f"Internal party not found in store: {int_sym!r}")
 
-    external = get_legal_entity(db_path, ext_sym)
+    external = find(ext_sym)
     if external is None:
         raise ValueError(f"External party not found in store: {ext_sym!r}")
 

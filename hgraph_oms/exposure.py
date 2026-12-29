@@ -11,13 +11,21 @@ for the trader, so that the credit check refuses the order rather than guess.
 :class:`CreditRules` holds the choices a deployment makes.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 
-from hgraph_oms.model import FillTerms, OrderDetails, OrderFill, OrderSnapshot
+from hgraph_oms.model import FillTerms, MarketRates, OrderDetails, OrderFill, OrderSnapshot
 from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, find_product, priced_quantity
 
-__all__ = ("CreditRules", "priced_quantity", "assumed_price", "convert", "order_exposure", "order_value")
+__all__ = (
+    "CreditRules",
+    "with_market_rates",
+    "priced_quantity",
+    "assumed_price",
+    "convert",
+    "order_exposure",
+    "order_value",
+)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -42,6 +50,22 @@ class CreditRules:
     reference_prices: tuple[tuple[str, float], ...] = ()
     market_order_buffer: float = 0.2
     fx_rates: tuple[tuple[str, float], ...] = ()
+
+
+def with_market_rates(rules: CreditRules, rates: MarketRates | None) -> CreditRules:
+    """Return the rules with rates set while running put ahead of the ones they came with.
+
+    A price for a product that is no longer in the list is left out: it cannot be used, and must not get in
+    the way of the others.
+    """
+    if rates is None:
+        return rules
+    known = {name.lower() for product in rules.products for name in (product.name, *product.aliases)}
+    prices = tuple((name, price) for name, price in rates.reference_prices if name.strip().lower() in known)
+    # A pair works in both directions, so a newer USD/EUR replaces an older EUR/USD too
+    newer = {frozenset(pair.split("/")) for pair, _rate in rates.fx_rates}
+    older = tuple((pair, rate) for pair, rate in rules.fx_rates if frozenset(pair.split("/")) not in newer)
+    return replace(rules, reference_prices=prices + rules.reference_prices, fx_rates=older + rates.fx_rates)
 
 
 def _buffered_reference(instrument: str, rules: CreditRules) -> float | None:

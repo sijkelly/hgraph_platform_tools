@@ -76,34 +76,23 @@ jobs:
 
       - name: Smoke test
         run: |
-          docker run -d --name oms -p 8000:8000 hgraph-oms:ci
+          docker run -d --name oms -p 8000:8000 -e CREDIT_LIMITS_FROM_FILE=true hgraph-oms:ci
           for attempt in $(seq 1 30); do
             curl -fs http://localhost:8000/api/v1/health && break
             sleep 2
           done
-          # Orders are refused without a credit limit, so give the counterparty one
-          docker exec -i oms python - <<'PY'
-          from hg_oap.credit.credit_limit import CreditLimit, CreditLimitType
-          from hgraph_static_admin.credit_store import init_credit_db, upsert_credit_limit
-
-          db = "/data/credit_data.db"
-          init_credit_db(db)
-          upsert_credit_limit(
-              db, CreditLimit(counterparty_symbol="ACME", limit_type=CreditLimitType.BILATERAL, limit_amount=1e6)
-          )
-          PY
-          # Everyone needs a role, and whoever enters an order cannot fill it
-          docker exec oms hgraph-tools entitlements update ci-sales Sales
-          docker exec oms hgraph-tools entitlements update ci-trader Trader
+          # Orders need people with roles and a counterparty with a credit limit. The example has both
+          docker exec oms hgraph-tools customer example > customer.json
+          docker exec -i oms hgraph-tools customer setup --file - < customer.json
           # An order, accepted and filled, must come out as a booked trade
           api=http://localhost:8000/api/v1
-          order_id=$(curl -fs -X POST "$api/orders" -H 'X-User-Id: ci-sales' -H 'Content-Type: application/json' \
+          order_id=$(curl -fs -X POST "$api/orders" -H 'X-User-Id: sam.sales@example.com' -H 'Content-Type: application/json' \
             -d '{"instrument":"Henry Hub Natural Gas","side":"Buy","quantity":"10000","unit":"MMBtu","price":"3.5","counterparty":"ACME","delivery_period":"January 2027","order_type":"Limit"}' \
             | python3 -c 'import json, sys; print(json.load(sys.stdin)["order_id"])')
-          curl -fs -X PATCH "$api/orders/$order_id" -H 'X-User-Id: ci-trader' -H 'Content-Type: application/json' -d '{"status":"Working"}'
-          curl -fs -X POST "$api/orders/$order_id/fills" -H 'X-User-Id: ci-trader' -H 'Content-Type: application/json' -d '{"quantity":"10000","price":"3.5"}'
+          curl -fs -X PATCH "$api/orders/$order_id" -H 'X-User-Id: terry.trader@example.com' -H 'Content-Type: application/json' -d '{"status":"Working"}'
+          curl -fs -X POST "$api/orders/$order_id/fills" -H 'X-User-Id: terry.trader@example.com' -H 'Content-Type: application/json' -d '{"quantity":"10000","price":"3.5"}'
           sleep 2
-          curl -fs "$api/orders/$order_id/trades" -H 'X-User-Id: ci-trader' | tee trades.json
+          curl -fs "$api/orders/$order_id/trades" -H 'X-User-Id: terry.trader@example.com' | tee trades.json
           python3 -c 'import json; trades = json.load(open("trades.json")); assert [t["status"] for t in trades] == ["Booked"], trades'
           docker stop oms
 

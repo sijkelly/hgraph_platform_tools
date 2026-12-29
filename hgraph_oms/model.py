@@ -35,6 +35,7 @@ __all__ = (
     "CreditApproval",
     "CreditPosition",
     "CreditRemoved",
+    "MarketRates",
     "FillTerms",
     "OrderFill",
     "OrderSnapshot",
@@ -277,6 +278,18 @@ class CreditRemoved(OmsInput):
     """The counterparty is not known: orders for it are refused."""
 
     counterparty: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class MarketRates(OmsInput):
+    """Prices and exchange rates set while the system runs, used ahead of those in the settings.
+
+    :param reference_prices: ``(instrument, price)`` pairs; see :class:`~hgraph_oms.exposure.CreditRules`.
+    :param fx_rates: ``("EUR/USD", 1.10)`` pairs, likewise.
+    """
+
+    reference_prices: tuple[tuple[str, float], ...] = ()
+    fx_rates: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)

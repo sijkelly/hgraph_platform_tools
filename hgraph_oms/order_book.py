@@ -17,7 +17,7 @@ from typing import Mapping
 
 from hgraph import STATE, TS, TSB, TSD, TimeSeriesSchema, compute_node
 
-from hgraph_oms.exposure import CreditRules, order_value
+from hgraph_oms.exposure import CreditRules, order_value, with_market_rates
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
@@ -29,6 +29,7 @@ from hgraph_oms.model import (
     DeclineCredit,
     FillOrder,
     ExtensionStatus,
+    MarketRates,
     NewOrder,
     OrderDetails,
     OrderMessage,
@@ -247,6 +248,7 @@ def order_book(
     messages: TS[tuple[OrderMessage, ...]],
     credit: TSD[str, TS[CreditPosition]],
     permissions: TSD[str, TS[frozenset[str]]],
+    rates: TS[MarketRates] = None,
     enforce_entitlements: bool = False,
     allow_self_fill: bool = False,
     initial_orders: tuple[OrderSnapshot, ...] = (),
@@ -255,7 +257,7 @@ def order_book(
 ) -> TSB[OrderBookOutput]:
     """Check and apply order messages, publishing order snapshots and responses.
 
-    Only ``messages`` triggers evaluation; ``credit`` and ``permissions`` are read at
+    Only ``messages`` triggers evaluation; ``credit``, ``permissions`` and ``rates`` are read at
     their latest values when a message arrives.  Orders and responses are stamped with
     the engine time of the cycle, so a simulation run reproduces the same timestamps.
 
@@ -263,6 +265,7 @@ def order_book(
     :param credit: Credit position per counterparty symbol.  A counterparty with no entry is
         unknown and its orders are refused.
     :param permissions: Allowed entitlement actions per user.
+    :param rates: Reference prices and exchange rates used ahead of those in ``rules``.
     :param enforce_entitlements: When ``True``, every message's user must hold the action it needs
         (see :func:`~hgraph_oms.pre_trade.check_order_permission`).
     :param allow_self_fill: When ``True``, whoever entered or amended an order may also fill it.
@@ -275,6 +278,7 @@ def order_book(
 
     credit_now = dict(credit.value) if credit.valid else {}
     held = dict(permissions.value) if permissions.valid else {}
+    rules_now = with_market_rates(rules, rates.value if rates is not None and rates.valid else None)
 
     at = messages.last_modified_time.replace(tzinfo=timezone.utc)
     changed, responses = process_messages(
@@ -285,6 +289,6 @@ def order_book(
         at=at,
         enforce_entitlements=enforce_entitlements,
         allow_self_fill=allow_self_fill,
-        rules=rules,
+        rules=rules_now,
     )
     return {"orders": changed, "responses": responses}

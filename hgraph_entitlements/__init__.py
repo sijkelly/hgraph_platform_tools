@@ -19,6 +19,8 @@ from .example_code import (
     initialize_db,
     get_user_role,
     update_user_role,
+    list_user_roles,
+    remove_user,
 )
 
 from .checker import (
@@ -37,6 +39,8 @@ __all__ = (
     "initialize_db",
     "get_user_role",
     "update_user_role",
+    "list_user_roles",
+    "remove_user",
     "check_permission",
     "require_permission",
     "get_allowed_actions",

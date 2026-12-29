@@ -23,6 +23,7 @@ from hgraph_api.services.tenancy import tenant_id
 from hgraph_api.services.tokens import HEADER, auth_settings
 from hgraph_api.websockets import credit_ws, orders_ws
 from hgraph_oms.db import close_databases
+from hgraph_oms.settings import switch
 
 __all__ = ("create_app",)
 
@@ -30,21 +31,6 @@ logger = logging.getLogger(__name__)
 
 # Seconds between checks that the order engine is running
 _ENGINE_CHECK_INTERVAL = 30.0
-
-
-def _switch(name: str, *, default: bool) -> bool:
-    """Read an on/off setting. A value that is neither stops the start, rather than being guessed at.
-
-    :raises RuntimeError: If the value is not recognised.
-    """
-    value = os.getenv(name, "").strip().lower()
-    if not value:
-        return default
-    if value in ("1", "true", "yes", "on"):
-        return True
-    if value in ("0", "false", "no", "off"):
-        return False
-    raise RuntimeError(f"{name} must be true or false, not {value!r}")
 
 
 async def _start_order_engine(app: FastAPI) -> None:
@@ -113,11 +99,11 @@ def create_app() -> FastAPI:
 
     # Every request needs a role that allows it, unless switched off; errors in the check fail closed.
     # AI agents can never change an order, whatever this says.
-    app.state.enforce_entitlements = _switch("API_ENFORCE_ENTITLEMENTS", default=True)
+    app.state.enforce_entitlements = switch("API_ENFORCE_ENTITLEMENTS", default=True)
     if not app.state.enforce_entitlements:
         logger.warning("API_ENFORCE_ENTITLEMENTS=false: any caller can enter and change orders. Development use only.")
     # Whether one person may both enter and fill an order, for desks too small to split the two
-    app.state.allow_self_fill = _switch("ORDER_ALLOW_SELF_FILL", default=False)
+    app.state.allow_self_fill = switch("ORDER_ALLOW_SELF_FILL", default=False)
 
     # How orders are valued for the credit check; a setting that makes no sense stops the start
     app.state.credit_rules = credit_rules_from_settings()

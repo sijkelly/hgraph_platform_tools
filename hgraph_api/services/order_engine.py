@@ -28,6 +28,7 @@ from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM, CreditMess
 from hgraph_oms.delivery import CreditMessagePublisher, TradePublisher, TradeSender, kafka_trade_sender
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.exposure import CreditRules
+from hgraph_oms.market_rates import MarketRateStore
 from hgraph_oms.products import ProductSpec, products_from_settings
 from hgraph_oms.settings import database_target
 from hgraph_oms.model import CreditExtension, CreditPosition, OrderDetails, OrderSnapshot
@@ -35,6 +36,7 @@ from hgraph_oms.model import CreditExtension, CreditPosition, OrderDetails, Orde
 __all__ = (
     "ORDER_EVENTS_DB",
     "TRADE_BOOKINGS_DB",
+    "MARKET_RATES_DB",
     "order_db_target",
     "get_order_engine",
     "get_trade_booker",
@@ -48,7 +50,10 @@ __all__ = (
     "order_to_dict",
     "booking_to_dict",
     "orders_to_dicts",
+    "in_force",
+    "governing_limit",
     "sync_credit",
+    "sync_market_rates",
     "sync_permissions",
 )
 
@@ -57,6 +62,7 @@ logger = logging.getLogger(__name__)
 ORDER_EVENTS_DB = "order_events.db"
 TRADE_BOOKINGS_DB = "trade_bookings.db"
 CREDIT_MESSAGES_DB = "credit_messages.db"
+MARKET_RATES_DB = "market_rates.db"
 
 _engine_lock = threading.Lock()
 
@@ -408,7 +414,7 @@ def orders_to_dicts(engine: OrderEngine, *, limit: int = 500) -> list[dict[str, 
 _APPLICABLE_LIMITS = (CreditLimitType.TOTAL, CreditLimitType.BILATERAL)
 
 
-def _in_force(limit: CreditLimit, today: date) -> bool:
+def in_force(limit: CreditLimit, today: date) -> bool:
     return (
         limit.status is CreditStatus.ACTIVE
         and (limit.effective_date is None or limit.effective_date <= today)
@@ -416,7 +422,7 @@ def _in_force(limit: CreditLimit, today: date) -> bool:
     )
 
 
-def _governing_limit(limits: Iterable[CreditLimit], today: date) -> CreditLimit | None:
+def governing_limit(limits: Iterable[CreditLimit], today: date) -> CreditLimit | None:
     """Return the limit an order is checked against, or ``None`` if there is none.
 
     Every applicable limit must be in force, so one that is not governs and gets the order refused.
@@ -425,7 +431,7 @@ def _governing_limit(limits: Iterable[CreditLimit], today: date) -> CreditLimit 
     """
     by_type = {limit.limit_type: limit for limit in limits}
     applicable = [by_type[t] for t in _APPLICABLE_LIMITS if t in by_type]
-    lapsed = [limit for limit in applicable if not _in_force(limit, today)]
+    lapsed = [limit for limit in applicable if not in_force(limit, today)]
     return next(iter(lapsed + applicable), None)
 
 
@@ -461,7 +467,7 @@ def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty
     credit_store.init_credit_db(credit_db)
     now = datetime.now(timezone.utc)
     limits = credit_store.get_credit_limits_for_counterparty(credit_db, counterparty)
-    limit = _governing_limit(limits, now.date())
+    limit = governing_limit(limits, now.date())
     if limit is None:
         party_store.init_party_db(party_db)
         if limits or party_store.get_legal_entity(party_db, counterparty) is not None:
@@ -490,6 +496,14 @@ def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty
             utilized_as_of=_utilized_as_of(counterparty, utilization.as_of_timestamp, now),
         )
     engine.set_credit(position)
+
+
+def sync_market_rates(engine: OrderEngine, rates_db: str) -> None:
+    """Publish the reference prices and exchange rates set with ``hgraph-tools prices`` to the engine.
+
+    :raises Exception: Whatever the store raises; the caller must fail closed.
+    """
+    engine.set_market_rates(MarketRateStore(rates_db).current())
 
 
 def sync_permissions(engine: OrderEngine, user_id: str) -> None:

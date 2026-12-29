@@ -24,6 +24,7 @@ import argparse
 import logging
 import sys
 
+from hgraph_admin.commands import add_admin_parsers
 from hgraph_trade.logging_config import setup_logging
 
 __all__ = ("main",)
@@ -134,6 +135,11 @@ def _add_entitlements_parser(subparsers: argparse._SubParsersAction) -> None:
     cp.add_argument("user_id", type=str, help="User identifier")
     cp.add_argument("action", type=str, help="Action to check (e.g. execute_trade)")
 
+    sp.add_parser("list", help="List every user and their role")
+
+    rp = sp.add_parser("remove", help="Take a user's role away, e.g. when they leave")
+    rp.add_argument("user_id", type=str, help="User identifier")
+
     p.set_defaults(func=_run_entitlements)
 
 
@@ -144,6 +150,8 @@ def _run_entitlements(args: argparse.Namespace) -> int:
         initialize_db,
         get_user_role,
         update_user_role,
+        list_user_roles,
+        remove_user,
         check_permission,
     )
 
@@ -165,6 +173,16 @@ def _run_entitlements(args: argparse.Namespace) -> int:
         else:
             logger.warning("User '%s' not found.", args.user_id)
             return 1
+
+    elif args.ent_command == "list":
+        for user_id, role in list_user_roles(conn).items():
+            print(f"{user_id}\t{role}")
+
+    elif args.ent_command == "remove":
+        if not remove_user(conn, args.user_id):
+            logger.warning("User '%s' not found.", args.user_id)
+            return 1
+        logger.info("Removed user '%s': every request they make is now refused.", args.user_id)
 
     elif args.ent_command == "check":
         allowed = check_permission(args.user_id, args.action, conn=conn)
@@ -561,6 +579,7 @@ def main() -> None:
     _add_products_parser(subparsers)
     _add_serve_parser(subparsers)
     _add_mcp_parser(subparsers)
+    add_admin_parsers(subparsers)
 
     args = parser.parse_args()
 

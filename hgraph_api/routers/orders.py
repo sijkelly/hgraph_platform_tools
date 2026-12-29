@@ -27,6 +27,7 @@ from hgraph_api.schemas.orders import (
 )
 
 from hgraph_api.services.order_engine import (
+    MARKET_RATES_DB,
     booking_to_dict,
     details_from_fields,
     get_order_engine,
@@ -37,6 +38,7 @@ from hgraph_api.services.order_engine import (
     parse_number,
     products_in_use,
     sync_credit,
+    sync_market_rates,
     sync_permissions,
     order_db_target,
 )
@@ -155,11 +157,12 @@ def _existing(engine: OrderEngine, order_id: str) -> OrderSnapshot:
 
 
 def _refresh_credit(request: Request, engine: OrderEngine, counterparty: str) -> None:
-    """Give the engine the counterparty's latest credit position. Fails closed."""
+    """Give the engine the counterparty's latest credit position and the latest prices. Fails closed."""
     if not counterparty.strip():
         return  # the engine refuses it
     try:
         sync_credit(engine, _db_path(request, "credit_data.db"), _db_path(request, "party_data.db"), counterparty)
+        sync_market_rates(engine, _db_path(request, MARKET_RATES_DB))
     except Exception as exc:
         logger.error("Credit check failed for %s: %s (rejecting order)", counterparty, exc)
         raise HTTPException(

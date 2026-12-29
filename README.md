@@ -81,6 +81,10 @@ refused with the reason, and recorded as `Rejected`.
 - **Market orders** — Valued at `CREDIT_REFERENCE_PRICES` plus `CREDIT_MARKET_ORDER_BUFFER` (20%), and refused
   if the product has no reference price.
 - **Currencies** — Converted to the limit's currency at `CREDIT_FX_RATES`, and refused if there is no rate.
+- **Changing prices and rates** — `hgraph-tools prices set "Henry Hub" 4.05` or `... set EUR/USD 1.10` replaces
+  the setting from the next order on, without a restart, and records who set it.
+- **Limits from a file** — For a customer whose credit system is not connected yet, and off unless
+  `CREDIT_LIMITS_FROM_FILE=true`. See [Setting up a new customer](docs/new-customer.md).
 
 **Credit overrides** are off by default. To switch them on, set `CREDIT_OVERRIDE_APPROVALS` to the approvals
 an override needs, normally `compliance,credit,senior_management`, and `CREDIT_SYSTEM_KAFKA_TOPIC` to where
@@ -316,13 +320,9 @@ docker compose run --rm api python /app/scripts/seed_demo_data.py --db-dir /data
 docker compose up -d
 ```
 
-Without the demo data nobody has a role yet, so give the first users theirs. At least two people are needed to
-take an order from entry to fill:
-
-```bash
-docker compose exec api hgraph-tools entitlements update alice Sales
-docker compose exec api hgraph-tools entitlements update bob Trader
-```
+Without the demo data nobody has a role yet, and there are no counterparties or credit limits. Set them up from
+one file, as described in [Setting up a new customer](docs/new-customer.md). At least two people are needed to take
+an order from entry to fill. `hgraph-tools customer status` says what is still missing.
 
 Settings are read from `.env` if there is one (see `.env.example`), for example `AUTH_MODE=oidc` or
 `TRADE_KAFKA_TOPIC`. Without compose:
@@ -377,6 +377,15 @@ hgraph-tools entitlements update trader1 Trader
 hgraph-tools entitlements query trader1
 hgraph-tools entitlements check trader1 execute_trade
 hgraph-tools entitlements update ai-agent "AI Agent"
+hgraph-tools entitlements list
+hgraph-tools entitlements remove trader1
+
+# Setting up a customer (docs/new-customer.md)
+hgraph-tools customer example > customer.json
+hgraph-tools customer setup --file customer.json --check
+hgraph-tools customer setup --file customer.json
+hgraph-tools customer status
+hgraph-tools prices set "Henry Hub" 4.05
 
 # Static data
 hgraph-tools static-admin --init-db --db-path static_data.db
@@ -417,6 +426,7 @@ hgraph_platform_tools/
 │
 ├── hgraph_api/                         # FastAPI OMS service (REST + WebSocket)
 ├── hgraph_oms/                         # Order core: state machine, pre-trade checks, hgraph order book, engine
+├── hgraph_admin/                       # Setting up a customer and checking a deployment is ready
 ├── hgraph_oap_adapter/                 # Adapters between hg_oap domain objects and the pipeline
 ├── hgraph_entitlements/                # Role-based access control
 ├── hgraph_notification/                # Email notifications (Jinja2 + SMTP)
