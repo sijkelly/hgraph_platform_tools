@@ -72,6 +72,8 @@ class ProductSpec:
     :param pricing_instrument: Key into the booking pipeline's instrument mappings (e.g. ``outright``).
     :param commodity_reference: The floating price index the swap settles against.
     :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
+    :param aliases: Other names traders use for exactly this product, for reading messages.
+    :param tickers: Futures roots for it, so that ``NG`` lets ``NGG27`` be read as February 2027.
     """
 
     name: str
@@ -80,6 +82,8 @@ class ProductSpec:
     currency: str
     price_unit: str = ""
     asset: str = ""
+    aliases: tuple[str, ...] = ()
+    tickers: tuple[str, ...] = ()
 
 
 # Demo reference data.  A deployment replaces this with its own product master.
@@ -91,6 +95,8 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         currency="USD",
         price_unit="MMBtu",
         asset="NaturalGas",
+        aliases=("Henry Hub", "Henry Hub gas", "HH", "HH gas"),
+        tickers=("NG", "HH"),
     ),
     ProductSpec(
         name="WTI Crude Oil",
@@ -99,6 +105,8 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         currency="USD",
         price_unit="bbl",
         asset="Oil",
+        aliases=("WTI", "WTI crude"),
+        tickers=("CL", "WTI"),
     ),
     ProductSpec(
         name="TTF Natural Gas",
@@ -107,6 +115,8 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         currency="EUR",
         price_unit="MWh",
         asset="NaturalGas",
+        aliases=("TTF", "TTF gas"),
+        tickers=("TTF", "TFM"),
     ),
     ProductSpec(
         name="PJM Western Hub Power",
@@ -115,6 +125,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         currency="USD",
         price_unit="MWh",
         asset="Electricity",
+        aliases=("PJM Western Hub", "PJM West", "PJM West power", "PJM-W"),
     ),
 )
 

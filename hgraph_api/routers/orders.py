@@ -90,22 +90,20 @@ def _known_counterparties(request: Request) -> list[str]:
 
 @router.post("/parse-nlp", response_model=NLPParseResponse)
 def parse_nlp_order(request_body: NLPParseRequest, request: Request) -> NLPParseResponse:
-    """Parse free text into structured order fields using the AI model the deployment has set up.
+    """Read free text or pasted chat into order fields: by fixed rules, then by an AI model if one is set up.
 
     Nothing is submitted: the result is for a person to review, with warnings for anything
     that would stop the order submitting or its trades booking.
     """
-    from hgraph_api.services.nlp_order_parser import parse_order_text
+    from hgraph_api.services.nlp_order_parser import read_order
 
     if not request_body.text.strip():
         raise HTTPException(status_code=400, detail="Order text must not be empty")
 
     try:
-        parsed = parse_order_text(
+        parsed = read_order(
             request_body.text, context=request_body.context, counterparties=_known_counterparties(request)
         )
-    except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
     except Exception as exc:
         logger.error("NLP parsing failed: %s", exc)
         raise HTTPException(status_code=500, detail="Order parsing failed")
