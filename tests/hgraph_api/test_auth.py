@@ -432,3 +432,111 @@ def test_fixed_bearer_token_is_sent():
         base_url="https://oms.example.test", auth=BearerTokenAuth("abc"), transport=httpx.MockTransport(_Provider())
     ) as client:
         assert client.get("/api/v1/orders").json() == {"token": "abc"}
+
+
+# ---------------------------------------------------------------------------
+# Faults found by signing in with a real provider
+# ---------------------------------------------------------------------------
+
+
+class _Keys:
+    """Stands in for the provider's published keys, which can change or become unreachable."""
+
+    def __init__(self, monkeypatch, **published):
+        self.published, self.up, self.fetches, self.now = published, True, 0, 1000.0
+        monkeypatch.setattr(time, "monotonic", lambda: self.now)
+        monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda client: self._fetch(client))
+
+    def _fetch(self, client) -> dict:
+        self.fetches += 1
+        if not self.up:
+            raise jwt.PyJWKClientConnectionError("connection refused")
+        client._last_successful_fetch = time.monotonic()
+        to_jwk = jwt.algorithms.RSAAlgorithm.to_jwk
+        return {
+            "keys": [
+                {**json.loads(to_jwk(key.public_key())), "kid": kid, "use": "sig", "alg": "RS256"}
+                for kid, key in self.published.items()
+            ]
+        }
+
+
+def _verifier_with_keys() -> TokenVerifier:
+    return TokenVerifier(issuer=ISSUER, audience=AUDIENCE, jwks_url="https://idp.example.test/keys")
+
+
+def test_a_key_the_provider_withdraws_stops_working(monkeypatch):
+    keys = _Keys(monkeypatch, k1=_KEY)
+    verifier = _verifier_with_keys()
+    assert verifier.verify(make_token()) == "trader1"
+    keys.published = {"k2": _OTHER_KEY}
+    assert verifier.verify(make_token()) == "trader1"  # still cached
+    keys.now += 301
+    with pytest.raises(TokenError, match="could not be verified"):
+        verifier.verify(make_token())
+
+
+def test_a_new_key_works_within_seconds(monkeypatch):
+    keys = _Keys(monkeypatch, k1=_KEY)
+    verifier = _verifier_with_keys()
+    verifier.verify(make_token())
+    keys.published = {"k1": _KEY, "k2": _OTHER_KEY}
+    keys.now += 6
+    assert verifier.verify(make_token(_OTHER_KEY, kid="k2")) == "trader1"
+
+
+def test_people_carry_on_for_an_hour_while_the_provider_is_down(monkeypatch):
+    keys = _Keys(monkeypatch, k1=_KEY)
+    verifier = _verifier_with_keys()
+    verifier.verify(make_token())
+    keys.up = False
+    keys.now += 301
+    fetched = keys.fetches
+    for _ in range(5):
+        assert verifier.verify(make_token()) == "trader1"
+    assert keys.fetches == fetched + 1  # not once for every request
+    with pytest.raises(TokenServiceError):
+        verifier.verify(make_token(_OTHER_KEY, kid="k2"))  # a key never seen
+    keys.now += 3600
+    with pytest.raises(TokenServiceError):
+        verifier.verify(make_token())
+    keys.up = True
+    keys.now += 31
+    assert verifier.verify(make_token()) == "trader1"
+
+
+@pytest.mark.parametrize("verified,accepted", [(True, True), (None, True), (False, False)])
+def test_an_unverified_email_is_not_an_identity(verified, accepted):
+    by_email = TokenVerifier(
+        issuer=ISSUER, audience=AUDIENCE, user_claim="email", key_resolver=lambda _token: _KEY.public_key()
+    )
+    token = make_token(email="boss@example.test", email_verified=verified)
+    if accepted:
+        assert by_email.verify(token) == "boss@example.test"
+    else:
+        with pytest.raises(TokenError, match="not been verified"):
+            by_email.verify(token)
+
+
+@pytest.mark.parametrize("path", ["/ws/orders", "/ws/credit"])
+@pytest.mark.parametrize("ends", ["expired", "role removed"])
+def test_an_open_websocket_is_closed_when_its_user_loses_access(api, monkeypatch, path, ends):
+    from hgraph_api.middleware import auth
+
+    monkeypatch.setattr(auth, "_WS_CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(api.app.state, "enforce_entitlements", True)
+    monkeypatch.setattr(auth, "_user_actions", lambda _user: frozenset({"view_data"}))
+    with pytest.raises(WebSocketDisconnect) as closed:
+        with api.websocket_connect(path, headers=bearer()) as ws:
+            ws.receive_json()
+            if ends == "expired":
+
+                def expired(_token):
+                    raise TokenError("the token has expired")
+
+                monkeypatch.setattr(api.app.state.token_verifier, "verify", expired)
+            else:
+                monkeypatch.setattr(auth, "_user_actions", lambda _user: frozenset())
+            while True:
+                ws.receive_json()
+    assert closed.value.code == 1008

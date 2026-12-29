@@ -214,9 +214,9 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   from your identity provider (Entra ID, Okta, Auth0, Keycloak, ...). Set `OIDC_ISSUER` and `OIDC_AUDIENCE`;
   the signing keys are found through the issuer's discovery document. The token's signature, issuer, audience
   and expiry are checked, and `X-User-Id` is ignored. The server refuses to start if the settings are
-  incomplete.
+  incomplete. [Signing people in](docs/sign-in.md) says what to set up at the provider.
 - **User IDs** — The user ID is the token's `sub` claim, or the claim named by `OIDC_USER_CLAIM` (for example
-  `email`). Entitlements must be granted to that same ID. `GET /api/v1/me` shows who the API takes you to be.
+  `preferred_username`). Entitlements must be granted to that same ID. `GET /api/v1/me` shows who the API takes you to be.
   A signed-in user with no role can do nothing else.
 - **WebSockets** — Send the token in the `Authorization` header, or from a browser as the subprotocol pair
   `new WebSocket(url, ["bearer", token])`.

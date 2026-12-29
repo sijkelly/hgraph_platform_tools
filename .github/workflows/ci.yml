@@ -24,6 +24,7 @@ jobs:
           --health-retries 10
     env:
       TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      TEST_KEYCLOAK_URL: http://localhost:8180
     defaults:
       run:
         working-directory: hgraph_platform_tools
@@ -52,6 +53,16 @@ jobs:
 
       - name: Type check
         run: uv run mypy .
+
+      - name: Start an identity provider
+        run: |
+          docker compose -f compose.keycloak.yaml up -d
+          for attempt in $(seq 1 60); do
+            curl -fs "$TEST_KEYCLOAK_URL/realms/oms" > /dev/null && exit 0
+            sleep 2
+          done
+          docker compose -f compose.keycloak.yaml logs
+          exit 1
 
       - name: Tests
         run: uv run pytest tests/ -q --cov --cov-report=term-missing
