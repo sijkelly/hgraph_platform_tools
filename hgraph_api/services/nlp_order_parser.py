@@ -20,9 +20,21 @@ from hgraph_api.services.order_engine import parse_number
 from hgraph_oms.exposure import priced_quantity
 from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
 
-__all__ = ("DEFAULT_MODEL", "ORDER_FIELDS", "OUTPUT_SCHEMA", "parse_order_text", "review_parsed_order")
+__all__ = (
+    "DEFAULT_MODEL",
+    "ORDER_FIELDS",
+    "OUTPUT_SCHEMA",
+    "ParserUnavailableError",
+    "parse_order_text",
+    "review_parsed_order",
+)
 
 logger = logging.getLogger(__name__)
+
+
+class ParserUnavailableError(RuntimeError):
+    """The request itself failed (credentials, billing, network, a rejected request), so there was no reply to read."""
+
 
 # Override with the ORDER_PARSER_MODEL environment variable
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -118,7 +130,7 @@ def _get_client():
     try:
         return anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
     except Exception as exc:
-        raise RuntimeError(f"No Anthropic credentials are configured for order parsing: {exc}") from exc
+        raise ParserUnavailableError(f"No Anthropic credentials are configured for order parsing: {exc}") from exc
 
 
 def review_parsed_order(parsed: dict[str, Any], products: Iterable[ProductSpec] = DEFAULT_PRODUCTS) -> list[str]:
@@ -187,7 +199,8 @@ def parse_order_text(
     :param usage: If given, the request's ``input_tokens`` and ``output_tokens`` are added to it.
     :returns: Dict of the fields found (each with ``value`` and ``confidence``), plus ``notes``,
         ``warnings`` from :func:`review_parsed_order` and the ``raw_text``.
-    :raises RuntimeError: If the model cannot be reached, declines, or its reply is unusable.
+    :raises ParserUnavailableError: If the request failed.
+    :raises RuntimeError: If the model declines, or its reply is unusable.
     """
     products = tuple(products)
     client = _get_client()
@@ -212,7 +225,7 @@ def parse_order_text(
         )
     except Exception as exc:
         logger.error("Order parsing request failed: %s", exc)
-        raise RuntimeError(f"Order parsing is unavailable: {type(exc).__name__}") from exc
+        raise ParserUnavailableError(f"Order parsing is unavailable: {type(exc).__name__}") from exc
 
     if usage is not None:
         for name in ("input_tokens", "output_tokens"):

@@ -21,11 +21,32 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Callable, Iterable
 
-from hgraph_api.services.nlp_order_parser import ORDER_FIELDS
+from hgraph_api.services.nlp_order_parser import ORDER_FIELDS, ParserUnavailableError
 from hgraph_api.services.order_engine import parse_number
 from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
 
-__all__ = ("EvalCase", "CaseResult", "load_cases", "grade_field", "grade_case", "run_cases", "summarise")
+__all__ = (
+    "PRICES",
+    "EvalCase",
+    "CaseResult",
+    "call_cost",
+    "case_inputs",
+    "load_cases",
+    "grade_field",
+    "grade_case",
+    "grade_saved",
+    "run_cases",
+    "summarise",
+)
+
+# US dollars per million input and output tokens, from https://platform.claude.com/docs/en/about-claude/pricing
+# (checked 2026-12-29)
+PRICES: dict[str, tuple[float, float]] = {
+    "claude-opus-5-6": (4.0, 20.0),
+    "claude-opus-5-5": (4.0, 20.0),
+    "claude-sonnet-5-6": (2.0, 10.0),
+    "claude-haiku-5-5": (0.10, 0.50),
+}
 
 _NUMERIC_FIELDS = ("quantity", "price")
 
@@ -54,12 +75,14 @@ class CaseResult:
     :param fields: Per field, whether the parser's value was correct.
     :param got: The parser's value per field (``None`` if it left the field out).
     :param error: Why the parser produced nothing, if it failed outright; every field is then wrong.
+    :param parsed: Everything the parser returned, including confidences, notes and warnings.
     """
 
     case: EvalCase
     fields: dict[str, bool] = field(default_factory=dict)
     got: dict[str, str | None] = field(default_factory=dict)
     error: str = ""
+    parsed: dict[str, Any] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -147,27 +170,64 @@ def grade_case(
         value = parsed.get(name)
         got[name] = str(value.get("value", "")) if isinstance(value, dict) else None
     fields = {name: grade_field(name, case.expected[name], got[name], products) for name in ORDER_FIELDS}
-    return CaseResult(case=case, fields=fields, got=got)
+    return CaseResult(case=case, fields=fields, got=got, parsed=parsed)
 
 
-def run_cases(cases: Iterable[EvalCase], parse: Callable[..., dict[str, Any]]) -> list[CaseResult]:
+def _failed(case: EvalCase, error: str) -> CaseResult:
+    return CaseResult(case=case, fields={name: False for name in ORDER_FIELDS}, error=error)
+
+
+def case_inputs(case: EvalCase) -> dict[str, Any]:
+    """Return what the parser is given for a case, in a form that can be saved as JSON and compared."""
+    return {
+        "text": case.text,
+        "context": case.context,
+        "today": case.today.isoformat(),
+        "counterparties": list(case.counterparties),
+    }
+
+
+def grade_saved(case: EvalCase, saved: dict[str, Any]) -> CaseResult:
+    """Grade a reply saved by an earlier run, so that it need not be paid for again."""
+    if saved["error"]:
+        return _failed(case, saved["error"])
+    return grade_case(case, saved["parsed"])
+
+
+def call_cost(model: str, usage: dict[str, int]) -> float:
+    """Return what a request cost in US dollars, given its token usage.
+
+    :raises KeyError: If the model's price is not in :data:`PRICES`.
+    """
+    price_in, price_out = PRICES[model]
+    return (usage.get("input_tokens", 0) * price_in + usage.get("output_tokens", 0) * price_out) / 1_000_000
+
+
+def run_cases(
+    cases: Iterable[EvalCase],
+    parse: Callable[..., dict[str, Any]],
+    keep_going: Callable[[CaseResult], bool] = lambda result: True,
+) -> list[CaseResult]:
     """Run the parser over every case and grade it.
 
     :param parse: Called like :func:`~hgraph_api.services.nlp_order_parser.parse_order_text`.
-        A case the parser fails on is recorded with the error, not raised.
+        A reply that cannot be used is recorded as that case's error, not raised.
+    :param keep_going: Called with each result as it arrives; returning ``False`` ends the run there.
+    :raises ParserUnavailableError: If a request fails, because the ones after it would fail too.
     """
     results = []
     for case in cases:
         try:
             parsed = parse(case.text, case.context, counterparties=case.counterparties, today=case.today)
+        except ParserUnavailableError:
+            raise
         except Exception as exc:
-            results.append(
-                CaseResult(
-                    case=case, fields={name: False for name in ORDER_FIELDS}, error=f"{type(exc).__name__}: {exc}"
-                )
-            )
-            continue
-        results.append(grade_case(case, parsed))
+            result = _failed(case, f"{type(exc).__name__}: {exc}")
+        else:
+            result = grade_case(case, parsed)
+        results.append(result)
+        if not keep_going(result):
+            break
     return results
 
 

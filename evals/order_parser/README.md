@@ -17,9 +17,21 @@ real order flow. Replace or extend them with real, anonymised messages before re
 # Show what would run and how many API calls it makes, without calling the API
 uv run python scripts/eval_order_parser.py --dry-run
 
-# Run it (one Claude API call per case; needs ANTHROPIC_API_KEY)
-uv run python scripts/eval_order_parser.py --yes --output evals/order_parser/results.json
+# Run it (one paid Claude API call per case); --ask-key prompts for the key without showing or saving it
+uv run python scripts/eval_order_parser.py --yes --ask-key --output evals/order_parser/results.json
+
+# Grade the saved replies again, after correcting a case's expected values, without calling the API
+uv run python scripts/eval_order_parser.py --regrade --output evals/order_parser/results.json
 ```
 
-Each run makes one API call per case with the model in `ORDER_PARSER_MODEL` (default `claude-opus-5-5`).
-The script prints token usage at the end, which is what the run cost.
+Without `--ask-key` the key comes from `ANTHROPIC_API_KEY`. The model is `ORDER_PARSER_MODEL` (default
+`claude-opus-5-5`). The script prints the tokens used and the cost, from the prices in `parser_eval.py`.
+
+- Every reply is saved to `--output` as it arrives. Running the same command again sends only the cases that
+  are not there yet. Use a new file after changing the prompt or the model.
+- The run stops at the first request that fails, and once the file records `--max-cost` dollars (default 1).
+  The limit is checked after each reply, so one reply can take the total past it.
+
+The results file holds the messages themselves. Git ignores `evals/order_parser/results*.json` and
+`evals/order_parser/private*`. Keep real messages in files with those names, or outside the repository, because
+this repository is public.

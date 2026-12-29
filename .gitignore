@@ -44,3 +44,7 @@ venv_*/
 htmlcov/
 .mypy_cache/
 .pytest_cache/
+
+# Parser evaluation results, and real messages used as cases
+evals/order_parser/results*.json*
+evals/order_parser/private*
