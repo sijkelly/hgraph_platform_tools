@@ -9,7 +9,7 @@ authors = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "hgraph>=0.8.40,<0.9",
+    "hgraph>=0.9.44,<0.10",
     "pandas>=2.0",
     "numpy>=1.23",
     "python-dotenv>=1.0",
