@@ -44,7 +44,7 @@ The project consumes hgraph as a dependency and follows its coding conventions.
 curl -LsSf https://astral.sh/uv/install.sh | sh
 
 # 2. Clone the hg_oap fork next to this repo (pyproject.toml installs it from ../hg_oap)
-git clone -b simon/extensions https://github.com/sijkelly/hg_oap.git ../hg_oap
+git clone -b platform-tools-extensions https://github.com/sijkelly/hg_oap.git ../hg_oap
 
 # 3. Create virtual environment with Python 3.12
 uv venv --python 3.12 .venv
@@ -60,7 +60,7 @@ uv run pytest tests/ -q
 
 - **hgraph** comes from PyPI, pinned to the C++-backed 0.9 line (``>=0.9.44,<0.10``); ``uv.lock`` pins the
   exact release the Docker image is built with.
-- **hg-oap** comes from Simon's fork, **not PyPI**: ``sijkelly/hg_oap`` branch ``simon/extensions``
+- **hg-oap** comes from a fork, **not PyPI**: ``sijkelly/hg_oap`` branch ``platform-tools-extensions``
   (upstream ``hhenson/hg_oap`` plus the parties, credit, regulatory, swap/swaption and sales-order modules).
   ``[tool.uv.sources]`` installs it from the sibling ``../hg_oap`` clone; CI checks it out there, and the Docker
   build takes it as the ``hg_oap`` build context.
@@ -71,7 +71,7 @@ uv run pytest tests/ -q
 |----------|------|------|
 | ``ci.yml`` | push to ``main``, every PR | Black, mypy, pytest (SQLite and PostgreSQL); builds and smoke-tests the image |
 | ``upstream-check.yml`` | Mondays 06:00 UTC, manual | Upgrades hgraph and hgraph-web in ``uv.lock``; green → PR ``automation/upstream-upgrade``, red → issue labelled ``upstream-break``. Also tests the newest release outside the pin and reports it as an issue labelled ``upstream-outside-pin`` |
-| ``hg-oap-fork-check.yml`` | Mondays 07:00 UTC, manual | Rebases ``simon/extensions`` onto ``hhenson/hg_oap`` main (never pushes), runs both test suites on the hgraph version in ``uv.lock``, reports via issue labelled ``hg-oap-fork`` |
+| ``hg-oap-fork-check.yml`` | Mondays 07:00 UTC, manual | Rebases ``platform-tools-extensions`` onto ``hhenson/hg_oap`` main (never pushes), runs both test suites on the hgraph version in ``uv.lock``, reports via issue labelled ``hg-oap-fork`` |
 
 Run one by hand: ``gh workflow run upstream-check.yml``.
 

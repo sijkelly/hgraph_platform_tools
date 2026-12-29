@@ -6,7 +6,7 @@ Every company, person, message and number is made up.
 
 ## Run it
 
-You need Docker, with `hg_oap` (branch `simon/extensions`) and `hgraph_oms_ui` checked out next to this
+You need Docker, with `hg_oap` (branch `platform-tools-extensions`) and `hgraph_oms_ui` checked out next to this
 repository. The first start builds the images and takes several minutes; later ones reuse them.
 
 ```bash

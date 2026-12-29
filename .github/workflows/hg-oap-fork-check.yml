@@ -1,6 +1,6 @@
 name: hg_oap fork check
 
-# Weekly: try rebasing sijkelly/hg_oap@simon/extensions onto hhenson/hg_oap main,
+# Weekly: try rebasing sijkelly/hg_oap@platform-tools-extensions onto hhenson/hg_oap main,
 # then run hg_oap's own tests and this repo's tests against the rebased code.
 #
 # This job never pushes to the fork. It reports the outcome as an issue in this
@@ -23,7 +23,7 @@ permissions:
 
 env:
   FORK_REPO: sijkelly/hg_oap
-  FORK_BRANCH: simon/extensions
+  FORK_BRANCH: platform-tools-extensions
   UPSTREAM_REPO: hhenson/hg_oap
   UPSTREAM_BRANCH: main
 

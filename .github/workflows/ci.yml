@@ -31,12 +31,12 @@ jobs:
         with:
           path: hgraph_platform_tools
 
-      # pyproject.toml installs hg-oap from ../hg_oap (the simon/extensions fork branch),
+      # pyproject.toml installs hg-oap from ../hg_oap (the platform-tools-extensions fork branch),
       # so it is checked out as a sibling directory.
       - uses: actions/checkout@v4
         with:
           repository: sijkelly/hg_oap
-          ref: simon/extensions
+          ref: platform-tools-extensions
           path: hg_oap
 
       - uses: astral-sh/setup-uv@v5
@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: sijkelly/hg_oap
-          ref: simon/extensions
+          ref: platform-tools-extensions
           path: hg_oap
 
       - name: Build image
