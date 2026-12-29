@@ -23,6 +23,9 @@ __all__ = (
     "CancelOrder",
     "RejectOrder",
     "FillOrder",
+    "ApproveCredit",
+    "DeclineCredit",
+    "CreditApproval",
     "CreditPosition",
     "CreditRemoved",
     "OrderFill",
@@ -90,29 +93,35 @@ class OrderMessage(OmsInput):
 class NewOrder(OrderMessage):
     """Create an order. It is pre-trade checked and, if it passes, starts as ``Pending``.
 
-    :param credit_override_reason: Why the order should go ahead although its counterparty has no
-        credit limit.  Ignored if there is a limit; the user must hold ``override_credit``.
+    :param credit_hold: Set by the order book, whatever the sender puts here: why the order is held
+        until a credit override is approved, or empty if it is not.
     """
 
     details: OrderDetails
-    credit_override_reason: str = ""
+    credit_hold: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class AcceptOrder(OrderMessage):
-    """The desk takes a ``Pending`` order on; it becomes ``Working``."""
+    """The desk takes a ``Pending`` order on; it becomes ``Working``.
+
+    :param credit_override: Set by the order book, whatever the sender puts here: ``True`` if the order
+        has no credit limit behind it and goes ahead on its approvals.
+    """
+
+    credit_override: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
 class AmendOrder(OrderMessage):
     """Change the quantity and/or limit price of an open order. ``None`` leaves a field unchanged.
 
-    :param credit_override_reason: As for :class:`NewOrder`.
+    :param credit_hold: As for :class:`NewOrder`; ``None`` leaves the order's hold as it is.
     """
 
     quantity: float | None = None
     price: float | None = None
-    credit_override_reason: str = ""
+    credit_hold: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -139,6 +148,26 @@ class FillOrder(OrderMessage):
     fill_id: str
     quantity: float
     price: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class ApproveCredit(OrderMessage):
+    """One of the approvals an order needs to go ahead without a credit limit.
+
+    :param approval: Which approval this is, for example ``compliance``.
+    :param credit_hold: As for :class:`NewOrder`; ``None`` leaves the order's hold as it is.
+    """
+
+    approval: str
+    reason: str
+    credit_hold: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeclineCredit(OrderMessage):
+    """An approver refuses the credit override; the order becomes ``Rejected``."""
+
+    reason: str
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -181,11 +210,25 @@ class OrderFill:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CreditApproval:
+    """An approval given for an order's credit override."""
+
+    approval: str
+    user_id: str
+    reason: str
+    at: datetime | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class OrderSnapshot:
     """The full state of an order after its latest change.
 
     :param version: Starts at 0 and increases by one with every applied message.
     :param reason: Why the order was rejected or cancelled; empty otherwise.
+    :param credit_hold: Why the order cannot be accepted until a credit override is approved; empty if it can.
+    :param credit_hold_by: Who entered or enlarged the order that is on hold.
+    :param credit_approvals: The override approvals given so far.
+    :param credit_override: The order was accepted on those approvals, with no credit limit behind it.
     :param created_at: When the order was first processed (UTC), if the caller supplied a time.
     :param updated_at: When the latest applied message was processed (UTC).
     """
@@ -201,6 +244,10 @@ class OrderSnapshot:
     reason: str = ""
     created_by: str = ""
     updated_by: str = ""
+    credit_hold: str = ""
+    credit_hold_by: str = ""
+    credit_approvals: tuple[CreditApproval, ...] = ()
+    credit_override: bool = False
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

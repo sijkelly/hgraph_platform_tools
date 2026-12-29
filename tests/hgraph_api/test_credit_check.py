@@ -1,6 +1,5 @@
 """The credit check through the API: orders that must be refused, and the settings that shape it."""
 
-import json
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -15,11 +14,9 @@ from hgraph_static_admin.credit_store import upsert_credit_utilization
 from hgraph_static_admin.party_store import init_party_db, upsert_legal_entity
 from tests.credit_lines import grant_credit
 
-_AGENT = {"X-User-Id": "ai-agent"}
 _TRADER = {"X-User-Id": "trader1"}
-_MANAGER = {"X-User-Id": "manager1"}
 _LAPSED = date.today() - timedelta(days=2)
-_SETTINGS = ("CREDIT_REQUIRE_LIMIT", "CREDIT_REFERENCE_PRICES", "CREDIT_MARKET_ORDER_BUFFER", "CREDIT_FX_RATES")
+_SETTINGS = ("CREDIT_OVERRIDE_APPROVALS", "CREDIT_REFERENCE_PRICES", "CREDIT_MARKET_ORDER_BUFFER", "CREDIT_FX_RATES")
 
 
 @pytest.fixture(autouse=True)
@@ -43,12 +40,7 @@ def db(tmp_path):
 
 
 @pytest.fixture()
-def api(tmp_path, db, monkeypatch):
-    monkeypatch.setattr(
-        "hgraph_entitlements.example_code.get_user_role",
-        lambda conn, user_id: {"trader1": "Trader", "manager1": "Trading Manager"}.get(user_id),
-    )
-    monkeypatch.setenv("ENTITLEMENTS_DB_PATH", str(tmp_path / "entitlements.db"))
+def api(tmp_path, db):
     app = create_app()
     app.state.db_dir = str(tmp_path)
     with TestClient(app, headers=_TRADER) as client:
@@ -179,49 +171,11 @@ def test_utilisation_without_a_limit_is_not_a_limit(api, db):
     _refused(_submit(api, counterparty="NOLIMIT"), "No credit limit is set")
 
 
-# ---------- the override ----------
-
-
-def test_only_a_trading_manager_can_override_a_missing_limit(api):
-    override = {"counterparty": "NOLIMIT", "credit_override_reason": "Approved by credit, ticket 42"}
-    _refused(_submit(api, **override), "User 'trader1' lacks permission 'override_credit'", status=403)
-
-    accepted = _submit(api, headers=_MANAGER, **override)
-    assert (accepted.status_code, accepted.json()["created_by"]) == (201, "manager1")
-
-    # Growing the order needs the override again; shrinking it does not
-    url = f"/api/v1/orders/{accepted.json()['order_id']}"
-    _refused(api.patch(url, json={"quantity": "20000000"}, headers=_MANAGER), "No credit limit is set")
-    grown = {"quantity": "20000000", "credit_override_reason": "Approved again"}
-    assert api.patch(url, json=grown, headers=_MANAGER).status_code == 200
-    assert api.patch(url, json={"quantity": "5000000"}).status_code == 200
-
-
-def test_override_does_not_lift_a_limit_or_admit_an_unknown_counterparty(api):
-    reason = {"credit_override_reason": "Approved by phone"}
-    _refused(_submit(api, headers=_MANAGER, quantity="20000000", **reason), "would breach credit limit")
-    _refused(_submit(api, headers=_MANAGER, counterparty="nolimit", **reason), "Unknown counterparty")
-
-
-def test_override_reason_is_in_the_event_log(api, tmp_path):
-    from hgraph_oms.event_log import read_events
-
-    _submit(api, headers=_MANAGER, counterparty="NOLIMIT", credit_override_reason="Approved, ticket 42")
-    (event,) = read_events(str(tmp_path / "order_events.db"))
-    assert (event.accepted, event.message.credit_override_reason) == (True, "Approved, ticket 42")
-
-
-def test_a_proposal_cannot_carry_an_override_but_the_person_confirming_can_give_one(api):
-    draft = _order(counterparty="NOLIMIT", credit_override_reason="Trust me", rationale="client asked")
-
-    def propose():
-        proposal = api.post("/api/v1/proposals", json=draft, headers=_AGENT)
-        assert "Trust me" not in json.dumps(proposal.json())
-        return f"/api/v1/proposals/{proposal.json()['proposal_id']}/confirm"
-
-    _refused(api.post(propose(), headers=_MANAGER), "No credit limit is set for NOLIMIT")
-    body = {"credit_override_reason": "Approved, ticket 42"}
-    assert api.post(propose(), json=body, headers=_MANAGER).status_code == 201
+def test_credit_is_checked_again_when_the_order_is_accepted(api, db):
+    order_id = _submit(api).json()["order_id"]
+    grant_credit(db, "ACME", status=CreditStatus.SUSPENDED)
+    _refused(api.patch(f"/api/v1/orders/{order_id}", json={"status": "Working"}), "not active (status: Suspended)")
+    assert api.get(f"/api/v1/orders/{order_id}").json()["status"] == "Pending"
 
 
 # ---------- settings ----------
@@ -232,7 +186,6 @@ def test_default_settings():
 
 
 def test_settings_reach_the_check(tmp_path, db, monkeypatch):
-    monkeypatch.setenv("CREDIT_REQUIRE_LIMIT", "false")
     monkeypatch.setenv("CREDIT_REFERENCE_PRICES", "Henry Hub Natural Gas=4; TTF Natural Gas = 30")
     monkeypatch.setenv("CREDIT_MARKET_ORDER_BUFFER", "0.25")
     monkeypatch.setenv("CREDIT_FX_RATES", "eur/usd=1.10")
@@ -240,8 +193,6 @@ def test_settings_reach_the_check(tmp_path, db, monkeypatch):
     app.state.db_dir = str(tmp_path)
     market = {"order_type": "Market", "price": ""}
     with TestClient(app, headers=_TRADER) as api:
-        assert _submit(api, counterparty="NOLIMIT", quantity="999999999").status_code == 201
-        _refused(_submit(api, counterparty="acme"), "Unknown counterparty")
         _refused(_submit(api, **market), "Order exposure 50,000,000 USD")
         ttf = {"instrument": "TTF Natural Gas", "unit": "MWh", "quantity": "1000000"}
         _refused(_submit(api, **ttf, **market), "Order exposure 41,250,000 USD")
@@ -250,7 +201,8 @@ def test_settings_reach_the_check(tmp_path, db, monkeypatch):
 @pytest.mark.parametrize(
     "name,value",
     [
-        ("CREDIT_REQUIRE_LIMIT", "maybe"),
+        ("CREDIT_OVERRIDE_APPROVALS", "compliance,ceo"),
+        ("CREDIT_OVERRIDE_APPROVALS", "credit,credit"),
         ("CREDIT_REFERENCE_PRICES", "Henry Hub Natural Gas"),
         ("CREDIT_REFERENCE_PRICES", "Henry Hub Natural Gas=cheap"),
         ("CREDIT_REFERENCE_PRICES", "Henry Hub Natural Gas=0"),

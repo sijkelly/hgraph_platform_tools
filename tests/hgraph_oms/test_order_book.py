@@ -235,18 +235,25 @@ def test_an_order_can_be_reduced_but_not_increased_once_its_limit_is_suspended()
     assert "not active (status: Suspended)" in ticks[-1]["responses"][0].reason
 
 
-def test_credit_override_needs_its_own_permission_even_when_entitlements_are_off():
-    def order(order_id, user_id, reason="Approved by phone"):
-        return NewOrder(order_id=order_id, user_id=user_id, details=_details(), credit_override_reason=reason)
-
+def test_accepting_an_order_checks_credit_again():
+    position = CreditPosition(counterparty="ACME", limit_amount=1_500.0)
     ticks = _run(
         _book,
-        [None, (order("O1", "trader1"), order("O2", "manager1"), order("O3", "manager1", reason=" "))],
-        credit=[{"ACME": CreditPosition(counterparty="ACME", limit_amount=None)}],
-        permissions=[{"trader1": frozenset({"execute_trade"}), "manager1": frozenset({"override_credit"})}],
+        [(_new("O1"),), (AcceptOrder(order_id="O1"),), (AcceptOrder(order_id="O1"),)],
+        credit=[
+            {"ACME": position},
+            {"ACME": replace(position, limit_amount=None)},
+            {"ACME": position},
+        ],
     )
-    assert [r.reason for r in ticks[0]["responses"]] == [
-        "User 'trader1' lacks permission 'override_credit'",
-        "",
-        "No credit limit is set for ACME",
+    assert [tick["responses"][0].reason for tick in ticks] == ["", "No credit limit is set for ACME", ""]
+
+
+def test_a_sender_cannot_set_what_the_order_book_decides():
+    messages = [
+        (replace(_new("O1"), credit_hold="made up"),),
+        (AcceptOrder(order_id="O1", credit_override=True),),
     ]
+    ticks = _run(_book, messages)
+    assert ticks[0]["orders"]["O1"].credit_hold == ""
+    assert not ticks[1]["orders"]["O1"].credit_override

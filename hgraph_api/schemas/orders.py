@@ -1,21 +1,24 @@
 """Pydantic models for order API request/response serialisation."""
 
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel
 
 __all__ = (
-    "ConfirmProposalRequest",
+    "ApproveOverrideRequest",
     "CreateOrderRequest",
+    "CreditApprovalResponse",
+    "DeclineOverrideRequest",
     "FillRequest",
     "NLPParseRequest",
     "NLPParseResponse",
     "OrderField",
     "OrderResponse",
+    "OverrideReportResponse",
+    "OverridesResponse",
     "ProposalDecisionRequest",
     "ProposalResponse",
     "ProposeOrderRequest",
-    "SubmitOrderRequest",
     "TradeBookingResponse",
     "UpdateOrderRequest",
 )
@@ -72,17 +75,6 @@ class CreateOrderRequest(BaseModel):
     book: str = ""
 
 
-class SubmitOrderRequest(CreateOrderRequest):
-    """Request to submit an order.
-
-    ``credit_override_reason`` lets an order through for a counterparty that has no credit limit,
-    if the user holds ``override_credit``.  It is kept apart from the order fields so that a
-    proposal cannot carry one: the person confirming gives it.
-    """
-
-    credit_override_reason: str = ""
-
-
 class UpdateOrderRequest(BaseModel):
     """Request to move an order to a new status, or to amend it.
 
@@ -94,8 +86,7 @@ class UpdateOrderRequest(BaseModel):
       total filled quantity after the fill (optional for ``Filled``).  ``fill_price``
       defaults to the order's limit price and is required for a market order.
 
-    Without ``status``, ``quantity`` and/or ``price`` amend an open order;
-    ``credit_override_reason`` then works as for a new order.
+    Without ``status``, ``quantity`` and/or ``price`` amend an open order.
     """
 
     status: Optional[str] = None
@@ -104,7 +95,6 @@ class UpdateOrderRequest(BaseModel):
     quantity: Optional[str] = None
     price: Optional[str] = None
     reason: str = ""
-    credit_override_reason: str = ""
 
 
 class FillRequest(BaseModel):
@@ -119,8 +109,55 @@ class FillRequest(BaseModel):
     fill_id: str = ""
 
 
+class CreditApprovalResponse(BaseModel):
+    """An approval given for an order's credit override."""
+
+    approval: str
+    user_id: str
+    reason: str
+    approved_at: str
+
+
+class ApproveOverrideRequest(BaseModel):
+    """One approval of an order's credit override. ``approval`` is one of the required approvals."""
+
+    approval: str
+    reason: str
+
+
+class DeclineOverrideRequest(BaseModel):
+    """Refuse an order's credit override, which rejects the order."""
+
+    reason: str
+
+
+class OverrideReportResponse(BaseModel):
+    """An override reported to the credit system. ``status`` is ``Pending`` until it is acknowledged."""
+
+    order_id: str
+    message: dict[str, Any]
+    status: str
+    attempts: int
+    detail: str
+    updated_at: str
+
+
+class OverridesResponse(BaseModel):
+    """How credit overrides work in this deployment, and those used so far.
+
+    ``required_approvals`` is empty when overrides are switched off.
+    """
+
+    required_approvals: list[str]
+    reports: list[OverrideReportResponse]
+
+
 class OrderResponse(BaseModel):
-    """Full order representation."""
+    """Full order representation.
+
+    ``credit_hold`` says why a ``Pending`` order cannot be accepted until a credit override is
+    approved, and is empty otherwise.  ``credit_override`` is true once it was accepted on one.
+    """
 
     order_id: str
     instrument: str
@@ -137,6 +174,9 @@ class OrderResponse(BaseModel):
     filled_quantity: str
     average_price: str = ""
     reason: str = ""
+    credit_hold: str = ""
+    credit_approvals: list[CreditApprovalResponse] = []
+    credit_override: bool = False
     version: int = 0
     created_by: str = ""
     updated_by: str = ""
@@ -184,12 +224,6 @@ class ProposalDecisionRequest(BaseModel):
     """Optional reason when dismissing a proposal."""
 
     reason: str = ""
-
-
-class ConfirmProposalRequest(BaseModel):
-    """Optional credit override when confirming a proposal, as for a new order."""
-
-    credit_override_reason: str = ""
 
 
 class ProposalResponse(BaseModel):

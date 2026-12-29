@@ -18,7 +18,7 @@ from functools import lru_cache
 from hgraph_oms.model import OrderDetails, OrderSnapshot
 from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
 
-__all__ = ("CreditRules", "priced_quantity", "assumed_price", "convert", "order_exposure")
+__all__ = ("CreditRules", "priced_quantity", "assumed_price", "convert", "order_exposure", "order_value")
 
 # Spellings of the units that products are priced in
 _UNIT_NAMES = {
@@ -33,9 +33,9 @@ _HOURS_PER_DAY = 24
 class CreditRules:
     """How orders are valued and what happens when there is no limit to check them against.
 
-    :param require_limit: Refuse an order for a counterparty with no credit limit, unless a user who
-        may override credit gives a reason.  ``False`` lets such orders through unchecked; an unknown
-        counterparty is refused either way.
+    :param override_approvals: The approvals that together let an order go ahead for a counterparty with
+        no credit limit, for example ``("compliance", "credit", "senior_management")``.  Empty, the
+        default, means there are no overrides: such an order is refused.
     :param reference_prices: ``(instrument, price)`` pairs used to value market orders.  A market
         order for an instrument that is not listed is refused.
     :param market_order_buffer: Added to the reference price, as a fraction, because a market order
@@ -43,7 +43,7 @@ class CreditRules:
     :param fx_rates: ``("EUR/USD", 1.10)`` pairs: how much of the second currency one unit of the first buys.
     """
 
-    require_limit: bool = True
+    override_approvals: tuple[str, ...] = ()
     products: tuple[ProductSpec, ...] = DEFAULT_PRODUCTS
     reference_prices: tuple[tuple[str, float], ...] = ()
     market_order_buffer: float = 0.2
@@ -136,3 +136,12 @@ def order_exposure(
     product = find_product(order.details.instrument, rules.products)
     total = priced_quantity(amount, order.details.unit, order.details.delivery_period, product)
     return convert(total, product.currency, currency, rules)
+
+
+def order_value(order: OrderSnapshot, rules: CreditRules) -> tuple[float, str]:
+    """Return what the order is worth and the currency its product is priced in.
+
+    :raises ValueError: If the order cannot be valued.
+    """
+    currency = find_product(order.details.instrument, rules.products).currency
+    return order_exposure(order, rules, currency), currency

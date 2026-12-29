@@ -12,12 +12,16 @@ from typing import Iterable, Mapping
 from hgraph_oms.exposure import CreditRules, convert, order_exposure
 from hgraph_oms.model import CreditPosition, OrderSnapshot
 
-__all__ = ("EXECUTE_TRADE", "OVERRIDE_CREDIT", "check_credit", "check_entitlement")
+__all__ = ("EXECUTE_TRADE", "OVERRIDE_ACTIONS", "check_credit", "check_entitlement", "check_override_decision")
 
 # Entitlements action required to create or change an order
 EXECUTE_TRADE = "execute_trade"
-# Entitlements action required to trade with a counterparty that has no credit limit
-OVERRIDE_CREDIT = "override_credit"
+# Approvals a credit override can need, and the entitlements action that lets a user give each one
+OVERRIDE_ACTIONS: Mapping[str, str] = {
+    "compliance": "approve_override_compliance",
+    "credit": "approve_override_credit",
+    "senior_management": "approve_override_senior_management",
+}
 
 
 def check_credit(
@@ -27,8 +31,6 @@ def check_credit(
     rules: CreditRules,
     *,
     at: datetime,
-    override_reason: str = "",
-    override_failure: str = "",
 ) -> str:
     """Check an order against its counterparty's credit limit.
 
@@ -40,9 +42,6 @@ def check_credit(
     :param others: Every other order.  Those for other counterparties are ignored.
     :param position: The counterparty's credit position, or ``None`` if the counterparty is unknown.
     :param at: When the order is being checked; a limit must be in force on that (UTC) date.
-    :param override_reason: Why the order should go ahead with no limit.  Only applies when the
-        counterparty is known and has no limit; it never lifts a limit that exists.
-    :param override_failure: Why the user may not override, or empty if they may.
     :returns: A rejection reason, or an empty string.
     """
     counterparty = order.details.counterparty
@@ -52,10 +51,6 @@ def check_credit(
         return f"Unknown counterparty '{counterparty}': use the exact symbol from the counterparty list"
 
     if position.limit_amount is None:
-        if not rules.require_limit:
-            return ""
-        if override_reason.strip():
-            return override_failure
         return f"No credit limit is set for {counterparty}"
 
     today = at.date()
@@ -107,3 +102,23 @@ def check_entitlement(user_id: str, action: str, permissions: Mapping[str, froze
     if action not in permissions.get(user_id, frozenset()):
         return f"User '{user_id}' lacks permission '{action}'"
     return ""
+
+
+def check_override_decision(
+    user_id: str, approval: str | None, rules: CreditRules, permissions: Mapping[str, frozenset[str]]
+) -> str:
+    """Check the user may decide a credit override.
+
+    Unlike :func:`check_entitlement` this is never skipped, whether or not entitlements are enforced.
+
+    :param approval: The approval being given, or ``None`` when declining, which any approver may do.
+    :returns: A rejection reason, or an empty string.
+    """
+    if not rules.override_approvals:
+        return "Credit overrides are switched off"
+    if approval is not None:
+        if approval not in rules.override_approvals:
+            return f"Approval must be one of: {', '.join(rules.override_approvals)}"
+        return check_entitlement(user_id, OVERRIDE_ACTIONS[approval], permissions)
+    failures = [check_entitlement(user_id, OVERRIDE_ACTIONS[a], permissions) for a in rules.override_approvals]
+    return "" if "" in failures else failures[0]

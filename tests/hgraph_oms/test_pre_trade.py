@@ -7,7 +7,7 @@ import pytest
 
 from hgraph_oms.exposure import CreditRules, order_exposure, priced_quantity
 from hgraph_oms.model import CreditPosition, OrderDetails, OrderFill, OrderSnapshot, OrderStatus
-from hgraph_oms.pre_trade import check_credit
+from hgraph_oms.pre_trade import check_credit, check_override_decision
 from hgraph_oms.trades import find_product
 
 NOW = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
@@ -122,21 +122,33 @@ def test_power_order_is_refused_on_its_value_over_the_period():
     assert "Order exposure 394,200,000 USD would breach credit limit for ACME" in reason
 
 
-@pytest.mark.parametrize("rules", [CreditRules(), CreditRules(require_limit=False)])
-def test_unknown_or_missing_counterparty_is_always_refused(rules):
-    override = {"override_reason": "Approved by phone"}
-    assert "Unknown counterparty 'acme'" in _check(
-        replace(GAS, counterparty="acme"), position=None, rules=rules, **override
+def test_unknown_or_missing_counterparty_is_refused():
+    assert "Unknown counterparty 'acme'" in _check(replace(GAS, counterparty="acme"), position=None)
+    assert "counterparty is required" in _check(replace(GAS, counterparty=" "), position=None)
+
+
+def test_no_limit_is_refused():
+    assert _check(position=replace(LIMIT, limit_amount=None)) == "No credit limit is set for ACME"
+
+
+@pytest.mark.parametrize(
+    "approval,held,expected",
+    [
+        ("compliance", {"approve_override_compliance"}, ""),
+        ("credit", {"approve_override_compliance"}, "lacks permission 'approve_override_credit'"),
+        ("compliance", {"execute_trade"}, "lacks permission 'approve_override_compliance'"),
+        ("senior_management", {"approve_override_senior_management"}, "must be one of: compliance, credit"),
+        (None, {"approve_override_credit"}, ""),  # any approver may decline
+        (None, {"execute_trade"}, "lacks permission"),
+    ],
+)
+def test_who_may_decide_an_override(approval, held, expected):
+    rules = CreditRules(override_approvals=("compliance", "credit"))
+    reason = check_override_decision("u1", approval, rules, {"u1": frozenset(held)})
+    assert (expected in reason) if expected else reason == ""
+    assert check_override_decision("u1", approval, CreditRules(), {"u1": frozenset(held)}) == (
+        "Credit overrides are switched off"
     )
-    assert "counterparty is required" in _check(replace(GAS, counterparty=" "), position=None, rules=rules, **override)
-
-
-def test_no_limit_is_refused_unless_overridden_or_not_required():
-    no_limit = replace(LIMIT, limit_amount=None)
-    assert _check(position=no_limit) == "No credit limit is set for ACME"
-    assert _check(position=no_limit, override_reason="Approved by phone") == ""
-    assert _check(position=no_limit, override_reason="Approved", override_failure="not you") == "not you"
-    assert _check(position=no_limit, rules=CreditRules(require_limit=False)) == ""
 
 
 @pytest.mark.parametrize(
@@ -151,8 +163,8 @@ def test_no_limit_is_refused_unless_overridden_or_not_required():
         ({"limit_amount": 10.0}, "would breach credit limit"),
     ],
 )
-def test_limit_must_be_in_force_and_an_override_does_not_lift_it(changes, expected):
-    reason = _check(position=replace(LIMIT, **changes), override_reason="Approved by phone")
+def test_limit_must_be_in_force(changes, expected):
+    reason = _check(position=replace(LIMIT, **changes))
     assert (expected in reason) if expected else reason == ""
 
 

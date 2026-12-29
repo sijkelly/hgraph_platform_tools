@@ -1,7 +1,7 @@
 """
 The deployment's credit rules, read from its settings.
 
-``CREDIT_REQUIRE_LIMIT``, ``CREDIT_REFERENCE_PRICES``, ``CREDIT_MARKET_ORDER_BUFFER`` and
+``CREDIT_OVERRIDE_APPROVALS``, ``CREDIT_REFERENCE_PRICES``, ``CREDIT_MARKET_ORDER_BUFFER`` and
 ``CREDIT_FX_RATES`` are described in ``.env.example``.  Reference prices and exchange rates are
 fixed values that someone must keep up to date; there is no market data feed behind them.
 """
@@ -10,6 +10,7 @@ import math
 import os
 
 from hgraph_oms.exposure import CreditRules
+from hgraph_oms.pre_trade import OVERRIDE_ACTIONS
 from hgraph_oms.trades import find_product
 
 __all__ = ("credit_rules_from_settings",)
@@ -44,9 +45,13 @@ def credit_rules_from_settings() -> CreditRules:
     :raises RuntimeError: If a setting cannot be understood, so that the API does not start with
         a credit check other than the one intended.
     """
-    require_limit = os.getenv("CREDIT_REQUIRE_LIMIT", "").strip().lower() or "true"
-    if require_limit not in ("1", "true", "yes", "0", "false", "no"):
-        raise RuntimeError(f"CREDIT_REQUIRE_LIMIT must be true or false, got '{require_limit}'")
+    approvals = tuple(a.strip().lower() for a in os.getenv("CREDIT_OVERRIDE_APPROVALS", "").split(",") if a.strip())
+    unknown = [a for a in approvals if a not in OVERRIDE_ACTIONS]
+    if unknown or len(set(approvals)) != len(approvals):
+        raise RuntimeError(
+            f"CREDIT_OVERRIDE_APPROVALS must list different approvals from {', '.join(OVERRIDE_ACTIONS)}, "
+            f"got '{', '.join(approvals)}'"
+        )
 
     prices = _pairs("CREDIT_REFERENCE_PRICES")
     for instrument, _price in prices:
@@ -65,7 +70,7 @@ def credit_rules_from_settings() -> CreditRules:
     buffer = os.getenv("CREDIT_MARKET_ORDER_BUFFER", "").strip()
     defaults = CreditRules()
     return CreditRules(
-        require_limit=require_limit in ("1", "true", "yes"),
+        override_approvals=approvals,
         reference_prices=prices,
         market_order_buffer=(
             _number("CREDIT_MARKET_ORDER_BUFFER", buffer, allow_zero=True) if buffer else defaults.market_order_buffer

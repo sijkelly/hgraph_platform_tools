@@ -18,7 +18,6 @@ from hgraph_api.schemas.orders import (
     NLPParseRequest,
     NLPParseResponse,
     OrderResponse,
-    SubmitOrderRequest,
     TradeBookingResponse,
     UpdateOrderRequest,
 )
@@ -40,7 +39,9 @@ from hgraph_oms.engine import OrderEngine
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
+    ApproveCredit,
     CancelOrder,
+    DeclineCredit,
     FillOrder,
     NewOrder,
     OrderDetails,
@@ -52,7 +53,7 @@ from hgraph_oms.model import (
 from hgraph_oms.model import OrderResponse as EngineResponse
 from hgraph_oms.state_machine import validate_details
 
-__all__ = ("router", "trades_router", "order_details_from_request", "submit_new_order")
+__all__ = ("router", "trades_router", "order_details_from_request", "submit_new_order", "decide_override")
 
 logger = logging.getLogger(__name__)
 
@@ -159,9 +160,13 @@ def _refusal_status(reason: str) -> int:
     """Map the engine's refusal reason to an HTTP status."""
     if "lacks permission" in reason or reason == "User ID is required":
         return 403
+    if reason.startswith(("A credit override must be approved by someone", "Each credit override approval must")):
+        return 403
     if reason.endswith("not found"):
         return 404
-    if reason.startswith("Cannot ") or reason.endswith(("already exists", "already applied")):
+    if reason.startswith(("Cannot ", "Credit overrides are switched off")) or reason.endswith(
+        ("already exists", "already applied")
+    ):
         return 409  # wrong lifecycle state, or a duplicate
     return 422
 
@@ -169,8 +174,8 @@ def _refusal_status(reason: str) -> int:
 def _submit(request: Request, engine: OrderEngine, message: OrderMessage) -> EngineResponse:
     """Send a message to the engine and return its response, whether applied or refused."""
     try:
-        overriding = isinstance(message, (NewOrder, AmendOrder)) and bool(message.credit_override_reason.strip())
-        sync_permissions(engine, message.user_id, overriding_credit=overriding)
+        deciding_override = isinstance(message, (ApproveCredit, DeclineCredit))
+        sync_permissions(engine, message.user_id, deciding_override=deciding_override)
     except Exception as exc:
         logger.error("Entitlements lookup failed for %s: %s (denying)", message.user_id, exc)
         raise HTTPException(status_code=503, detail="Entitlements check unavailable — request denied")
@@ -228,38 +233,27 @@ def order_details_from_request(request_body: CreateOrderRequest) -> OrderDetails
     return details
 
 
-def submit_new_order(
-    request: Request, details: OrderDetails, *, order_id: str | None = None, credit_override_reason: str = ""
-) -> OrderResponse:
+def submit_new_order(request: Request, details: OrderDetails, *, order_id: str | None = None) -> OrderResponse:
     """Credit check and submit a new order as the requesting user.
 
-    :param credit_override_reason: Why to go ahead if the counterparty has no credit limit.
     :raises HTTPException: 422 if a pre-trade check refuses it (the order is then on record as
         ``Rejected``), 403 if the user is not entitled, 503 if the engine or a check is unavailable.
     """
     engine = _engine(request)
     _refresh_credit(request, engine, details.counterparty)
-    message = NewOrder(
-        order_id=order_id or new_order_id(),
-        user_id=_user_id(request),
-        details=details,
-        credit_override_reason=credit_override_reason,
-    )
+    message = NewOrder(order_id=order_id or new_order_id(), user_id=_user_id(request), details=details)
     return _apply(request, engine, message)
 
 
 @router.post("", response_model=OrderResponse, status_code=201)
-def create_order(request_body: SubmitOrderRequest, request: Request) -> OrderResponse:
+def create_order(request_body: CreateOrderRequest, request: Request) -> OrderResponse:
     """Submit a new order.
 
     A malformed order is refused with 400 and nothing is recorded.  A well-formed order that
-    fails the credit check is recorded as ``Rejected`` and refused with 422.
+    fails the credit check is recorded as ``Rejected`` and refused with 422.  If credit overrides are
+    switched on, one that only lacks a credit limit is created on hold instead (``credit_hold``).
     """
-    return submit_new_order(
-        request,
-        order_details_from_request(request_body),
-        credit_override_reason=request_body.credit_override_reason,
-    )
+    return submit_new_order(request, order_details_from_request(request_body))
 
 
 @router.get("", response_model=list[OrderResponse])
@@ -301,13 +295,14 @@ def update_order(order_id: str, request_body: UpdateOrderRequest, request: Reque
             user_id=user_id,
             quantity=None if body.quantity is None else _number(body.quantity, "Quantity"),
             price=None if body.price is None else _number(body.price, "Price"),
-            credit_override_reason=body.credit_override_reason,
         )
         _refresh_credit(request, engine, order.details.counterparty)
     elif body.status == OrderStatus.PENDING.value:
         raise HTTPException(status_code=409, detail="An order cannot be moved back to 'Pending'")
     elif body.status == OrderStatus.WORKING.value:
         message = AcceptOrder(order_id=order_id, user_id=user_id)
+        # Checked again here: the credit system may have changed its mind since the order was entered
+        _refresh_credit(request, engine, order.details.counterparty)
     elif body.status == OrderStatus.REJECTED.value:
         message = RejectOrder(order_id=order_id, user_id=user_id, reason=body.reason)
     elif body.status == OrderStatus.CANCELLED.value:
@@ -347,6 +342,14 @@ def fill_order_endpoint(order_id: str, request_body: FillRequest, request: Reque
     order = _existing(engine, order_id)
     quantity = _number(request_body.quantity, "Quantity")
     message = _fill_message(order, _user_id(request), quantity, request_body.price, request_body.fill_id.strip())
+    return _apply(request, engine, message)
+
+
+def decide_override(request: Request, message: ApproveCredit | DeclineCredit) -> OrderResponse:
+    """Send an approver's decision on a credit override and return the order."""
+    engine = _engine(request)
+    order = _existing(engine, message.order_id)
+    _refresh_credit(request, engine, order.details.counterparty)
     return _apply(request, engine, message)
 
 

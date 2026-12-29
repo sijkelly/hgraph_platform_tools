@@ -16,7 +16,9 @@ from hgraph_oms.db import Database, get_database
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
+    ApproveCredit,
     CancelOrder,
+    DeclineCredit,
     FillOrder,
     NewOrder,
     OrderDetails,
@@ -48,7 +50,17 @@ class LoggedEvent(NamedTuple):
 
 
 _MESSAGE_TYPES: dict[str, type[OrderMessage]] = {
-    cls.__name__: cls for cls in (NewOrder, AcceptOrder, AmendOrder, CancelOrder, RejectOrder, FillOrder)
+    cls.__name__: cls
+    for cls in (
+        NewOrder,
+        AcceptOrder,
+        AmendOrder,
+        CancelOrder,
+        RejectOrder,
+        FillOrder,
+        ApproveCredit,
+        DeclineCredit,
+    )
 }
 
 _CREATE_TABLE_SQL = """

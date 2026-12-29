@@ -35,8 +35,8 @@ notification pipelines for commodity and financial trade processing.
   `GET /api/v1/trades?undelivered=true` lists what is still waiting.
 
 ### Credit check
-Every new order, and every amendment that makes an order bigger, is checked. An order that cannot be checked
-is refused with the reason, and recorded as `Rejected`.
+The credit system is the source of truth: its limits decide. An order that cannot be checked against one is
+refused with the reason, and recorded as `Rejected`.
 
 - **What counts** — The utilisation the credit system reports, plus the counterparty's other open orders, plus
   fills made since that report. The report's `as_of_timestamp` must mean "includes our trades executed up to
@@ -48,13 +48,30 @@ is refused with the reason, and recorded as `Rejected`.
   product data. Products are listed in `hgraph_oms/trades.py`; an order for any other instrument is refused.
 - **Which limit** — `Total` if there is one, otherwise `Bilateral`. Both must be active and within their dates
   if both exist. `Cleared`, `Intraday` and `Settlement` limits are not used.
-- **No limit** — Refused. A user who holds `override_credit` (Trading Manager, Super User) can let the order
-  through by sending `credit_override_reason`, which is kept in the event log. The role is checked even when
-  entitlements are otherwise off. An override does not lift a limit that exists, and nothing admits an unknown
-  counterparty. Set `CREDIT_REQUIRE_LIMIT=false` to allow orders without a limit.
+- **When** — On entry, on every amendment that makes the order bigger, and again when the order is accepted, so
+  a limit suspended or withdrawn in between stops it.
+- **No limit** — Refused, with no way round it, unless the deployment switches overrides on (below).
 - **Market orders** — Valued at `CREDIT_REFERENCE_PRICES` plus `CREDIT_MARKET_ORDER_BUFFER` (20%), and refused
   if the product has no reference price.
 - **Currencies** — Converted to the limit's currency at `CREDIT_FX_RATES`, and refused if there is no rate.
+
+**Credit overrides** are off by default. To switch them on, set `CREDIT_OVERRIDE_APPROVALS` to the approvals
+an override needs, normally `compliance,credit,senior_management`, and `CREDIT_OVERRIDE_KAFKA_TOPIC` to where
+the credit system hears about them. The API does not start with the first and not the second. Then:
+
+1. An order whose counterparty has no limit is entered but held: it stays `Pending`, with the reason in
+   `credit_hold`, and cannot be accepted.
+2. Each approver calls `POST /api/v1/overrides/{order_id}/approve` with their `approval` and a `reason`. Each
+   approval has its own role (`Compliance`, `Credit Manager`, `Senior Management`), checked even when
+   entitlements are otherwise off; `Super User` has none of them. Approvers must be different people, and not
+   whoever entered the order. Any approver can reject the order with `.../decline`.
+3. With every approval given, the order can be accepted. Making it bigger first clears the approvals.
+4. The override is published to the topic as a `credit.override` message, with the order, its value, who
+   approved it and why. It is retried until acknowledged and may be sent twice, so the credit system must
+   ignore an `order_id` it already has. `GET /api/v1/overrides` shows what is still waiting to be sent.
+
+An override only stands in for a missing limit. It never lifts one that is exceeded, expired or suspended, and
+a limit that arrives before the order is accepted takes over.
 
 ### AI Layer
 - **Order parsing** — `POST /api/v1/orders/parse-nlp` turns free text or a pasted client message into order

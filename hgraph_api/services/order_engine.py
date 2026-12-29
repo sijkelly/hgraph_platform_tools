@@ -23,7 +23,8 @@ from hg_oap.credit.credit_limit import CreditLimit, CreditLimitType, CreditStatu
 from hgraph_api.config import api_config
 from hgraph_api.services.credit_rules import credit_rules_from_settings
 from hgraph_oms.booking import BOOKED, PENDING, TradeBooker, TradeBooking
-from hgraph_oms.delivery import TradePublisher, TradeSender, kafka_trade_sender
+from hgraph_oms.credit_overrides import OverrideReportStore
+from hgraph_oms.delivery import OverridePublisher, TradePublisher, TradeSender, kafka_trade_sender
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.settings import database_target
 from hgraph_oms.model import CreditPosition, OrderDetails, OrderSnapshot
@@ -34,6 +35,7 @@ __all__ = (
     "order_db_target",
     "get_order_engine",
     "get_trade_booker",
+    "override_topic",
     "stop_order_engine",
     "new_order_id",
     "parse_number",
@@ -50,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 ORDER_EVENTS_DB = "order_events.db"
 TRADE_BOOKINGS_DB = "trade_bookings.db"
+CREDIT_OVERRIDES_DB = "credit_overrides.db"
 
 _engine_lock = threading.Lock()
 
@@ -93,6 +96,33 @@ def _trade_publisher(app: FastAPI, booker: TradeBooker) -> TradePublisher | None
     return TradePublisher(booker, topic, sender)
 
 
+def override_topic(*, required: bool = True) -> str:
+    """Return the topic credit overrides are reported to.
+
+    :raises RuntimeError: If it is required and not configured.
+    """
+    topic = _setting("CREDIT_OVERRIDE_KAFKA_TOPIC")
+    if required and not topic:
+        raise RuntimeError(
+            "CREDIT_OVERRIDE_APPROVALS needs CREDIT_OVERRIDE_KAFKA_TOPIC: every override is reported to the credit system"
+        )
+    return topic
+
+
+def _override_publisher(app: FastAPI, store: OverrideReportStore, *, required: bool) -> OverridePublisher | None:
+    """Build the publisher that reports overrides. ``app.state.override_sender`` replaces the Kafka sender.
+
+    It runs whenever there is a topic, so reports still waiting go out after overrides are switched off.
+    """
+    topic = override_topic(required=required)
+    if not topic:
+        return None
+    sender: TradeSender = getattr(app.state, "override_sender", None) or kafka_trade_sender(
+        _setting("KAFKA_BOOTSTRAP_SERVERS") or None
+    )
+    return OverridePublisher(store, topic, sender)
+
+
 def get_order_engine(app: FastAPI) -> OrderEngine:
     """Return the app's running order engine, starting it on first use.
 
@@ -106,9 +136,10 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         if engine is not None:
             logger.error("Order engine was not running; restarting it")
             engine.stop()
-            old_publisher: TradePublisher | None = getattr(app.state, "trade_publisher", None)
-            if old_publisher is not None:
-                old_publisher.stop()
+            for name in ("trade_publisher", "override_publisher"):
+                old_publisher = getattr(app.state, name, None)
+                if old_publisher is not None:
+                    old_publisher.stop()
 
         db_dir = getattr(app.state, "db_dir", ".")
         # Every fill is booked as a trade; TRADE_OUTPUT_DIR overrides where the trade files go
@@ -125,15 +156,29 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
             if publisher is not None:
                 publisher.notify()
 
+        rules = getattr(app.state, "credit_rules", None) or credit_rules_from_settings()
+        overrides = OverrideReportStore(order_db_target(app, db_dir, CREDIT_OVERRIDES_DB), rules)
+        override_publisher = _override_publisher(app, overrides, required=bool(rules.override_approvals))
+
+        def override_sink(accepted) -> None:
+            overrides.add(accepted)
+            if override_publisher is not None:
+                override_publisher.notify()
+
         engine = OrderEngine(
             order_db_target(app, db_dir, ORDER_EVENTS_DB),
             enforce_entitlements=bool(getattr(app.state, "enforce_entitlements", False)),
-            credit_rules=getattr(app.state, "credit_rules", None) or credit_rules_from_settings(),
+            credit_rules=rules,
             trade_sink=trade_sink,
+            override_sink=override_sink,
         )
         engine.start()
         if publisher is not None:
             publisher.start()
+        if override_publisher is not None:
+            override_publisher.start()
+        app.state.override_reports = overrides
+        app.state.override_publisher = override_publisher
         app.state.order_engine = engine
         app.state.trade_booker = booker
         app.state.trade_publisher = publisher
@@ -152,11 +197,15 @@ def stop_order_engine(app: FastAPI) -> None:
         engine: OrderEngine | None = getattr(app.state, "order_engine", None)
         publisher: TradePublisher | None = getattr(app.state, "trade_publisher", None)
         app.state.order_engine = None
+        override_publisher: OverridePublisher | None = getattr(app.state, "override_publisher", None)
         app.state.trade_publisher = None
+        app.state.override_publisher = None
     if engine is not None:
         engine.stop()
     if publisher is not None:
         publisher.stop()
+    if override_publisher is not None:
+        override_publisher.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -251,6 +300,17 @@ def order_to_dict(order: OrderSnapshot) -> dict[str, Any]:
         "filled_quantity": format_number(order.filled_quantity) if order.filled_quantity else "",
         "average_price": format_number(order.average_price),
         "reason": order.reason,
+        "credit_hold": order.credit_hold,
+        "credit_approvals": [
+            {
+                "approval": a.approval,
+                "user_id": a.user_id,
+                "reason": a.reason,
+                "approved_at": a.at.isoformat() if a.at else "",
+            }
+            for a in order.credit_approvals
+        ],
+        "credit_override": order.credit_override,
         "version": order.version,
         "created_by": order.created_by,
         "updated_by": order.updated_by,
@@ -385,14 +445,14 @@ def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty
     engine.set_credit(position)
 
 
-def sync_permissions(engine: OrderEngine, user_id: str, *, overriding_credit: bool = False) -> None:
+def sync_permissions(engine: OrderEngine, user_id: str, *, deciding_override: bool = False) -> None:
     """Publish the user's current entitlement actions to the engine, if they will be checked.
 
-    They are when the engine enforces entitlements, and always for a credit override.
+    They are when the engine enforces entitlements, and always for deciding a credit override.
 
     :raises Exception: Whatever the entitlements store raises; the caller must fail closed.
     """
-    if not engine.enforce_entitlements and not overriding_credit:
+    if not engine.enforce_entitlements and not deciding_override:
         return
 
     from hgraph_entitlements.checker import get_allowed_actions
