@@ -27,7 +27,8 @@ The project consumes hgraph as a dependency and follows its coding conventions.
 7. Keep business rules in **pure functions** and hgraph nodes thin. Modules whose signatures use time-series
    types (``TS[...]``, ``TSD[...]``) need a mypy override in ``pyproject.toml``; keep plain Python out of them.
 8. **An AI agent never changes an order.** Agents read and draft proposals (``hgraph_api/mcp_server.py``);
-   a person confirms. Do not add agent tools that submit, amend, fill or cancel. The API and the engine refuse
+   a person confirms. Do not add agent tools that submit, amend, fill or cancel, or that
+   correct or cancel a booked trade. The API and the engine refuse
    the ``AI Agent`` role anything else, whatever the settings; a new write endpoint needs an entry in
    ``_WRITE_RULES`` (``middleware/auth.py``) or it is refused to everyone.
 9. **No AI vendor is hard-wired.** Customers choose the model, or none. Only ``hgraph_api/services/language_model.py``
@@ -179,6 +180,7 @@ hgraph_platform_tools/
 │   ├── settings.py                     # TENANT_ID, DATABASE_URL -> where a store keeps its data
 │   ├── event_log.py                    # Append-only event log and replay
 │   ├── proposals.py                    # Orders drafted by an agent, awaiting a person's decision
+│   ├── products.py                     # Product list (PRODUCTS_FILE), units, lots, delivery periods (pure)
 │   ├── trades.py                       # Fills -> trade tickets -> booking pipeline input (pure)
 │   ├── booking.py                      # TradeBooker: books tickets, records the outcome
 │   ├── credit_messages.py              # Overrides and limit extensions, as messages for credit
@@ -239,6 +241,9 @@ hgraph-tools notify --file trade.json
 
 # Parse XSD schema
 hgraph-tools parse-xsd --xsd path/to/fpml.xsd --output output.json
+
+# Check a product list
+hgraph-tools products --file products.json
 
 # OMS API for the hgraph_oms_ui front end
 hgraph-tools serve --port 8000 --db-dir ./data/

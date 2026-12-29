@@ -430,6 +430,30 @@ def _run_credit_subscribe(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Subcommand: products
+# ---------------------------------------------------------------------------
+def _add_products_parser(subparsers: argparse._SubParsersAction) -> None:
+    p = subparsers.add_parser("products", help="Check a product list and print it as JSON")
+    p.add_argument("--file", type=str, default=None, help="List to check (default: PRODUCTS_FILE, or the demo list)")
+    p.set_defaults(func=_run_products)
+
+
+def _run_products(args: argparse.Namespace) -> int:
+    import json
+    from dataclasses import asdict
+
+    from hgraph_oms.products import load_products, products_from_settings
+
+    try:
+        products = load_products(args.file) if args.file else products_from_settings()
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    print(json.dumps([asdict(product) for product in products], indent=2, ensure_ascii=False))
+    return 0
+
+
+# ---------------------------------------------------------------------------
 # Subcommand: serve
 # ---------------------------------------------------------------------------
 def _add_serve_parser(subparsers: argparse._SubParsersAction) -> None:
@@ -534,6 +558,7 @@ def main() -> None:
     _add_portfolio_subscribe_parser(subparsers)
     _add_ev_rate_subscribe_parser(subparsers)
     _add_credit_subscribe_parser(subparsers)
+    _add_products_parser(subparsers)
     _add_serve_parser(subparsers)
     _add_mcp_parser(subparsers)
 

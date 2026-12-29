@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from secure_config import config
 from hgraph_entitlements.checker import check_permission, PermissionDeniedError
-from hgraph_trade.hgraph_trade_booker.message_wrapper import create_message_header, create_message_footer
+from hgraph_trade.hgraph_trade_booker.message_wrapper import add_checksum, create_message_footer, create_message_header
 from hgraph_trade.hgraph_trade_model import (
     create_trade_header,
     create_trade_footer,
@@ -41,8 +41,8 @@ logger = logging.getLogger(__name__)
 # Map trade types to the entitlements action required
 _ACTION_FOR_TRADE_TYPE: Dict[str, str] = {
     "newTrade": "execute_trade",
-    "amendTrade": "execute_trade",
-    "cancelTrade": "execute_trade",
+    "amendTrade": "correct_trade",
+    "cancelTrade": "correct_trade",
     "settlement": "settle_trade",
     "approval": "approve_trade",
 }
@@ -100,6 +100,7 @@ def _build_single_message(
     message["tradeEconomics"] = trade_economics
     message["tradeFooter"] = create_trade_footer(dict(single_trade_data))
     message["messageFooter"] = create_message_footer()
+    add_checksum(message)
 
     return message
 

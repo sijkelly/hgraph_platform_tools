@@ -42,6 +42,7 @@ _PUBLIC_PREFIXES = (
 _VIEW = frozenset({"view_data"})
 _ENTER = frozenset({"place_order"})
 _EXECUTE = frozenset({"execute_trade"})
+_CORRECT = frozenset({"correct_trade"})
 _ENTER_OR_EXECUTE = _ENTER | _EXECUTE
 _DRAFT = frozenset({"place_order", "propose_order"})
 _NOTHING: frozenset[str] = frozenset()
@@ -61,6 +62,7 @@ _WRITE_RULES = tuple(
         ("PATCH", r"/api/v1/orders/[^/]+", _ENTER_OR_EXECUTE),
         ("POST", r"/api/v1/orders/[^/]+/fills", _EXECUTE),
         ("POST", r"/api/v1/orders/[^/]+/cancel", _ENTER_OR_EXECUTE),
+        ("POST", r"/api/v1/trades/[^/]+/(correct|cancel)", _CORRECT),
         ("POST", r"/api/v1/proposals/?", _DRAFT),
         ("POST", r"/api/v1/proposals/[^/]+/(confirm|dismiss)", _ENTER),
         ("POST", r"/api/v1/overrides/[^/]+/request-extension", _ENTER),

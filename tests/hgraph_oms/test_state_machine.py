@@ -6,10 +6,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from hgraph_oms.event_log import append_events, init_event_log, message_from_dict, message_to_dict, read_events, replay
+from hgraph_oms.exposure import CreditRules, order_exposure
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
+    CancelFill,
     CancelOrder,
+    CorrectFill,
     FillOrder,
     NewOrder,
     OrderDetails,
@@ -44,7 +47,7 @@ def _fill(quantity=10.0, price=10.0, fill_id="F1") -> FillOrder:
         ({"side": "Hold"}, "Side must be 'Buy' or 'Sell'"),
         ({"quantity": 0.0}, "Quantity must be greater than zero"),
         ({"quantity": float("nan")}, "Quantity must be greater than zero"),
-        ({"price": -1.0}, "Price must be greater than zero"),
+        ({"price": float("nan")}, "Price must be a number"),
     ],
 )
 def test_validate_details(changes, expected):
@@ -152,8 +155,8 @@ def test_fills_accumulate_to_filled():
     "fill,expected",
     [
         (_fill(quantity=100.5), "Fill of 100.5 exceeds remaining quantity 100"),
-        (_fill(quantity=0.0), "Fill quantity and price must be greater than zero"),
-        (_fill(price=0.0), "Fill quantity and price must be greater than zero"),
+        (_fill(quantity=0.0), "Fill quantity must be greater than zero"),
+        (_fill(price=float("inf")), "Fill price must be a number"),
         (_fill(fill_id=""), "Fill ID must not be empty"),
         (_fill(fill_id="F0"), "Fill F0 already applied"),
     ],
@@ -255,3 +258,116 @@ def test_replay_rebuilds_orders_from_log(oms_db):
 def test_replay_fails_loudly_when_log_and_state_machine_disagree():
     with pytest.raises(ValueError, match="cannot be replayed"):
         replay([(AcceptOrder(order_id="O1"), True, "")])
+
+
+# ---------- correcting and cancelling fills ----------
+
+
+def _filled(*fills, status=OrderStatus.WORKING) -> OrderSnapshot:
+    order = _order(status)
+    for fill in fills:
+        updated, reason = apply_message(order, fill)
+        assert updated is not None and not reason
+        order = updated
+    return order
+
+
+def _correct(fill_id="F1", reason="misread", **changes) -> CorrectFill:
+    return CorrectFill(order_id="O1", user_id="desk", fill_id=fill_id, reason=reason, **changes)
+
+
+def _cancel_fill(fill_id="F1", reason="never happened") -> CancelFill:
+    return CancelFill(order_id="O1", user_id="desk", fill_id=fill_id, reason=reason)
+
+
+@pytest.mark.parametrize(
+    "fills,change,status,quantity,notional",
+    [
+        ([_fill(100.0)], _correct(quantity=60.0), OrderStatus.PARTIALLY_FILLED, 60.0, 600.0),
+        ([_fill(60.0)], _correct(quantity=100.0), OrderStatus.FILLED, 100.0, 1000.0),
+        ([_fill(100.0)], _correct(price=-2.0), OrderStatus.FILLED, 100.0, -200.0),
+        ([_fill(100.0)], _cancel_fill(), OrderStatus.WORKING, 0.0, 0.0),
+        ([_fill(60.0), _fill(40.0, 9.0, "F2")], _cancel_fill(), OrderStatus.PARTIALLY_FILLED, 40.0, 360.0),
+    ],
+)
+def test_order_follows_its_corrected_and_cancelled_fills(fills, change, status, quantity, notional):
+    order, reason = apply_message(_filled(*fills), change)
+    assert (reason, order.status, order.filled_quantity, order.filled_notional) == ("", status, quantity, notional)
+
+
+def test_cancelled_order_stays_cancelled_when_its_fill_is_cancelled():
+    order, _ = apply_message(_filled(_fill(60.0)), CancelOrder(order_id="O1"))
+    order, reason = apply_message(order, _cancel_fill())
+    assert (reason, order.status, order.filled_quantity) == ("", OrderStatus.CANCELLED, 0.0)
+
+
+def test_cancelled_fill_id_cannot_be_used_again():
+    order, _ = apply_message(_filled(_fill(60.0)), _cancel_fill())
+    assert apply_message(order, _fill(60.0))[1] == "Fill F1 already applied"
+    order, reason = apply_message(order, _fill(100.0, fill_id="F2"))
+    assert (reason, order.status) == ("", OrderStatus.FILLED)
+
+
+@pytest.mark.parametrize(
+    "change,expected",
+    [
+        (_correct("F9", quantity=1.0), "Fill F9 of order O1 not found"),
+        (_correct(quantity=61.0), "Quantity 61 is more than the 60 the order has room for"),
+        (_correct(quantity=0.0), "Quantity must be greater than zero"),
+        (_correct(price=float("nan")), "Price must be a number"),
+        (_correct(quantity=50.0, price=10.0), "Cannot correct trade O1-F1: nothing would change"),
+        (_correct(quantity=5.0, reason=" "), "A reason is required"),
+        (_cancel_fill(reason=""), "A reason is required"),
+        (_cancel_fill("F3"), "Cannot cancel trade O1-F3: it has been cancelled"),
+        (_correct("F3", quantity=5.0), "Cannot correct trade O1-F3: it has been cancelled"),
+    ],
+)
+def test_changes_to_fills_that_are_refused(change, expected):
+    order = _filled(_fill(50.0), _fill(40.0, fill_id="F2"), _fill(5.0, fill_id="F3"), _cancel_fill("F3"))
+    unchanged, reason = apply_message(order, change)
+    assert reason.startswith(expected)
+    assert unchanged is order
+
+
+def test_corrections_survive_replay():
+    messages = [
+        NewOrder(order_id="O1", user_id="t", details=replace(DETAILS, book="B1")),
+        AcceptOrder(order_id="O1"),
+        _fill(100.0),
+        _correct(quantity=70.0, book="B2"),
+        _cancel_fill(),
+    ]
+    messages = [message_from_dict(message_to_dict(m)) for m in messages]
+    at = datetime(2026, 12, 29, tzinfo=timezone.utc)
+    order = replay([(m, True, "", at + timedelta(minutes=i)) for i, m in enumerate(messages)])["O1"]
+    (fill,) = order.fills
+    assert (fill.version, fill.cancelled, fill.book, fill.quantity) == (3, True, "B2", 70.0)
+    assert (fill.at, fill.changed_at) == (at + timedelta(minutes=2), at + timedelta(minutes=4))
+    assert [(e.quantity, e.at) for e in fill.earlier] == [
+        (100.0, at + timedelta(minutes=2)),
+        (70.0, at + timedelta(minutes=3)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "change,minutes,expected",
+    [
+        # The credit system reported at minute 1 (before the fill), 3 (after it) or 5 (after the change)
+        (_correct(price=20.0), 1, 2000.0),
+        (_correct(price=20.0), 3, 1000.0),  # it has 1,000 of it already
+        (_correct(price=20.0), 5, 0.0),
+        (_correct(price=5.0), 3, 0.0),  # less than it has: nothing is given back until it reports again
+        (_cancel_fill(), 1, 0.0),
+        (_cancel_fill(), 3, 0.0),
+    ],
+)
+def test_credit_counts_what_the_credit_system_does_not_know(change, minutes, expected):
+    details = replace(DETAILS, instrument="WTI Crude Oil", unit="bbl", delivery_period="Jan 2027")
+    at = datetime(2026, 12, 29, tzinfo=timezone.utc)
+    order = replace(_order(OrderStatus.WORKING), details=details)
+    filled, _ = apply_message(order, _fill(100.0), at=at + timedelta(minutes=2))
+    assert filled is not None
+    # Cancelled, so that only the fill counts and not what is open
+    order, reason = apply_message(replace(filled, status=OrderStatus.CANCELLED), change, at=at + timedelta(minutes=4))
+    assert order is not None and not reason
+    assert order_exposure(order, CreditRules(), "USD", reported_to=at + timedelta(minutes=minutes)) == expected

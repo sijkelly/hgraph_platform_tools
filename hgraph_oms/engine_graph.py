@@ -68,7 +68,7 @@ def _stop_requested(inputs: TS[tuple[Envelope, ...]]) -> TS[bool]:
 
 @compute_node
 def _fill_tickets(responses: TS[tuple[OrderResponse, ...]]) -> TS[tuple[TradeTicket, ...]]:
-    """One trade ticket per accepted fill; ticks only in cycles that had a fill."""
+    """One trade ticket per accepted fill, correction or cancellation; ticks only in cycles that had one."""
     tickets = tickets_from_responses(responses.value)
     return tickets if tickets else None
 

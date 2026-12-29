@@ -131,7 +131,7 @@ def test_fills_keep_counting_if_the_report_has_no_believable_time(api, db, as_of
         ({"counterparty": ""}, "A counterparty is required"),
         ({"counterparty": "NOLIMIT"}, "No credit limit is set for NOLIMIT"),
         ({"instrument": "TTF Natural Gas", "unit": "MWh"}, "no exchange rate is configured from EUR to USD"),
-        ({"unit": "lots", "quantity": "10"}, "unit 'lots' cannot be used"),
+        ({"unit": "tons", "quantity": "10"}, "unit 'tons' cannot be used"),
     ],
 )
 def test_order_that_must_be_refused(api, overrides, expected):

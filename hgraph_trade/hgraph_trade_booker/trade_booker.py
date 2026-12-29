@@ -64,6 +64,17 @@ def _trade_id_of(message: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _file_stem(message: Dict[str, Any], idx: int) -> str:
+    """Name a trade's file after its ID, with ``~v2`` and so on for later versions of the trade.
+
+    The order core never puts ``~`` in a trade ID, so a version cannot take another trade's file name.
+    """
+    trade_id = _trade_id_of(message) or f"trade_{idx}"
+    header = message.get("tradeHeader", {})
+    version = header.get("tradeHeader", header).get("partyTradeIdentifier", {}).get("version", 1)
+    return trade_id if version == 1 else f"{trade_id}~v{version}"
+
+
 def book_trades_batch(
     messages: List[Dict[str, Any]],
     output_dir: str,
@@ -90,7 +101,7 @@ def book_trades_batch(
     used_names: set[str] = set()
 
     for idx, message in enumerate(messages):
-        trade_id = _trade_id_of(message) or f"trade_{idx}"
+        trade_id = _file_stem(message, idx)
         # Decomposed trades share a trade ID; suffix later ones so they do not overwrite each other
         name, n = trade_id, 1
         while name in used_names:

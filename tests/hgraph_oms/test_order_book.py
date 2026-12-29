@@ -277,3 +277,12 @@ def test_a_sender_cannot_set_the_terms_of_a_limit_extension():
     assert [r.reason for r in responses] == ["", ""]
     terms = orders["O1"].credit_extension.terms
     assert (terms.current_limit, terms.requested_limit) == (1.0, terms.order_value) and terms.order_value > 1.0
+
+
+def test_a_more_negative_price_is_credit_checked_not_taken_for_a_reduction():
+    credit = {"ACME": CreditPosition(counterparty="ACME", limit_amount=1_000.0)}
+    amend = AmendOrder(order_id="A", user_id="trader1", price=-20.0)
+    messages = (_new("A", price=-5.0), amend, replace(amend, price=None, quantity=50.0))
+    _, (entered, enlarged, reduced) = process_messages({}, messages, credit, {}, at=datetime.now(timezone.utc))
+    assert entered.accepted and reduced.accepted
+    assert "would breach credit limit" in enlarged.reason

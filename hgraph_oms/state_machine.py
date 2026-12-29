@@ -18,22 +18,31 @@ Allowed transitions::
     Working / Partial --FillOrder-->   Partially Filled / Filled
     any open status   --AmendOrder-->  same status
     any open status   --CancelOrder--> Cancelled
+
+A fill can be corrected or cancelled whatever the order's status.  The order is then ``Working``,
+``Partially Filled`` or ``Filled``, whichever its remaining fills make it, except that a ``Cancelled``
+order stays cancelled.
 """
 
+import math
 from dataclasses import replace
 from datetime import datetime
+from typing import Any
 
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
     ApproveCredit,
+    CancelFill,
     CancelOrder,
+    CorrectFill,
     CreditApproval,
     CreditExtension,
     DecideCreditExtension,
     DeclineCredit,
     ExtensionStatus,
     FillOrder,
+    FillTerms,
     NewOrder,
     OrderDetails,
     OrderFill,
@@ -61,8 +70,8 @@ def validate_details(details: OrderDetails) -> str:
         return "Side must be 'Buy' or 'Sell'"
     if not details.quantity > 0:
         return "Quantity must be greater than zero"
-    if details.price is not None and not details.price > 0:
-        return "Price must be greater than zero"
+    if details.price is not None and not math.isfinite(details.price):  # power and gas can trade below zero
+        return "Price must be a number"
     return ""
 
 
@@ -138,6 +147,9 @@ def apply_message(
 
     if isinstance(message, FillOrder):
         return _fill(current, message, at)
+
+    if isinstance(message, (CorrectFill, CancelFill)):
+        return _change_fill(current, message, at)
 
     return current, f"Unsupported message type: {type(message).__name__}"
 
@@ -311,23 +323,78 @@ def _fill(current: OrderSnapshot, message: FillOrder, at: datetime | None) -> tu
         return current, "Fill ID must not be empty"
     if message.fill_id in current.fill_ids:
         return current, f"Fill {message.fill_id} already applied"
-    if not message.quantity > 0 or not message.price > 0:
-        return current, "Fill quantity and price must be greater than zero"
+    if not message.quantity > 0:
+        return current, "Fill quantity must be greater than zero"
+    if not math.isfinite(message.price):
+        return current, "Fill price must be a number"
     if message.quantity > current.remaining_quantity + _QTY_EPSILON:
         return current, f"Fill of {message.quantity:g} exceeds remaining quantity {current.remaining_quantity:g}"
 
-    filled = current.filled_quantity + message.quantity
-    done = filled >= current.details.quantity - _QTY_EPSILON
-    return (
-        _next(
-            current,
-            message,
-            at,
-            status=OrderStatus.FILLED if done else OrderStatus.PARTIALLY_FILLED,
-            filled_quantity=current.details.quantity if done else filled,
-            filled_notional=current.filled_notional + message.quantity * message.price,
-            fill_ids=current.fill_ids + (message.fill_id,),
-            fills=current.fills + (OrderFill(quantity=message.quantity, price=message.price, at=at),),
-        ),
-        "",
+    fill = OrderFill(
+        fill_id=message.fill_id,
+        quantity=message.quantity,
+        price=message.price,
+        portfolio=current.details.portfolio,
+        book=current.details.book,
+        at=at,
     )
+    fill_ids = current.fill_ids + (message.fill_id,)
+    return _next(current, message, at, fill_ids=fill_ids, **_with_fills(current, current.fills + (fill,))), ""
+
+
+def _with_fills(current: OrderSnapshot, fills: tuple[OrderFill, ...]) -> dict[str, Any]:
+    """The fields of an order that follow from its fills."""
+    live = [fill for fill in fills if not fill.cancelled]
+    filled = sum(fill.quantity for fill in live)
+    done = filled >= current.details.quantity - _QTY_EPSILON
+    if current.status is OrderStatus.CANCELLED:
+        status = OrderStatus.CANCELLED
+    elif done:
+        status = OrderStatus.FILLED
+    else:
+        status = OrderStatus.PARTIALLY_FILLED if live else OrderStatus.WORKING
+    return {
+        "status": status,
+        "filled_quantity": current.details.quantity if done else filled,
+        "filled_notional": sum(fill.quantity * fill.price for fill in live),
+        "fills": fills,
+    }
+
+
+def _corrected(fill: OrderFill, message: CorrectFill) -> OrderFill:
+    given = {name: getattr(message, name) for name in ("quantity", "price", "portfolio", "book")}
+    return replace(fill, **{name: value for name, value in given.items() if value is not None})
+
+
+def _change_fill(
+    current: OrderSnapshot, message: CorrectFill | CancelFill, at: datetime | None
+) -> tuple[OrderSnapshot, str]:
+    """Correct or cancel one fill, and work the order out again from what is left."""
+    fill = next((f for f in current.fills if f.fill_id == message.fill_id), None)
+    if fill is None:
+        return current, f"Fill {message.fill_id} of order {current.order_id} not found"
+    trade = f"trade {current.order_id}-{fill.fill_id}"
+    if fill.cancelled:
+        action = "cancel" if isinstance(message, CancelFill) else "correct"
+        return current, f"Cannot {action} {trade}: it has been cancelled"
+    if not message.reason.strip():
+        return current, "A reason is required"
+
+    if isinstance(message, CancelFill):
+        changed = replace(fill, cancelled=True)
+    else:
+        changed = _corrected(fill, message)
+        if changed == fill:
+            return current, f"Cannot correct {trade}: nothing would change"
+        if not changed.quantity > 0:
+            return current, "Quantity must be greater than zero; cancel the trade if it did not happen"
+        if not math.isfinite(changed.price):
+            return current, "Price must be a number"
+        room = current.details.quantity - sum(f.quantity for f in current.fills if f is not fill and not f.cancelled)
+        if changed.quantity > room + _QTY_EPSILON:
+            return current, f"Quantity {changed.quantity:g} is more than the {room:g} the order has room for"
+
+    before = FillTerms(quantity=fill.quantity, price=fill.price, at=fill.changed_at or fill.at)
+    changed = replace(changed, version=fill.version + 1, changed_at=at, earlier=fill.earlier + (before,))
+    fills = tuple(changed if f is fill else f for f in current.fills)
+    return _next(current, message, at, **_with_fills(current, fills)), ""

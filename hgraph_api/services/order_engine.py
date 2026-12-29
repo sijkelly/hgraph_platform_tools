@@ -28,6 +28,7 @@ from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM, CreditMess
 from hgraph_oms.delivery import CreditMessagePublisher, TradePublisher, TradeSender, kafka_trade_sender
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.exposure import CreditRules
+from hgraph_oms.products import ProductSpec, products_from_settings
 from hgraph_oms.settings import database_target
 from hgraph_oms.model import CreditExtension, CreditPosition, OrderDetails, OrderSnapshot
 
@@ -37,6 +38,7 @@ __all__ = (
     "order_db_target",
     "get_order_engine",
     "get_trade_booker",
+    "products_in_use",
     "check_credit_message_settings",
     "stop_order_engine",
     "new_order_id",
@@ -138,9 +140,9 @@ def _publishers(app: FastAPI) -> list[TradePublisher | CreditMessagePublisher]:
 
 
 def get_order_engine(app: FastAPI) -> OrderEngine:
-    """Return the app's running order engine, starting it on first use.
+    """Return the app's running order engine, starting it if it is not running.
 
-    The engine is started lazily so that ``app.state.db_dir`` and
+    The server calls this as it starts, not :func:`~hgraph_api.app.create_app`, so that ``app.state.db_dir`` and
     ``app.state.enforce_entitlements`` can be set after the app is created.
     """
     with _engine_lock:
@@ -154,11 +156,13 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
                 old_publisher.stop()
 
         db_dir = getattr(app.state, "db_dir", ".")
+        rules = getattr(app.state, "credit_rules", None) or credit_rules_from_settings()
         # Every fill is booked as a trade; TRADE_OUTPUT_DIR overrides where the trade files go
         booker = TradeBooker(
             order_db_target(app, db_dir, TRADE_BOOKINGS_DB),
             _setting("TRADE_OUTPUT_DIR", os.path.join(db_dir, "booked_trades")),
             internal_party=_setting("INTERNAL_PARTY_ID", "INTERNAL"),
+            products=rules.products,
         )
         # ...and, if a topic is configured, delivered to it from a background thread
         publisher = _trade_publisher(app, booker)
@@ -168,7 +172,6 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
             if publisher is not None:
                 publisher.notify()
 
-        rules = getattr(app.state, "credit_rules", None) or credit_rules_from_settings()
         check_credit_message_settings(rules)
         credit_messages = CreditMessageStore(
             order_db_target(app, db_dir, CREDIT_MESSAGES_DB),
@@ -201,6 +204,12 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         app.state.trade_booker = booker
         app.state.trade_publisher = publisher
         return engine
+
+
+def products_in_use(app: FastAPI) -> tuple[ProductSpec, ...]:
+    """Return the products this deployment trades."""
+    rules: CreditRules | None = getattr(app.state, "credit_rules", None)
+    return rules.products if rules is not None else products_from_settings()
 
 
 def get_trade_booker(app: FastAPI) -> TradeBooker:
@@ -366,10 +375,16 @@ def booking_to_dict(booking: TradeBooking, *, delivery_enabled: bool = False) ->
         "fill_id": booking.fill_id,
         "quantity": format_number(booking.quantity),
         "price": format_number(booking.price),
+        "portfolio": booking.portfolio or "",
+        "book": booking.book or "",
         "executed_at": booking.executed_at,
         "status": booking.status,
         "detail": booking.detail,
         "updated_at": booking.updated_at,
+        "version": booking.version,
+        "cancelled": booking.cancelled,
+        "changed_by": booking.changed_by,
+        "change_reason": booking.change_reason,
         "delivery_status": delivery_status,
         "delivery_attempts": booking.delivery_attempts,
         "delivery_detail": booking.delivery_detail,
