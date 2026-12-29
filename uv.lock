@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'win32'",
@@ -521,7 +521,7 @@ provides-extras = ["docs", "test"]
 
 [[package]]
 name = "hgraph"
-version = "0.8.41"
+version = "0.9.44"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "frozendict" },
@@ -530,11 +530,11 @@ dependencies = [
     { name = "pyarrow" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c8/41/8f081cfa1fa077e2605a93ee53be16c123bd8d21fa8b20230d2c3d7e6907/hgraph-0.8.41.tar.gz", hash = "sha256:8ce7797687274a94439825840f11a9b5354fd55eb930e9c39fd8d015cb010ce1", size = 11935827, upload-time = "2026-11-16T13:20:32.119Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/18/cc/964822da8d2990fe8830f30e87b3d4c93aa7fa13288e83fef633f1e9793a/hgraph-0.9.44.tar.gz", hash = "sha256:e42dace46b62217d68a9a9463c3cae276d1082661450a84de427672583fae8e8", size = 13250763, upload-time = "2026-12-26T04:39:55.704Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/96/04/b703b0a11850285256dcb13eea88555292b597264ab938868143158eafe2/hgraph-0.8.41-cp312-abi3-macosx_26_0_arm64.whl", hash = "sha256:b29c2dd014a7a2dbc11bac704a8029a5ce6b6900876d35555d7f3fd00244ac8a", size = 12343740, upload-time = "2026-11-16T13:20:22.791Z" },
-    { url = "https://files.pythonhosted.org/packages/ed/ec/40dc65b07d5f99f9080d7ecf106aef750f5294a24225e976df913a904b2b/hgraph-0.8.41-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8d61141e83ef3640492be6a56b6ebab9bf7146a16ba8c40f80f928c8c138cad1", size = 11819655, upload-time = "2026-11-16T13:20:26.153Z" },
-    { url = "https://files.pythonhosted.org/packages/b1/c3/ed042797c1216c7610494c8fba45cb2179eda252418e87c54576aea2ef05/hgraph-0.8.41-cp312-abi3-win_amd64.whl", hash = "sha256:09948d1566c6cbb056136a4a70d8a0c1d102cb12f358cd98a0f2f20a2da5da1a", size = 17896234, upload-time = "2026-11-16T13:20:29.111Z" },
+    { url = "https://files.pythonhosted.org/packages/92/63/88f943cd6a3f8bed19c6d1988beed7ad73b0fa9ecb620bc12e0dc19f93c7/hgraph-0.9.44-cp312-abi3-macosx_26_0_arm64.whl", hash = "sha256:415285c74430d363bae385fe970be61947d9d574c72b3375bd9dc7dcfe4a5c43", size = 13317886, upload-time = "2026-12-26T04:39:46.593Z" },
+    { url = "https://files.pythonhosted.org/packages/62/1c/f87c635d0a8601c0707bf8b038c3d01630ced00381fbb77f2f64b25d34e9/hgraph-0.9.44-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:eb5a280338fc1321125ab62ebb87e798e81e70bd73e11a37c1c2e1473871bbd0", size = 13184227, upload-time = "2026-12-26T04:39:49.633Z" },
+    { url = "https://files.pythonhosted.org/packages/f9/22/8191331e4389a71cf03118f26cf93d7003498daa53edd137f0d7f7b689c3/hgraph-0.9.44-cp312-abi3-win_amd64.whl", hash = "sha256:99c23abc1789188a71bb245653494428bc77eb2d4bb1dddc84300485ed3f8d86", size = 18737783, upload-time = "2026-12-26T04:39:52.881Z" },
 ]
 
 [package.optional-dependencies]
@@ -636,7 +636,7 @@ requires-dist = [
     { name = "coverage", marker = "extra == 'test'", specifier = ">=7.0" },
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.115" },
     { name = "hg-oap", marker = "extra == 'oap'", editable = "../hg_oap" },
-    { name = "hgraph", specifier = ">=0.8.40,<0.9" },
+    { name = "hgraph", specifier = ">=0.9.44,<0.10" },
     { name = "hgraph-platform-tools", extras = ["all", "test"], marker = "extra == 'dev'" },
     { name = "hgraph-platform-tools", extras = ["messaging", "notification", "database", "web", "oap", "api", "ai", "postgres"], marker = "extra == 'all'" },
     { name = "httpx", marker = "extra == 'ai'", specifier = ">=0.27" },
@@ -663,17 +663,17 @@ provides-extras = ["messaging", "notification", "database", "web", "api", "ai", 
 
 [[package]]
 name = "hgraph-web"
-version = "0.8.40"
+version = "0.9.44"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "frozendict" },
     { name = "hgraph" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/48/50/8f889080a0648dbb2c2586b9c7e007d56b587695ed2a90fd6b2d1be9d634/hgraph_web-0.8.40.tar.gz", hash = "sha256:b43f828395b79e0df2299e8c42a11d77e99cbf9a7b63811dc2667f082c300e93", size = 219175, upload-time = "2026-10-30T15:42:51.684Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/47/07/38e07f5699653ed48e9b9cdd07f6103dafc6637d7f0f0fdf2edf2ed73581/hgraph_web-0.9.44.tar.gz", hash = "sha256:dc154700b1d50e4d20876dd21aea2968fee6044a1016118a8b062d0ee34c4d16", size = 237337, upload-time = "2026-12-26T04:39:55.487Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2c/83/995dac71b748ec2bea262c1470079e506923221fb31214d618f08fce3d1b/hgraph_web-0.8.40-cp312-abi3-macosx_26_0_arm64.whl", hash = "sha256:69b457ec38881ebeb34a4a56db681eaf56eb044da0c3395d4ee2174f0876a6a2", size = 3140581, upload-time = "2026-10-30T15:42:46.257Z" },
-    { url = "https://files.pythonhosted.org/packages/46/be/54cb516584630bc29d9a2c0f0324f3b133653a245364a8cf3df168936041/hgraph_web-0.8.40-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:72b958517b7e8e98be25c096fa6d99a8f903035532c3054d7f38cfb5b61f760e", size = 8399386, upload-time = "2026-10-30T15:42:48.17Z" },
-    { url = "https://files.pythonhosted.org/packages/16/66/96e526461d47a81ba3f80467072f4e9476e72194758383cc1229fe7f119e/hgraph_web-0.8.40-cp312-abi3-win_amd64.whl", hash = "sha256:c3cf7b3781c31d76a06f457cb15e0b5ac653fbb31dfcf25df06147a8deeaf5ad", size = 3605978, upload-time = "2026-10-30T15:42:50.145Z" },
+    { url = "https://files.pythonhosted.org/packages/69/cc/f05df58f244fcaf3a1e825e50acd1ccb505aeaa6cb1f811ab52d550a8e79/hgraph_web-0.9.44-cp312-abi3-macosx_26_0_arm64.whl", hash = "sha256:a6b849c03decd550a1966903e250fff12ae873473d45fbf4861a5b4693ee9e08", size = 3127436, upload-time = "2026-12-26T04:39:50.089Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/c7/fb9f696aadb07a1dc8eaf00c77313b8a791166b4a0e3a94fd248701eabb5/hgraph_web-0.9.44-cp312-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:b53fdeb44c3299808f40d28f56f813de52c19fae381e6be8cae22ba6ec331111", size = 8321462, upload-time = "2026-12-26T04:39:51.846Z" },
+    { url = "https://files.pythonhosted.org/packages/bb/ad/92a7d5aafe082a73c24e7ac475835b3efd43781685aa9173295703cc6130/hgraph_web-0.9.44-cp312-abi3-win_amd64.whl", hash = "sha256:2a7b197b8b7dca835fcd1eaab2f366e63a0a05385ba279f9ef751174a1668e76", size = 3599031, upload-time = "2026-12-26T04:39:53.896Z" },
 ]
 
 [[package]]

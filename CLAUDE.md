@@ -1,6 +1,6 @@
 # AI Helper
 
-**Last Updated:** 2026-11-13
+**Last Updated:** 2026-12-29
 **Purpose:** Quick-start reference for initialising debugging/development sessions on the hgraph_platform_tools project.
 
 ---
@@ -53,7 +53,7 @@ uv run pytest tests/ -q
 
 ### Upstream dependencies
 
-- **hgraph** comes from PyPI, pinned to the C++-backed 0.8 line (``>=0.8.40,<0.9``); ``uv.lock`` pins the
+- **hgraph** comes from PyPI, pinned to the C++-backed 0.9 line (``>=0.9.44,<0.10``); ``uv.lock`` pins the
   exact release the Docker image is built with.
 - **hg-oap** comes from Simon's fork, **not PyPI**: ``sijkelly/hg_oap`` branch ``simon/extensions``
   (upstream ``hhenson/hg_oap`` plus the parties, credit, regulatory, swap/swaption and sales-order modules).
@@ -65,8 +65,8 @@ uv run pytest tests/ -q
 | Workflow | When | What |
 |----------|------|------|
 | ``ci.yml`` | push to ``main``, every PR | Black, mypy, pytest (SQLite and PostgreSQL); builds and smoke-tests the image |
-| ``upstream-check.yml`` | Mondays 06:00 UTC, manual | Upgrades hgraph in ``uv.lock``; green → PR ``automation/upstream-upgrade``, red → issue labelled ``upstream-break`` |
-| ``hg-oap-fork-check.yml`` | Mondays 07:00 UTC, manual | Rebases ``simon/extensions`` onto ``hhenson/hg_oap`` main (never pushes), runs both test suites, reports via issue labelled ``hg-oap-fork`` |
+| ``upstream-check.yml`` | Mondays 06:00 UTC, manual | Upgrades hgraph and hgraph-web in ``uv.lock``; green → PR ``automation/upstream-upgrade``, red → issue labelled ``upstream-break``. Also tests the newest release outside the pin and reports it as an issue labelled ``upstream-outside-pin`` |
+| ``hg-oap-fork-check.yml`` | Mondays 07:00 UTC, manual | Rebases ``simon/extensions`` onto ``hhenson/hg_oap`` main (never pushes), runs both test suites on the hgraph version in ``uv.lock``, reports via issue labelled ``hg-oap-fork`` |
 
 Run one by hand: ``gh workflow run upstream-check.yml``.
 
