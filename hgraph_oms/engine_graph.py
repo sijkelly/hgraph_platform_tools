@@ -7,6 +7,7 @@ the same engine cycle and in order.  Small nodes split the stream back out by
 type and feed the order book.
 """
 
+import threading
 from dataclasses import dataclass
 from typing import Callable
 
@@ -25,7 +26,7 @@ from hgraph_oms.model import (
 from hgraph_oms.order_book import OrderBookOutput, order_book
 from hgraph_oms.trades import TradeTicket, tickets_from_responses
 
-__all__ = ("PermissionUpdate", "Stop", "Envelope", "build_engine_graph")
+__all__ = ("PermissionUpdate", "Ping", "Stop", "Envelope", "build_engine_graph")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -37,6 +38,13 @@ class PermissionUpdate(OmsInput):
 @dataclass(frozen=True)
 class Stop(OmsInput):
     pass
+
+
+@dataclass(frozen=True)
+class Ping(OmsInput):
+    """Asks the graph to show that it is still working through its queue, by setting ``answered``."""
+
+    answered: threading.Event
 
 
 @dataclass(frozen=True)
@@ -78,6 +86,13 @@ def _rates(inputs: TS[tuple[Envelope, ...]]) -> TS[MarketRates]:
 @compute_node
 def _stop_requested(inputs: TS[tuple[Envelope, ...]]) -> TS[bool]:
     return True if any(isinstance(e.payload, Stop) for e in inputs.value) else None
+
+
+@sink_node
+def _answer_pings(inputs: TS[tuple[Envelope, ...]]):
+    for envelope in inputs.value:
+        if isinstance(envelope.payload, Ping):
+            envelope.payload.answered.set()
 
 
 @compute_node
@@ -133,6 +148,7 @@ def build_engine_graph(
             rules=rules,
         )
         publish(book, _fill_tickets(book.responses))
+        _answer_pings(received)
         stop_engine(_stop_requested(received))
 
     return order_engine_graph

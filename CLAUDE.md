@@ -173,6 +173,7 @@ hgraph_platform_tools/
 │   ├── mcp_server.py                   # MCP tools for AI agents (read + propose only)
 │   ├── client_auth.py                  # Bearer-token sign-in for API clients (MCP server)
 │   ├── services/tokens.py              # OIDC access-token verification
+│   ├── services/monitoring.py          # Health checks, status figures and /metrics (docs/monitoring.md)
 │   ├── services/tenancy.py             # TENANT_ID: one deployment per customer, schema per tenant
 │   └── middleware/auth.py              # Caller identity (X-User-Id or OIDC token) + entitlements check
 ├── hgraph_oms/                         # Order core (hgraph_api's order endpoints run on it)
@@ -196,13 +197,15 @@ hgraph_platform_tools/
 ├── hgraph_admin/                       # Setting up and looking after a deployment (docs/new-customer.md)
 │   ├── customer_file.py                # Checks the file describing a customer (pure)
 │   ├── customer_setup.py               # Compares it with the stores and applies the differences
+│   ├── backup.py                       # One-file backup and restore; a new table must be added to its _STORES
 │   ├── readiness.py                    # What would stop a deployment from trading (pure)
-│   └── commands.py                     # hgraph-tools customer / prices
+│   └── commands.py                     # hgraph-tools customer / prices / backup
 ├── hgraph_oap_adapter/                 # hg_oap domain objects <-> pipeline dicts and stores
 ├── hgraph_entitlements/                # Role-based access control
 ├── hgraph_notification/                # Email notifications
 ├── hgraph_static_admin/                # Party, portfolio and credit stores + Kafka subscribers
 ├── compose.keycloak.yaml, keycloak/   # Local sign-in provider (docs/sign-in.md)
+├── monitoring/                         # Example Prometheus settings and alerts
 ├── compose.demo.yaml, scripts/demo/    # Scripted demo (scripts/demo/run.sh; see its README)
 ├── scripts/seed_demo_data.py           # Demo data for the API
 ├── scripts/eval_order_parser.py        # Order parser evaluation (cases in evals/order_parser/)
@@ -250,6 +253,9 @@ hgraph-tools entitlements list
 hgraph-tools customer setup --file customer.json
 hgraph-tools customer status
 hgraph-tools prices set "Henry Hub" 4.05
+
+# Backing a deployment up (docs/backup.md)
+hgraph-tools backup create --to backups/ --keep 30
 
 # Static data
 hgraph-tools static-admin --init-db --db-path static_data.db

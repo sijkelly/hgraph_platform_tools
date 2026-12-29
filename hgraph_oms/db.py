@@ -22,6 +22,7 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 from urllib.parse import parse_qs, urlsplit
 
@@ -87,6 +88,16 @@ class Transaction:
         """Run a ``SELECT`` and return its rows as dicts keyed by column name."""
         cursor = self._connection.execute(self._database.sql(sql), tuple(params))
         return [dict(row) for row in cursor.fetchall()]
+
+    def stream(self, sql: str) -> Iterator[dict[str, Any]]:
+        """Run a ``SELECT`` and yield its rows one at a time, for tables too big to hold in memory."""
+        if self._database.dialect == POSTGRES:
+            with self._connection.cursor(name="stream") as cursor:  # a named cursor fetches in batches
+                cursor.execute(self._database.sql(sql))
+                yield from cursor
+        else:
+            for row in self._connection.execute(sql):
+                yield dict(row)
 
 
 class Database:
@@ -188,6 +199,27 @@ class Database:
         finally:
             self._release(connection, healthy)
 
+    @contextmanager
+    def snapshot(self) -> Iterator[Transaction]:
+        """Read the database as it is at one moment, however long that takes and whatever else is writing."""
+        with self.transaction() as tx:
+            if self.dialect == SQLITE:
+                tx.execute("BEGIN")
+            else:
+                tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            yield tx
+
+    def tables(self) -> list[str]:
+        """Return the names of the tables in the database (on PostgreSQL, in its schema)."""
+        if self.dialect == POSTGRES:
+            rows = self.query(
+                "SELECT tablename AS name FROM pg_tables WHERE schemaname = COALESCE(?::text, current_schema())",
+                (self.schema or None,),
+            )
+        else:
+            rows = self.query("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_'")
+        return sorted(row["name"] for row in rows)
+
     def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
         """Run one statement in its own transaction and return the number of rows it changed."""
         with self.transaction() as tx:
@@ -263,6 +295,39 @@ class Database:
             return False
         self._locks[name] = connection
         return True
+
+    def holds_lock(self, name: str) -> bool:
+        """Whether a lock taken with :meth:`try_lock` is still held.
+
+        A PostgreSQL lock is lost with the connection that holds it, for example when the server restarts;
+        from then on another process can take it.
+        """
+        if self.dialect == SQLITE:
+            return True
+        connection = self._locks.get(name)
+        if connection is None:
+            return False
+        try:
+            connection.execute("SELECT 1")
+        except Exception:
+            return False
+        return True
+
+    def check_writable(self) -> None:
+        """Check that the database can be reached and would take a write, without writing anything.
+
+        :raises Exception: Whatever the database raises if not.
+        """
+        if self.dialect == SQLITE:
+            # Opened as an existing file: connecting to a missing one would create it, empty
+            connection = sqlite3.connect(f"{Path(self.target).absolute().as_uri()}?mode=rw", uri=True, timeout=1.0)
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.rollback()
+            finally:
+                connection.close()
+        elif self.query("SELECT current_setting('transaction_read_only') AS read_only")[0]["read_only"] == "on":
+            raise RuntimeError(f"{self.description} is read-only")
 
     def unlock(self, name: str) -> None:
         """Release a lock taken with :meth:`try_lock`. Does nothing if it is not held."""

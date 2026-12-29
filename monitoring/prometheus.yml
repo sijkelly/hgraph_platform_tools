@@ -1,0 +1,13 @@
+# Example Prometheus settings for one deployment. Put METRICS_TOKEN's value, and nothing else, in the token file.
+global:
+  scrape_interval: 30s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: oms
+    authorization:
+      credentials_file: /etc/prometheus/oms-metrics-token
+    static_configs:
+      - targets: ["localhost:8000"]

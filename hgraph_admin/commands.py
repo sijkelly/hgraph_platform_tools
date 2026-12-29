@@ -1,5 +1,5 @@
 """
-The ``hgraph-tools customer`` and ``hgraph-tools prices`` commands.
+The ``hgraph-tools customer``, ``hgraph-tools prices`` and ``hgraph-tools backup`` commands.
 
 Imports happen inside the commands, so that ``hgraph-tools`` works without the API's
 optional dependencies when these are not used.
@@ -59,6 +59,23 @@ def add_admin_parsers(subparsers: argparse._SubParsersAction) -> None:
     removing.add_argument("name", help="A product, or a currency pair such as EUR/USD")
     _add_db_dir(removing)
     removing.set_defaults(func=_run_prices_remove)
+
+    backup = subparsers.add_parser("backup", help="Back a deployment up to one file, and restore it")
+    backup_commands = backup.add_subparsers(dest="backup_command", required=True)
+    create = backup_commands.add_parser("create", help="Write a backup and check it; the API can stay running")
+    create.add_argument("--to", type=str, required=True, help="The directory to write it to")
+    create.add_argument("--keep", type=int, default=None, help="Then delete all but this many of the newest")
+    _add_db_dir(create)
+    create.set_defaults(func=_run_backup_create)
+    verify = backup_commands.add_parser("verify", help="Check that a backup is complete and can be used")
+    verify.add_argument("file", help="The backup")
+    verify.set_defaults(func=_run_backup_verify)
+    restore = backup_commands.add_parser(
+        "restore", help="Restore a backup to an empty deployment, with the API stopped"
+    )
+    restore.add_argument("file", help="The backup")
+    _add_db_dir(restore)
+    restore.set_defaults(func=_run_backup_restore)
 
 
 def _db_dir(args: argparse.Namespace) -> str:
@@ -207,4 +224,60 @@ def _run_prices_remove(args: argparse.Namespace) -> int:
     if not store.remove(kind, name):
         return _fail(f"No value is stored for {name}")
     print(f"Removed {name}: the settings apply again")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# backup
+# ---------------------------------------------------------------------------
+
+
+def _print_backup(summary) -> None:
+    print(f"  Taken at   {summary.created_at}" + (f" for {summary.tenant_id}" if summary.tenant_id else ""))
+    print(f"  Orders     {summary.orders:,}")
+    print(f"  Trades     {summary.rows.get('trade_versions', 0):,} (with corrections), in {summary.files:,} files")
+    print(f"  Users      {summary.rows.get('user_entitlements', 0):,}")
+    print(f"  All rows   {sum(summary.rows.values()):,}")
+    if summary.left_out:
+        print(f"  Left out   {', '.join(summary.left_out)}: not the platform's tables, or not used by the API")
+
+
+def _run_backup_create(args: argparse.Namespace) -> int:
+    from hgraph_admin.backup import BackupError, create_backup, prune_backups
+
+    try:
+        summary = create_backup(_db_dir(args), args.to)
+        print(f"Backed up to {summary.path} and checked it:")
+        _print_backup(summary)
+        if args.keep is not None:
+            for name in prune_backups(args.to, args.keep):
+                print(f"Deleted the older backup {name}")
+    except Exception as exc:
+        return _fail(str(exc) if isinstance(exc, BackupError) else f"The backup failed: {type(exc).__name__}: {exc}")
+    return 0
+
+
+def _run_backup_verify(args: argparse.Namespace) -> int:
+    from hgraph_admin.backup import BackupError, verify_backup
+
+    try:
+        summary = verify_backup(args.file)
+    except BackupError as exc:
+        return _fail(exc)
+    print(f"{args.file} is complete, and its orders can be rebuilt:")
+    _print_backup(summary)
+    return 0
+
+
+def _run_backup_restore(args: argparse.Namespace) -> int:
+    from hgraph_admin.backup import BackupError, restore_backup
+
+    try:
+        summary = restore_backup(args.file, _db_dir(args))
+    except Exception as exc:
+        reason = str(exc) if isinstance(exc, BackupError) else f"The restore failed: {type(exc).__name__}: {exc}"
+        return _fail(f"{reason}\n\nNothing was restored.")
+    print(f"Restored {args.file}:")
+    _print_backup(summary)
+    print("\nTrades that had not been acknowledged when it was taken are sent when the API starts.")
     return 0
