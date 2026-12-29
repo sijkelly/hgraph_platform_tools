@@ -50,5 +50,6 @@ Sign in to the trading platform as Sarah in one browser window and as Tom in a p
 `scripts/demo/run.sh --live <settings file>` sends each message to the API's order parser instead. The file holds
 the API's AI model settings (see `.env.example`), one `NAME=value` per line. Keep it outside the repository if it
 holds a key. For a model running on this machine, use the address `host.docker.internal` rather than `localhost`.
-Each message sent makes one call to the model, which may cost money. If the call fails the page says so; it never falls back
-to a prepared reading. Go back to prepared readings by starting without `--live`.
+Each message sent makes one call to the model, which may cost money: the platform's own rules read plain orders without
+AI, but not messages as chatty as these. If the call fails nothing is drafted, the message goes to a person and the
+page says why; it never falls back to a prepared reading. Go back to prepared readings by starting without `--live`.
