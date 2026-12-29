@@ -1,43 +1,29 @@
 """
-Order parser using the Claude API.
+Order parser using whichever AI model the deployment has set up (see ``language_model``).
 
 Parses free-text order descriptions (natural language or pasted chat messages)
 into structured order fields for a person to review before anything is
-submitted.  The response format is enforced with structured outputs, so the
-reply is always valid JSON in the expected shape, and the parsed fields are
-then checked against the platform's own reference data so the reviewer is
-told about anything that would not book.
+submitted.  Models differ in how strictly they follow a requested format, so
+every reply is checked here, and the parsed fields are then checked against
+the platform's own reference data so the reviewer is told about anything that
+would not book.
 """
 
 import json
-import logging
-import os
 from datetime import date
 from typing import Any, Iterable
 
-from hgraph_api.config import api_config
+from hgraph_api.services.language_model import LanguageModel, configured_model
 from hgraph_api.services.order_engine import parse_number
 from hgraph_oms.exposure import priced_quantity
 from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
 
 __all__ = (
-    "DEFAULT_MODEL",
     "ORDER_FIELDS",
     "OUTPUT_SCHEMA",
-    "ParserUnavailableError",
     "parse_order_text",
     "review_parsed_order",
 )
-
-logger = logging.getLogger(__name__)
-
-
-class ParserUnavailableError(RuntimeError):
-    """The request itself failed (credentials, billing, network, a rejected request), so there was no reply to read."""
-
-
-# Override with the ORDER_PARSER_MODEL environment variable
-DEFAULT_MODEL = "claude-opus-5-5"
 
 ORDER_FIELDS = (
     "instrument",
@@ -113,24 +99,40 @@ def _system_prompt(products: Iterable[ProductSpec]) -> str:
     return f"{_SYSTEM_PROMPT}\n\nKnown products:\n{names}"
 
 
-def _get_client():
-    """Lazily create an Anthropic client.
+def _read_reply(text: str) -> dict[str, Any]:
+    """Return the fields a reply gives, refusing one that is not in the shape asked for.
 
-    Uses ``ANTHROPIC_API_KEY`` if configured; otherwise the SDK's own credential lookup
-    (environment variables or a local ``ant auth login`` profile).
+    :raises ValueError: If it is not.
     """
-    try:
-        import anthropic
-    except ImportError:
-        raise RuntimeError(
-            "The 'anthropic' package is required for order parsing. Install it with: uv pip install -e '.[api]'"
-        )
+    text = text.strip()
+    if text.startswith("```"):  # some models wrap JSON in a Markdown block
+        text = text.strip("`").removeprefix("json")
+    reply = json.loads(text)
+    if not isinstance(reply, dict):
+        raise ValueError("not an object")
 
-    api_key = os.getenv("ANTHROPIC_API_KEY") or api_config.get("ANTHROPIC_API_KEY", "")
-    try:
-        return anthropic.Anthropic(api_key=api_key) if api_key else anthropic.Anthropic()
-    except Exception as exc:
-        raise ParserUnavailableError(f"No Anthropic credentials are configured for order parsing: {exc}") from exc
+    # Leave out the fields the text did not mention, so callers only see what was found
+    parsed: dict[str, Any] = {}
+    for name in ORDER_FIELDS:
+        found = reply.get(name)
+        if found is None:
+            continue
+        value, confidence = (found.get("value"), found.get("confidence")) if isinstance(found, dict) else (None, None)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            value = str(value)
+        if not isinstance(value, str) or isinstance(confidence, bool) or not isinstance(confidence, (int, float)):
+            raise ValueError(f"{name} is malformed")
+        if not 0 <= confidence <= 1:
+            raise ValueError(f"{name} has a confidence outside 0 to 1")
+        if value.strip():
+            parsed[name] = {"value": value, "confidence": confidence}
+
+    notes = reply.get("notes")
+    if notes is not None and not isinstance(notes, str):
+        raise ValueError("notes is malformed")
+    if notes:
+        parsed["notes"] = notes
+    return parsed
 
 
 def review_parsed_order(parsed: dict[str, Any], products: Iterable[ProductSpec] = DEFAULT_PRODUCTS) -> list[str]:
@@ -188,8 +190,9 @@ def parse_order_text(
     products: Iterable[ProductSpec] = DEFAULT_PRODUCTS,
     today: date | None = None,
     usage: dict[str, int] | None = None,
+    model: LanguageModel | None = None,
 ) -> dict[str, Any]:
-    """Parse free text into structured order fields using Claude.
+    """Parse free text into structured order fields using an AI model.
 
     :param text: The raw order text (natural language or pasted chat).
     :param context: Optional additional context (e.g. the counterparty currently selected in the UI).
@@ -197,13 +200,14 @@ def parse_order_text(
     :param products: Product reference data, so instrument names come back in bookable form.
     :param today: The date used to resolve periods given without a year; defaults to today.
     :param usage: If given, the request's ``input_tokens`` and ``output_tokens`` are added to it.
+    :param model: The model to ask; defaults to the one the deployment has set up.
     :returns: Dict of the fields found (each with ``value`` and ``confidence``), plus ``notes``,
         ``warnings`` from :func:`review_parsed_order` and the ``raw_text``.
-    :raises ParserUnavailableError: If the request failed.
+    :raises ModelUnavailableError: If no model is set up, or the request failed.
     :raises RuntimeError: If the model declines, or its reply is unusable.
     """
     products = tuple(products)
-    client = _get_client()
+    model = model or configured_model()
 
     # The system prompt is the stable part; everything that varies per request goes in the user turn
     request_parts = [f"Today's date: {(today or date.today()).isoformat()}"]
@@ -214,40 +218,17 @@ def parse_order_text(
         request_parts.append(f"Context: {context}")
     request_parts.append(f"Order text:\n{text}")
 
-    try:
-        response = client.messages.create(
-            model=os.getenv("ORDER_PARSER_MODEL") or DEFAULT_MODEL,
-            max_tokens=16000,
-            system=_system_prompt(products),
-            messages=[{"role": "user", "content": "\n\n".join(request_parts)}],
-            # Extraction is a small task: low effort keeps it quick; the schema guarantees the shape
-            output_config={"effort": "low", "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA}},
-        )
-    except Exception as exc:
-        logger.error("Order parsing request failed: %s", exc)
-        raise ParserUnavailableError(f"Order parsing is unavailable: {type(exc).__name__}") from exc
-
+    reply = model.complete_json(_system_prompt(products), "\n\n".join(request_parts), OUTPUT_SCHEMA)
     if usage is not None:
-        for name in ("input_tokens", "output_tokens"):
-            usage[name] = usage.get(name, 0) + int(getattr(getattr(response, "usage", None), name, 0) or 0)
-
-    stop_reason = getattr(response, "stop_reason", None)
-    if stop_reason == "refusal":
-        raise RuntimeError("The model declined to parse this text")
-    if stop_reason == "max_tokens":
-        raise RuntimeError("The model's reply was cut off before it finished")
-
-    reply = next((block.text for block in response.content if getattr(block, "type", "") == "text"), "")
+        usage["input_tokens"] = usage.get("input_tokens", 0) + reply.input_tokens
+        usage["output_tokens"] = usage.get("output_tokens", 0) + reply.output_tokens
+    if reply.problem:
+        raise RuntimeError(reply.problem)
     try:
-        extracted = json.loads(reply)
-    except json.JSONDecodeError:
-        logger.error("Order parser reply was not JSON: %s", reply[:200])
-        raise RuntimeError("The model's reply could not be read") from None
+        parsed = _read_reply(reply.text)
+    except ValueError as exc:
+        raise RuntimeError(f"The model's reply could not be read: {exc}") from None
 
-    # Drop the fields the text did not mention, so callers only see what was found
-    parsed: dict[str, Any] = {name: extracted[name] for name in ORDER_FIELDS if extracted.get(name)}
-    if extracted.get("notes"):
-        parsed["notes"] = extracted["notes"]
     parsed["warnings"] = review_parsed_order(parsed, products)
     parsed["raw_text"] = text
     return parsed

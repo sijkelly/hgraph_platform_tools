@@ -2,11 +2,11 @@
 
 Usage:
     uv run python scripts/eval_order_parser.py --dry-run
-    uv run python scripts/eval_order_parser.py --yes --output results.json [--ask-key] [--limit 5] [--max-cost 1]
+    uv run python scripts/eval_order_parser.py --yes --output results.json --price 4 20 [--ask-key] [--max-cost 1]
     uv run python scripts/eval_order_parser.py --regrade --output results.json
 
-Each case is one Claude API call (model: ORDER_PARSER_MODEL, default claude-opus-5-5), which costs
-money, so nothing is sent without --yes.  Every reply is saved to --output as it arrives, and a case
+Each case is one call to the model the AI_ settings name (see .env.example), which may cost money, so
+nothing is sent without --yes.  Every reply is saved to --output as it arrives, and a case
 already saved there is graded from the file instead of being sent again.  See evals/order_parser/README.md.
 """
 
@@ -17,11 +17,10 @@ import os
 import sys
 from typing import Any
 
-from hgraph_api.services.nlp_order_parser import DEFAULT_MODEL, ORDER_FIELDS, ParserUnavailableError, parse_order_text
+from hgraph_api.services.language_model import ModelUnavailableError, configured_model
+from hgraph_api.services.nlp_order_parser import ORDER_FIELDS, parse_order_text
 from hgraph_api.services.parser_eval import (
-    PRICES,
     CaseResult,
-    call_cost,
     case_inputs,
     grade_saved,
     load_cases,
@@ -60,6 +59,13 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--regrade", action="store_true", help="Grade the replies saved in --output; send nothing")
     mode.add_argument("--yes", action="store_true", help="Confirm that the API calls may be made")
     parser.add_argument("--output", default=None, help="JSON file to save every reply and the scores to")
+    parser.add_argument(
+        "--price",
+        type=float,
+        nargs=2,
+        metavar=("IN", "OUT"),
+        help="The model's price in US dollars per million input and output tokens; 0 0 for one you host",
+    )
     parser.add_argument("--ask-key", action="store_true", help="Prompt for the API key; it is not shown or saved")
     parser.add_argument(
         "--max-cost", type=float, default=1.0, help="Stop once --output records this many US dollars (default: 1)"
@@ -68,31 +74,28 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     cases = load_cases(args.cases)[: args.limit]
-    model = os.getenv("ORDER_PARSER_MODEL") or DEFAULT_MODEL
-    print(f"{len(cases)} case(s) from {os.path.relpath(args.cases)}; one API call each to {model}")
+    print(f"{len(cases)} case(s) from {os.path.relpath(args.cases)}; one model call each")
 
     if args.dry_run:
         for case in cases:
             print(f"  {case.id}: {case.text[:90]!r}")
         return 0
     if not (args.yes or args.regrade):
-        print("Nothing sent. This makes paid API calls; re-run with --yes to go ahead, or --dry-run to list the cases.")
+        print("Nothing sent. This may cost money; re-run with --yes to go ahead, or --dry-run to list the cases.")
         return 2
     if not args.output:
         print("Nothing sent. Give --output, so that every reply is kept and need not be paid for twice.")
         return 2
-    if args.yes and model not in PRICES:
-        print(f"Nothing sent. The price of {model} is not in PRICES (parser_eval.py), so --max-cost cannot be applied.")
+    if args.yes and args.price is None:
+        print("Nothing sent. Give the model's --price, so that --max-cost can be applied.")
         return 2
 
     saved: dict[str, dict[str, Any]] = {}
+    model_name = ""
     if os.path.exists(args.output):
         with open(args.output, encoding="utf-8") as fh:
             earlier = json.load(fh)
-        if earlier["model"] != model:
-            print(f"Nothing sent. {args.output} holds replies from {earlier['model']}; use another file for {model}.")
-            return 2
-        saved = earlier["replies"]
+        saved, model_name = earlier["replies"], earlier["model"]
 
     results = {
         case.id: grade_saved(case, saved[case.id])
@@ -109,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         return sum(reply["cost_usd"] for reply in saved.values())
 
     def save() -> None:
-        _write(args.output, {"model": model, "cost_usd": spent(), "replies": saved})
+        _write(args.output, {"model": model_name, "cost_usd": spent(), "replies": saved})
 
     def record(result: CaseResult) -> bool:
         results[result.case.id] = result
@@ -118,7 +121,8 @@ def main(argv: list[str] | None = None) -> int:
             "parsed": result.parsed,
             "error": result.error,
             "usage": dict(usage),
-            "cost_usd": call_cost(model, usage),
+            "cost_usd": sum(usage[name] * price for name, price in zip(("input_tokens", "output_tokens"), args.price))
+            / 1e6,
         }
         usage.clear()
         save()
@@ -127,19 +131,29 @@ def main(argv: list[str] | None = None) -> int:
 
     failure = ""
     if to_send:
-        save()  # fails here, before anything is paid for, if the file cannot be written
         if spent() >= args.max_cost:
             print(f"Nothing sent. {args.output} already records ${spent():.3f}; the limit is ${args.max_cost:.2f}.")
             return 2
         if args.ask_key:
-            key = getpass.getpass("Claude API key (nothing appears as you paste; press Return after): ").strip()
+            key = getpass.getpass("API key (nothing appears as you paste; press Return after): ").strip()
             if not key:
                 print("Nothing sent. No key was given.")
                 return 2
-            os.environ["ANTHROPIC_API_KEY"] = key
+            os.environ["AI_API_KEY"] = key
         try:
-            run_cases(to_send, lambda *a, **kw: parse_order_text(*a, usage=usage, **kw), record)
-        except ParserUnavailableError as exc:
+            model = configured_model()
+        except ModelUnavailableError as exc:
+            print(f"Nothing sent. {exc}")
+            return 2
+        if saved and model_name != model.name:
+            print(f"Nothing sent. {args.output} holds replies from {model_name}; use another file for {model.name}.")
+            return 2
+        model_name = model.name
+        print(f"Asking {model_name}")
+        save()  # fails here, before anything is paid for, if the file cannot be written
+        try:
+            run_cases(to_send, lambda *a, **kw: parse_order_text(*a, usage=usage, model=model, **kw), record)
+        except ModelUnavailableError as exc:
             failure = f"{exc} ({exc.__cause__})"
 
     summary = summarise(results[case.id] for case in cases if case.id in results)

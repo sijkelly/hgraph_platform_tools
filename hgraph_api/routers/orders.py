@@ -90,7 +90,7 @@ def _known_counterparties(request: Request) -> list[str]:
 
 @router.post("/parse-nlp", response_model=NLPParseResponse)
 def parse_nlp_order(request_body: NLPParseRequest, request: Request) -> NLPParseResponse:
-    """Parse free text into structured order fields using the Claude API.
+    """Parse free text into structured order fields using the AI model the deployment has set up.
 
     Nothing is submitted: the result is for a person to review, with warnings for anything
     that would stop the order submitting or its trades booking.

@@ -23,6 +23,7 @@ from hg_oap.portfolio.portfolio_info import (
     PortfolioType,
 )
 
+from hgraph_api.services.language_model import ModelUnavailableError
 from hgraph_api.app import create_app
 from tests.credit_lines import grant_credit
 from hgraph_oms.exposure import CreditRules
@@ -452,27 +453,23 @@ def test_parse_nlp_whitespace_text(client):
     assert r.status_code == 400
 
 
-class _FakeAnthropic:
-    """Stands in for the Anthropic client: returns a canned reply and records the request."""
+class _FakeModel:
+    """Stands in for whichever AI model is set up: returns a canned reply and records the request."""
 
-    def __init__(self, reply=None, stop_reason="end_turn", error=None):
+    name = "fake"
+
+    def __init__(self, reply=None, problem="", error=None):
         self.requests = []
-        self.messages = self
-        self._reply, self._stop_reason, self._error = reply or {}, stop_reason, error
+        self._reply, self._problem, self._error = reply or {}, problem, error
 
-    def create(self, **kwargs):
-        from types import SimpleNamespace
+    def complete_json(self, system, prompt, schema):
+        from hgraph_api.services.language_model import ModelReply
 
-        from hgraph_api.services.nlp_order_parser import ORDER_FIELDS
-
-        self.requests.append(kwargs)
+        self.requests.append((system, prompt, schema))
         if self._error:
             raise self._error
-        # Structured output always returns every field, null when absent
-        full = {**{name: None for name in (*ORDER_FIELDS, "notes")}, **self._reply}
-        thinking = SimpleNamespace(type="thinking", thinking="")
-        text = SimpleNamespace(type="text", text=json.dumps(full))
-        return SimpleNamespace(content=[thinking, text], stop_reason=self._stop_reason)
+        full = {**{name: None for name in schema["required"]}, **self._reply}
+        return ModelReply(text=json.dumps(full), problem=self._problem)
 
 
 def _field(value, confidence=0.9):
@@ -491,14 +488,14 @@ _PARSED_ORDER = {
 }
 
 
-def _use_fake_anthropic(monkeypatch, **kwargs) -> _FakeAnthropic:
-    fake = _FakeAnthropic(**kwargs)
-    monkeypatch.setattr("hgraph_api.services.nlp_order_parser._get_client", lambda: fake)
+def _use_fake_model(monkeypatch, **kwargs) -> _FakeModel:
+    fake = _FakeModel(**kwargs)
+    monkeypatch.setattr("hgraph_api.services.nlp_order_parser.configured_model", lambda: fake)
     return fake
 
 
 def test_parse_nlp_success(client, monkeypatch):
-    _use_fake_anthropic(monkeypatch, reply=_PARSED_ORDER)
+    _use_fake_model(monkeypatch, reply=_PARSED_ORDER)
 
     r = client.post(
         "/api/v1/orders/parse-nlp",
@@ -515,31 +512,20 @@ def test_parse_nlp_success(client, monkeypatch):
     assert client.get("/api/v1/orders").json() == []  # parsing never submits anything
 
 
-def test_parse_nlp_request_uses_structured_output_and_reference_data(client, monkeypatch, seeded_party_db):
-    from hgraph_api.services.nlp_order_parser import DEFAULT_MODEL, OUTPUT_SCHEMA
+def test_parse_nlp_gives_the_model_the_schema_and_reference_data(client, monkeypatch, seeded_party_db):
+    from hgraph_api.services.nlp_order_parser import OUTPUT_SCHEMA
 
-    fake = _use_fake_anthropic(monkeypatch, reply=_PARSED_ORDER)
-    monkeypatch.delenv("ORDER_PARSER_MODEL", raising=False)
+    fake = _use_fake_model(monkeypatch, reply=_PARSED_ORDER)
 
     client.post("/api/v1/orders/parse-nlp", json={"text": "sell 10 lots", "context": "counterparty is BIGCO"})
 
-    (request,) = fake.requests
-    assert request["model"] == DEFAULT_MODEL
-    assert request["output_config"]["format"] == {"type": "json_schema", "schema": OUTPUT_SCHEMA}
-    assert "Henry Hub Natural Gas" in request["system"]  # products the desk can book
-    user_message = request["messages"][0]["content"]
-    assert "counterparty is BIGCO" in user_message
-    assert "sell 10 lots" in user_message
-    assert "Known counterparties: " in user_message and "ACME" in user_message
-    assert "Today's date: " in user_message
-
-
-def test_parse_nlp_model_can_be_overridden(client, monkeypatch):
-    fake = _use_fake_anthropic(monkeypatch, reply=_PARSED_ORDER)
-    monkeypatch.setenv("ORDER_PARSER_MODEL", "claude-haiku-5-5")
-
-    client.post("/api/v1/orders/parse-nlp", json={"text": "Buy gas"})
-    assert fake.requests[0]["model"] == "claude-haiku-5-5"
+    ((system, prompt, schema),) = fake.requests
+    assert schema == OUTPUT_SCHEMA
+    assert "Henry Hub Natural Gas" in system  # products the desk can book
+    assert "counterparty is BIGCO" in prompt
+    assert "sell 10 lots" in prompt
+    assert "Known counterparties: " in prompt and "ACME" in prompt
+    assert "Today's date: " in prompt
 
 
 def test_parse_nlp_warns_about_what_would_not_submit_or_book(client, monkeypatch):
@@ -551,7 +537,7 @@ def test_parse_nlp_warns_about_what_would_not_submit_or_book(client, monkeypatch
         "order_type": _field("Limit"),
         "notes": "Quantity was not given as a number",
     }
-    _use_fake_anthropic(monkeypatch, reply=reply)
+    _use_fake_model(monkeypatch, reply=reply)
 
     data = client.post("/api/v1/orders/parse-nlp", json={"text": "buy lots of unobtainium next winter"}).json()
 
@@ -567,31 +553,24 @@ def test_parse_nlp_warns_about_what_would_not_submit_or_book(client, monkeypatch
 @pytest.mark.parametrize(
     "fake_kwargs,expected",
     [
-        ({"stop_reason": "refusal"}, "declined"),
-        ({"stop_reason": "max_tokens"}, "cut off"),
-        ({"error": ConnectionError("no route to host")}, "unavailable"),
+        ({"problem": "The model declined to answer"}, "declined"),
+        ({"error": ModelUnavailableError("The AI model is unavailable")}, "unavailable"),
+        ({"reply": {"side": "Buy"}}, "could not be read"),
     ],
 )
 def test_parse_nlp_reports_model_failures_as_unavailable(client, monkeypatch, fake_kwargs, expected):
-    _use_fake_anthropic(monkeypatch, **fake_kwargs)
+    _use_fake_model(monkeypatch, **fake_kwargs)
 
     r = client.post("/api/v1/orders/parse-nlp", json={"text": "Buy gas"})
     assert r.status_code == 503
     assert expected in r.json()["detail"]
 
 
-def test_parse_nlp_no_api_key(client, monkeypatch):
-    """Test graceful error when no Anthropic credentials are configured."""
-    monkeypatch.setattr(
-        "hgraph_api.services.nlp_order_parser._get_client",
-        lambda: (_ for _ in ()).throw(RuntimeError("No Anthropic credentials are configured")),
-    )
-
-    r = client.post(
-        "/api/v1/orders/parse-nlp",
-        json={"text": "Buy gas"},
-    )
+def test_parse_nlp_with_no_model_set_up(client, monkeypatch):
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
+    r = client.post("/api/v1/orders/parse-nlp", json={"text": "Buy gas"})
     assert r.status_code == 503
+    assert "not set up" in r.json()["detail"]
 
 
 # ---------------------------------------------------------------------------

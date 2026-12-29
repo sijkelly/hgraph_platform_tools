@@ -30,7 +30,9 @@ The project consumes hgraph as a dependency and follows its coding conventions.
    a person confirms. Do not add agent tools that submit, amend, fill or cancel. The API and the engine refuse
    the ``AI Agent`` role anything else, whatever the settings; a new write endpoint needs an entry in
    ``_WRITE_RULES`` (``middleware/auth.py``) or it is refused to everyone.
-9. **Black, mypy and pytest must all pass** — CI (``.github/workflows/ci.yml``) runs them on every pull request.
+9. **No AI vendor is hard-wired.** Customers choose the model, or none. Only ``hgraph_api/services/language_model.py``
+   may name a vendor or import its package, and the platform must work with no model set.
+10. **Black, mypy and pytest must all pass** — CI (``.github/workflows/ci.yml``) runs them on every pull request.
 
 ---
 
@@ -159,7 +161,7 @@ hgraph_platform_tools/
 ├── hgraph_api/                         # FastAPI OMS service
 │   ├── app.py                          # Application factory
 │   ├── routers/                        # orders, overrides, proposals, credit, parties, portfolios, entitlements, health
-│   ├── services/                       # Order engine access, Claude order parser
+│   ├── services/                       # Order engine access, order parser, language_model.py (any AI vendor)
 │   ├── websockets/                     # Live order and credit feeds
 │   ├── mcp_server.py                   # MCP tools for AI agents (read + propose only)
 │   ├── client_auth.py                  # Bearer-token sign-in for API clients (MCP server)
@@ -252,7 +254,8 @@ uv pip install -e ".[messaging]"      # Kafka
 uv pip install -e ".[notification]"   # Jinja2 email templates
 uv pip install -e ".[database]"       # MongoDB
 uv pip install -e ".[web]"            # HTTP requests
-uv pip install -e ".[api]"            # FastAPI service and Claude order parsing
+uv pip install -e ".[api]"            # FastAPI service
+uv pip install -e ".[claude]"         # Claude as the AI model (other models need nothing extra)
 uv pip install -e ".[ai]"             # MCP server for AI agents
 uv pip install -e ".[postgres]"       # PostgreSQL for the order core (DATABASE_URL)
 uv pip install -e ".[oap]"            # hg_oap (installed from the sibling ../hg_oap clone)

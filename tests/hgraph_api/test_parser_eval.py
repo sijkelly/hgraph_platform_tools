@@ -7,10 +7,10 @@ from datetime import date
 
 import pytest
 
-from hgraph_api.services.nlp_order_parser import ORDER_FIELDS, ParserUnavailableError
+from hgraph_api.services.language_model import ModelUnavailableError
+from hgraph_api.services.nlp_order_parser import ORDER_FIELDS
 from hgraph_api.services.parser_eval import (
     EvalCase,
-    call_cost,
     grade_case,
     grade_field,
     load_cases,
@@ -178,22 +178,19 @@ def test_duplicate_case_ids_are_refused(tmp_path):
         load_cases(str(path))
 
 
-def test_cost_uses_the_models_price():
-    assert call_cost("claude-opus-5-5", {"input_tokens": 1_000_000, "output_tokens": 100_000}) == pytest.approx(6.0)
-
-
 @pytest.fixture
 def paid_run(tmp_path, monkeypatch):
     """The evaluation script with a stand-in for the paid call; returns (run, texts sent, results path)."""
-    monkeypatch.delenv("ORDER_PARSER_MODEL", raising=False)
+    for name, value in {"AI_PROVIDER": "openai-compatible", "AI_MODEL": "one", "AI_BASE_URL": "http://x/v1"}.items():
+        monkeypatch.setenv(name, value)
     sent: list[str] = []
     state = {"fail_after": 1000}
 
-    def parse(text, context, *, counterparties, today, usage):
+    def parse(text, context, *, counterparties, today, usage, model):
         if len(sent) >= state["fail_after"]:
-            raise ParserUnavailableError("Order parsing is unavailable: AuthenticationError")
+            raise ModelUnavailableError("Order parsing is unavailable: AuthenticationError")
         sent.append(text)
-        usage.update(input_tokens=1000, output_tokens=500)  # $0.014 on claude-opus-5-5
+        usage.update(input_tokens=1000, output_tokens=500)  # $0.014 at the price below
         return _parsed(side="Buy") | {"notes": "a note"}
 
     monkeypatch.setattr(eval_order_parser, "parse_order_text", parse)
@@ -201,7 +198,7 @@ def paid_run(tmp_path, monkeypatch):
 
     def run(*args, fail_after=1000):
         state["fail_after"] = fail_after
-        return eval_order_parser.main(["--output", str(path), *args])
+        return eval_order_parser.main(["--output", str(path), "--price", "4", "20", *args])
 
     return run, sent, path
 
@@ -210,7 +207,8 @@ def test_nothing_is_sent_without_yes_or_somewhere_to_save(paid_run):
     run, sent, path = paid_run
     assert run() == 2
     assert run("--dry-run") == 0
-    assert eval_order_parser.main(["--yes"]) == 2
+    assert eval_order_parser.main(["--yes", "--price", "4", "20"]) == 2
+    assert eval_order_parser.main(["--yes", "--output", str(path)]) == 2  # no price, so no cost limit
     assert sent == [] and not path.exists()
 
 
@@ -262,8 +260,8 @@ def test_a_changed_message_is_not_graded_from_an_old_reply(paid_run, tmp_path):
 def test_replies_from_another_model_are_not_mixed(paid_run, monkeypatch):
     run, sent, path = paid_run
     run("--yes", "--limit", "1")
-    monkeypatch.setenv("ORDER_PARSER_MODEL", "claude-opus-5-6")
+    monkeypatch.setenv("AI_MODEL", "two")
     assert run("--yes") == 2
-    monkeypatch.setenv("ORDER_PARSER_MODEL", "a-model-with-no-known-price")
+    monkeypatch.delenv("AI_PROVIDER")
     assert run("--yes") == 2
     assert len(sent) == 1
