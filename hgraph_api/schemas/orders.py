@@ -248,6 +248,8 @@ class TradeBookingResponse(BaseModel):
     fill_id: str
     quantity: str
     price: str
+    portfolio: str = ""
+    book: str = ""
     executed_at: str
     status: str
     detail: str

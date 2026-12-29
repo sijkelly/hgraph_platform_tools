@@ -311,7 +311,7 @@ def test_a_setting_that_makes_no_sense_stops_the_start(monkeypatch):
 
 
 def _trade(api, user="sales1", filler="trader1") -> str:
-    order_id = _enter(api, user)
+    order_id = _enter(api, user, book="B1")
     assert _accept(api, order_id, filler).status_code == 200
     assert _fill(api, order_id, filler).status_code == 200
     return api.get(f"/api/v1/orders/{order_id}/trades", headers=_as("viewer")).json()[0]["trade_id"]
@@ -341,7 +341,11 @@ def test_a_trader_corrects_then_cancels_a_trade(start):
         assert _change(api, trade_id, "cancel", "trader2").json()["cancelled"] is True
         _refused(_change(api, trade_id, "cancel", "trader2"), "it has been cancelled", 409)
         history = api.get(f"/api/v1/trades/{trade_id}/history", headers=_as("viewer")).json()
-        assert [(t["version"], t["changed_by"]) for t in history] == [(1, ""), (2, "trader1"), (3, "trader2")]
+        assert [(t["version"], t["book"], t["changed_by"]) for t in history] == [
+            (1, "B1", ""),
+            (2, "B2", "trader1"),
+            (3, "B2", "trader2"),
+        ]
         assert len(api.get("/api/v1/trades", headers=_as("viewer")).json()) == 1
 
 

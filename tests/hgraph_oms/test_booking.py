@@ -197,6 +197,8 @@ def test_trades_booked_before_versions_existed_are_kept(oms_db, tmp_path):
         (kept,) = booker.history("ORD-1-F1")
     assert (kept.version, kept.detail, kept.delivery_status, kept.delivery_attempts) == (1, "old.json", SENT, 2)
     assert booker.book([TICKET]) == []
+    kept = booker.get("ORD-1-F1")
+    assert (kept.portfolio, kept.book) == ("GAS-TRADING", "GAS-BOOK-1")  # not kept before, so taken from the ticket
     assert booker.book([AMENDED])[0].trade_type == AMEND
 
 

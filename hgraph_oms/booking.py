@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS trade_versions (
     fill_id        TEXT NOT NULL,
     quantity       DOUBLE PRECISION NOT NULL,
     price          DOUBLE PRECISION NOT NULL,
+    portfolio      TEXT,
+    book           TEXT,
     executed_at    TEXT NOT NULL DEFAULT '',
     changed_by     TEXT NOT NULL DEFAULT '',
     change_reason  TEXT NOT NULL DEFAULT '',
@@ -83,13 +85,14 @@ _COPY_OLD_DELIVERIES = (
 )
 
 _COLUMNS = (
-    "trade_id, version, trade_type, order_id, fill_id, quantity, price, executed_at, changed_by, change_reason, "
-    "status, detail, updated_at"
+    "trade_id, version, trade_type, order_id, fill_id, quantity, price, portfolio, book, executed_at, "
+    "changed_by, change_reason, status, detail, updated_at"
 )
 _UPSERT = (
-    f"INSERT INTO trade_versions ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+    f"INSERT INTO trade_versions ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
     "ON CONFLICT(trade_id, version) DO UPDATE SET trade_type = excluded.trade_type, order_id = excluded.order_id, "
     "fill_id = excluded.fill_id, quantity = excluded.quantity, price = excluded.price, "
+    "portfolio = excluded.portfolio, book = excluded.book, "
     "executed_at = excluded.executed_at, changed_by = excluded.changed_by, change_reason = excluded.change_reason, "
     "status = excluded.status, detail = excluded.detail, updated_at = excluded.updated_at"
 )
@@ -109,6 +112,8 @@ class TradeBooking:
     """The booking outcome of one version of a trade.
 
     :param trade_type: What the message to the ETRM says: a new, amended or cancelled trade.
+    :param portfolio: The portfolio it is in.  This and ``book`` are ``None`` on a trade booked before they were
+        recorded here, until its ticket is offered again, which the engine does on start.
     :param status: :data:`BOOKED`, :data:`FAILED` or :data:`NOT_NEEDED`.
     :param detail: The booked file's path, or why it was not booked.
     :param delivery_status: ``Sent`` once the downstream system has acknowledged the trade, ``Pending``
@@ -129,6 +134,8 @@ class TradeBooking:
     trade_type: str = NEW
     changed_by: str = ""
     change_reason: str = ""
+    portfolio: str | None = None
+    book: str | None = None
     delivery_status: str = ""
     delivery_attempts: int = 0
     delivery_detail: str = ""
@@ -188,6 +195,11 @@ class TradeBooker:
         outcomes = []
         for ticket in tickets:
             versions = self.history(ticket.trade_id)
+            if any(v.version == ticket.version and v.book is None for v in versions):
+                self._db.execute(
+                    "UPDATE trade_versions SET portfolio = ?, book = ? WHERE trade_id = ? AND version = ?",
+                    (ticket.portfolio, ticket.book, ticket.trade_id, ticket.version),
+                )
             # One that failed is not tried again once a later version has been dealt with
             if any(v.status != FAILED and v.version >= ticket.version for v in versions):
                 continue
@@ -281,6 +293,8 @@ class TradeBooker:
             fill_id=ticket.fill_id,
             quantity=ticket.quantity,
             price=ticket.price,
+            portfolio=ticket.portfolio,
+            book=ticket.book,
             executed_at=ticket.executed_at.isoformat() if ticket.executed_at else "",
             status=status,
             detail=detail,

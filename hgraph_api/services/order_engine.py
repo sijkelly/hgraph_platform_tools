@@ -375,6 +375,8 @@ def booking_to_dict(booking: TradeBooking, *, delivery_enabled: bool = False) ->
         "fill_id": booking.fill_id,
         "quantity": format_number(booking.quantity),
         "price": format_number(booking.price),
+        "portfolio": booking.portfolio or "",
+        "book": booking.book or "",
         "executed_at": booking.executed_at,
         "status": booking.status,
         "detail": booking.detail,
