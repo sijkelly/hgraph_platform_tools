@@ -208,6 +208,13 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   `TRADE_KAFKA_TOPIC` and `INTERNAL_PARTY_ID`. Two customers must not share a trade topic. On SQLite, also
   `ENTITLEMENTS_DB_PATH`.
 
+### Monitoring
+- **Health** — `GET /api/v1/health` answers `503` if the order engine or its database is not working. The Docker
+  health check uses it.
+- **Status and metrics** — `GET /api/v1/status` says what needs attention, such as trades the ETRM has not
+  acknowledged. `GET /metrics` gives the same as numbers for Prometheus and similar, once `METRICS_TOKEN` is set.
+  See [Monitoring a deployment](docs/monitoring.md), which has example alerts.
+
 ### Authentication
 - **Development (`AUTH_MODE=header`, the default)** — The caller is whoever the `X-User-Id` header says.
   Nothing verifies it, so use this only on a developer machine.

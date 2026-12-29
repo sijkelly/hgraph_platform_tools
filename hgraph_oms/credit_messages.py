@@ -108,6 +108,12 @@ class CreditMessage:
     detail: str
     updated_at: str
 
+    @property
+    def happened_at(self) -> str:
+        """When what it reports happened. For a withdrawn request, when it was made."""
+        times = (self.message.get(name) for name in ("accepted_at", "decided_at", "requested_at"))
+        return next((time for time in times if time), "")
+
 
 def _event(message: OrderMessage, order: OrderSnapshot) -> str:
     """Return the event an accepted message amounts to, or an empty string. ``order`` is the result."""

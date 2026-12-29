@@ -44,6 +44,7 @@ __all__ = (
     "products_in_use",
     "check_credit_message_settings",
     "stop_order_engine",
+    "stop_engine_without_lock",
     "new_order_id",
     "parse_number",
     "format_number",
@@ -223,6 +224,18 @@ def get_trade_booker(app: FastAPI) -> TradeBooker:
     """Return the booker attached to the app's order engine, starting the engine if needed."""
     get_order_engine(app)
     return app.state.trade_booker
+
+
+def stop_engine_without_lock(app: FastAPI) -> None:
+    """Stop the order engine if it is no longer the only one that can write to its database.
+
+    PostgreSQL drops the engine's lock when it restarts, and a second engine could then start beside this
+    one.  Everything the engine knows is in the event log, so starting it again loses nothing.
+    """
+    engine: OrderEngine | None = getattr(app.state, "order_engine", None)
+    if engine is not None and engine.is_running and not engine.holds_lock():
+        logger.error("The order engine lost its lock on the database; stopping it so that it starts again with one")
+        engine.stop()
 
 
 def stop_order_engine(app: FastAPI) -> None:
