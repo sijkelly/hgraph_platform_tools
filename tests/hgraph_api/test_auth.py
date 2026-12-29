@@ -254,7 +254,8 @@ def test_expired_token_is_refused_with_the_reason(api):
 
 
 def test_health_needs_no_token(api):
-    assert api.get("/api/v1/health").status_code == 200
+    assert api.get("/api/v1/health/live").status_code == 200
+    assert api.get("/api/v1/health").status_code in (200, 503)
 
 
 def test_order_is_created_by_the_token_user_not_the_header(api):

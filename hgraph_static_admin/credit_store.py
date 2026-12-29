@@ -38,6 +38,7 @@ __all__ = (
     "get_credit_utilization",
     "get_all_credit_utilizations",
     "delete_credit_utilization",
+    "get_credit_report_times",
 )
 
 logger = logging.getLogger(__name__)
@@ -406,5 +407,17 @@ def delete_credit_utilization(db_path: str, counterparty_symbol: str) -> bool:
         )
         conn.commit()
         return cursor.rowcount > 0
+    finally:
+        conn.close()
+
+
+def get_credit_report_times(db_path: str) -> List[str]:
+    """Return when each counterparty's utilization was last received, as ISO timestamps.
+
+    :param db_path: SQLite file path or PostgreSQL URL.
+    """
+    conn = connect(db_path)
+    try:
+        return [row[0] for row in conn.execute("SELECT updated_at FROM credit_utilizations").fetchall()]
     finally:
         conn.close()
