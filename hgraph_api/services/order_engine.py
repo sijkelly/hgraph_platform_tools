@@ -184,7 +184,8 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
 
         engine = OrderEngine(
             order_db_target(app, db_dir, ORDER_EVENTS_DB),
-            enforce_entitlements=bool(getattr(app.state, "enforce_entitlements", False)),
+            enforce_entitlements=bool(getattr(app.state, "enforce_entitlements", True)),
+            allow_self_fill=bool(getattr(app.state, "allow_self_fill", False)),
             credit_rules=rules,
             trade_sink=trade_sink,
             credit_sink=credit_sink,
@@ -343,6 +344,7 @@ def order_to_dict(order: OrderSnapshot) -> dict[str, Any]:
         "credit_extension": _extension_to_dict(order.credit_extension),
         "version": order.version,
         "created_by": order.created_by,
+        "entered_by": list(order.entered_by),
         "updated_by": order.updated_by,
         "created_at": order.created_at.isoformat() if order.created_at else "",
         "updated_at": order.updated_at.isoformat() if order.updated_at else "",
@@ -475,23 +477,14 @@ def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty
     engine.set_credit(position)
 
 
-def sync_permissions(engine: OrderEngine, user_id: str, *, deciding_credit: bool = False) -> None:
-    """Publish the user's current entitlement actions to the engine, if they will be checked.
+def sync_permissions(engine: OrderEngine, user_id: str) -> None:
+    """Publish the user's current entitlement actions to the engine.
 
-    They are when the engine enforces entitlements, and always for deciding a credit override or limit extension.
+    This happens whether or not entitlements are enforced: the engine always needs to know whether the
+    user is an AI agent, and whether they may decide a credit override or limit extension.
 
     :raises Exception: Whatever the entitlements store raises; the caller must fail closed.
     """
-    if not engine.enforce_entitlements and not deciding_credit:
-        return
+    from hgraph_entitlements.checker import get_user_actions
 
-    from hgraph_entitlements.checker import get_allowed_actions
-    from hgraph_entitlements.example_code import get_db_connection, get_user_role, initialize_db
-
-    conn = get_db_connection()
-    try:
-        initialize_db(conn)
-        role = get_user_role(conn, user_id)
-    finally:
-        conn.close()
-    engine.set_permissions(user_id, frozenset(get_allowed_actions(role)) if role else frozenset())
+    engine.set_permissions(user_id, get_user_actions(user_id))

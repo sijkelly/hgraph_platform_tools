@@ -86,7 +86,7 @@ def test_entitlements_enforced_by_engine(db_path):
     engine.start()
     try:
         engine.set_credit(CreditPosition(counterparty="ACME", limit_amount=1_000_000.0))
-        engine.set_permissions("trader1", frozenset({"execute_trade"}))
+        engine.set_permissions("trader1", frozenset({"place_order"}))
         assert engine.submit(_new("O1", user_id="trader1")).accepted
         assert not engine.submit(_new("O2", user_id="intruder")).accepted
     finally:

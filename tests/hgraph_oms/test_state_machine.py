@@ -59,7 +59,12 @@ def test_new_order_starts_pending():
 
     assert reason == ""
     assert order == OrderSnapshot(
-        order_id="O1", details=DETAILS, status=OrderStatus.PENDING, created_by="trader1", updated_by="trader1"
+        order_id="O1",
+        details=DETAILS,
+        status=OrderStatus.PENDING,
+        created_by="trader1",
+        entered_by=("trader1",),
+        updated_by="trader1",
     )
 
 

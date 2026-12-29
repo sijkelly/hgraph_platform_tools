@@ -25,6 +25,7 @@ from .checker import (
     check_permission,
     require_permission,
     get_allowed_actions,
+    get_user_actions,
     PermissionDeniedError,
 )
 
@@ -39,5 +40,6 @@ __all__ = (
     "check_permission",
     "require_permission",
     "get_allowed_actions",
+    "get_user_actions",
     "PermissionDeniedError",
 )

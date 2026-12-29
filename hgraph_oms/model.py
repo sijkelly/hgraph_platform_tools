@@ -296,6 +296,7 @@ class OrderSnapshot:
     :param credit_hold_by: Who entered or enlarged the order that is on hold.
     :param credit_approvals: The override approvals given so far.
     :param credit_override: The order was accepted on those approvals, with no credit limit behind it.
+    :param entered_by: Everyone who set its terms: who entered it, then anyone who amended it.
     :param credit_extension: The latest request to raise the limit for this order, if any.
     :param created_at: When the order was first processed (UTC), if the caller supplied a time.
     :param updated_at: When the latest applied message was processed (UTC).
@@ -316,6 +317,7 @@ class OrderSnapshot:
     credit_hold_by: str = ""
     credit_approvals: tuple[CreditApproval, ...] = ()
     credit_override: bool = False
+    entered_by: tuple[str, ...] = ()
     credit_extension: CreditExtension | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None

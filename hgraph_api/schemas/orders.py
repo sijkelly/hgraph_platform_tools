@@ -183,6 +183,7 @@ class OrderResponse(BaseModel):
 
     ``credit_hold`` says why a ``Pending`` order cannot be accepted until a credit override is
     approved or the limit is raised, and is empty otherwise.  ``credit_override`` is true once it was accepted on one.
+    ``entered_by`` is who entered the order and anyone who amended it: by default they cannot fill it.
     """
 
     order_id: str
@@ -206,6 +207,7 @@ class OrderResponse(BaseModel):
     credit_extension: Optional[CreditExtensionResponse] = None
     version: int = 0
     created_by: str = ""
+    entered_by: list[str] = []
     updated_by: str = ""
     created_at: str
     updated_at: str

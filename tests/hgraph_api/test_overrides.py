@@ -178,7 +178,7 @@ def test_each_approval_needs_its_own_role(start, enforce, approval, user):
 
 def test_approvers_are_different_people_and_not_the_one_who_entered_the_order(start, monkeypatch):
     monkeypatch.setitem(_ROLES, "senior1", "Everything")
-    everything = {"execute_trade", *(f"approve_override_{a}" for a in _APPROVERS)}
+    everything = {"place_order", "execute_trade", *(f"approve_override_{a}" for a in _APPROVERS)}
     monkeypatch.setitem(STATIC_ROLES, "Everything", everything)
     with start() as api:
         own = _held(api, user="senior1")

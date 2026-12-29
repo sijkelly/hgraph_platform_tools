@@ -3,16 +3,18 @@ Authentication and entitlements middleware.
 
 Who the caller is depends on the app's authentication mode:
 
-* ``header`` (development): the ``X-User-Id`` header is trusted as given, and
-  reads are allowed without it.
+* ``header`` (development): the ``X-User-Id`` header is trusted as given.
+  WebSockets are open to anyone, because browsers cannot send it on one.
 * ``oidc``: every request outside the public paths must carry a bearer token
   from the configured identity provider; ``X-User-Id`` is ignored.
 
-Once the caller is known, write endpoints are checked against the entitlements
-system when enforcement is enabled.
+Once the caller is known, the request is checked against their role in the
+entitlements system, unless enforcement is switched off.  An AI agent is held to
+reading and drafting whether or not it is.
 """
 
 import logging
+import re
 
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse
@@ -20,6 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from hgraph_api.services.tokens import HEADER, OIDC, TokenError, TokenServiceError
+from hgraph_oms.pre_trade import DRAFT_ONLY
 
 __all__ = ("AuthError", "AuthMiddleware", "auth_mode", "authenticate", "accept_websocket")
 
@@ -36,34 +39,69 @@ _PUBLIC_PREFIXES = (
     "/ws/",
 )
 
-# Mapping of (method, path_prefix) to required action
-_ACTION_MAP = {
-    ("POST", "/api/v1/orders"): "execute_trade",
-    ("PATCH", "/api/v1/orders"): "execute_trade",
-    # Confirming or dismissing a proposal is a trading decision; drafting one is not
-    ("POST", "/api/v1/proposals/"): "execute_trade",
-    ("POST", "/api/v1/credit"): "manage_credit",
-    ("PUT", "/api/v1/credit"): "manage_credit",
-    ("DELETE", "/api/v1/credit"): "manage_credit",
-}
+_VIEW = frozenset({"view_data"})
+_ENTER = frozenset({"place_order"})
+_EXECUTE = frozenset({"execute_trade"})
+_ENTER_OR_EXECUTE = _ENTER | _EXECUTE
+_DRAFT = frozenset({"place_order", "propose_order"})
+_NOTHING: frozenset[str] = frozenset()
+
+_READ_METHODS = ("GET", "HEAD")
+
+# Reads that need no role, so that a caller can find out what theirs is
+_ANY_USER_PREFIXES = ("/api/v1/me", "/api/v1/entitlements")
+
+# (method, path) -> actions, any one of which lets a user call it.  The order engine then checks exactly
+# what each message does.  A write that is not listed here is refused.
+_WRITE_RULES = tuple(
+    (method, re.compile(pattern), actions)
+    for method, pattern, actions in (
+        ("POST", r"/api/v1/orders/?", _ENTER),
+        ("POST", r"/api/v1/orders/parse-nlp", _DRAFT),
+        ("PATCH", r"/api/v1/orders/[^/]+", _ENTER_OR_EXECUTE),
+        ("POST", r"/api/v1/orders/[^/]+/fills", _EXECUTE),
+        ("POST", r"/api/v1/orders/[^/]+/cancel", _ENTER_OR_EXECUTE),
+        ("POST", r"/api/v1/proposals/?", _DRAFT),
+        ("POST", r"/api/v1/proposals/[^/]+/(confirm|dismiss)", _ENTER),
+        ("POST", r"/api/v1/overrides/[^/]+/request-extension", _ENTER),
+        # The engine always checks these, against the approvals this deployment needs
+        ("POST", r"/api/v1/overrides/[^/]+/(approve|decline)(-extension)?", _NOTHING),
+    )
+)
 
 
-def _required_action(method: str, path: str) -> str | None:
-    """Return the entitlements action required for this request, or None if public."""
-    for prefix in _PUBLIC_PREFIXES:
-        if path.startswith(prefix):
-            return None
+def _required_actions(method: str, path: str) -> frozenset[str] | None:
+    """Return the actions any one of which allows this request.
 
-    # GET requests only require basic read access — no specific action check
-    if method == "GET":
-        return None
-
-    for (m, prefix), action in _ACTION_MAP.items():
-        if method == m and path.startswith(prefix):
-            return action
-
-    # Default: require authentication header but no specific action
+    Empty if any identified user may make it; ``None`` if nobody may.
+    """
+    if method in _READ_METHODS:
+        return _NOTHING if path.startswith(_ANY_USER_PREFIXES) else _VIEW
+    for rule_method, pattern, actions in _WRITE_RULES:
+        if method == rule_method and pattern.fullmatch(path):
+            return actions
     return None
+
+
+def _refusal(user_id: str, held: frozenset[str], method: str, path: str, *, enforce: bool) -> str:
+    """Return why the user may not make this request, or an empty string.
+
+    :param held: The actions the user's role allows; empty if they have no role.
+    :param enforce: Whether entitlements are enforced.  AI agents are held to drafting either way.
+    """
+    needed = _required_actions(method, path)
+    if DRAFT_ONLY in held and method not in _READ_METHODS and needed != _DRAFT:
+        return (
+            f"'{user_id}' is an AI agent: it can draft an order for a person to confirm, but not decide or change one"
+        )
+    if not enforce or needed == _NOTHING:
+        return ""
+    if needed is None:
+        return f"{method} {path} is not allowed"
+    if needed & held:
+        return ""
+    wanted = " or ".join(f"'{action}'" for action in sorted(needed))
+    return f"User '{user_id}' lacks permission {wanted}" + ("" if held else ": they have not been given a role")
 
 
 class AuthError(Exception):
@@ -73,6 +111,16 @@ class AuthError(Exception):
         super().__init__(detail)
         self.status_code = status_code
         self.detail = detail
+
+
+def _enforcing(app: FastAPI) -> bool:
+    return bool(getattr(app.state, "enforce_entitlements", True))
+
+
+def _user_actions(user_id: str) -> frozenset[str]:
+    from hgraph_entitlements.checker import get_user_actions
+
+    return get_user_actions(user_id)
 
 
 def auth_mode(app: FastAPI) -> str:
@@ -110,7 +158,8 @@ async def accept_websocket(websocket: WebSocket) -> bool:
 
     In ``oidc`` mode the token comes from the ``Authorization`` header or, for browsers (which
     cannot set headers on a WebSocket), from the subprotocol list ``["bearer", "<token>"]``.
-    A caller without a valid token is refused before the connection is accepted.
+    A caller without a valid token, or whose role may not view data, is refused before the
+    connection is accepted.
 
     :returns: ``True`` if the connection was accepted; ``False`` if it was closed.
     """
@@ -129,6 +178,16 @@ async def accept_websocket(websocket: WebSocket) -> bool:
         logger.warning("WebSocket connection to %s refused: %s", websocket.url.path, exc.detail)
         await websocket.close(code=1008)
         return False
+    if _enforcing(websocket.app):
+        try:
+            allowed = bool(_VIEW & await run_in_threadpool(_user_actions, user_id or ""))
+        except Exception as exc:
+            logger.error("Entitlements lookup failed for %s: %s (denying)", user_id, exc)
+            allowed = False
+        if not allowed:
+            logger.warning("WebSocket connection to %s refused: '%s' may not view data", websocket.url.path, user_id)
+            await websocket.close(code=1008)
+            return False
     websocket.state.user_id = user_id
     await websocket.accept(subprotocol=subprotocol)
     return True
@@ -160,9 +219,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
             headers = {"WWW-Authenticate": "Bearer"} if exc.status_code == 401 else None
             return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=headers)
 
+        enforce = _enforcing(request.app)
+        reading = method in _READ_METHODS
         if not user_id:
-            # header mode only: allow unauthenticated GET requests (public read)
-            if method == "GET":
+            # header mode only: reads need no user when entitlements are off
+            if reading and not enforce:
                 return await call_next(request)
             return JSONResponse(
                 status_code=401,
@@ -172,31 +233,20 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # Store user_id in request state for downstream use
         request.state.user_id = user_id
 
-        # Check specific action permission if required and enforcement is enabled
-        enforce = getattr(request.app.state, "enforce_entitlements", False)
-        action = _required_action(method, path)
-        if action and enforce:
+        if enforce or not reading:
             try:
-                from hgraph_entitlements.checker import check_permission
-
-                allowed = check_permission(user_id, action)
-                if not allowed:
-                    logger.warning(
-                        "Permission denied: user=%s action=%s path=%s",
-                        user_id,
-                        action,
-                        path,
-                    )
-                    return JSONResponse(
-                        status_code=403,
-                        content={"detail": f"User '{user_id}' lacks permission '{action}'"},
-                    )
+                held = await run_in_threadpool(_user_actions, user_id)
             except Exception as exc:
-                # Fail closed: if the entitlements check errors, deny the action
-                logger.error("Auth check failed for %s action=%s: %s (denying)", user_id, action, exc)
+                # Fail closed: if the entitlements cannot be read, deny the request
+                logger.error("Entitlements lookup failed for %s: %s (denying)", user_id, exc)
                 return JSONResponse(
                     status_code=503,
                     content={"detail": "Entitlements check unavailable — request denied"},
                 )
+            # scope["path"] is the path the router matches
+            refusal = _refusal(user_id, held, method, request.scope["path"], enforce=enforce)
+            if refusal:
+                logger.warning("Permission denied: %s %s: %s", method, path, refusal)
+                return JSONResponse(status_code=403, content={"detail": refusal})
 
         return await call_next(request)

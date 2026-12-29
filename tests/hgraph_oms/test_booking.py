@@ -82,12 +82,12 @@ def test_each_fill_is_booked_before_the_caller_is_answered(oms_db, tmp_path, boo
         engine.submit(_fill(fill_id="F1", quantity=20_000.0, price=3.40))
         assert [(b.trade_id, b.status, b.quantity) for b in booker.bookings()] == [("ORD-1-F1", BOOKED, 20_000.0)]
 
-        engine.submit(_fill(fill_id="F2", quantity=30_000.0, price=3.50))
+        engine.submit(_fill(fill_id="F2", quantity=30_000.0, price=3.45))
         assert not engine.submit(_fill(fill_id="F3", quantity=1.0)).accepted  # order is filled: no trade
     finally:
         engine.stop()
 
-    assert [(b.trade_id, b.price) for b in booker.bookings()] == [("ORD-1-F1", 3.40), ("ORD-1-F2", 3.50)]
+    assert [(b.trade_id, b.price) for b in booker.bookings()] == [("ORD-1-F1", 3.40), ("ORD-1-F2", 3.45)]
     assert sorted(p.name for p in (tmp_path / "booked").iterdir()) == ["ORD-1-F1.json", "ORD-1-F2.json"]
 
 

@@ -164,11 +164,11 @@ def test_entitlements_enforced():
     ticks = _run(
         _enforced_book,
         [None, (_new("O1", user_id="trader1"), _new("O2", user_id="viewer1"))],
-        permissions=[{"trader1": frozenset({"execute_trade"}), "viewer1": frozenset({"view_trades"})}],
+        permissions=[{"trader1": frozenset({"place_order"}), "viewer1": frozenset({"view_trades"})}],
     )
 
     assert _statuses(ticks) == {"O1": OrderStatus.PENDING, "O2": OrderStatus.REJECTED}
-    assert ticks[0]["orders"]["O2"].reason == "User 'viewer1' lacks permission 'execute_trade'"
+    assert ticks[0]["orders"]["O2"].reason == "User 'viewer1' lacks permission 'place_order'"
 
 
 def test_unentitled_user_cannot_cancel():
@@ -270,6 +270,7 @@ def test_a_sender_cannot_set_the_terms_of_a_limit_extension():
         {},
         messages,
         {"ACME": CreditPosition(counterparty="ACME", limit_amount=1.0)},
+        {},
         at=datetime(2027, 1, 4, tzinfo=timezone.utc),
         rules=CreditRules(limit_extensions=True),
     )

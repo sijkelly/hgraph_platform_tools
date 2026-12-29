@@ -31,6 +31,7 @@ from hgraph_entitlements.example_code import (
 __all__ = (
     "PermissionDeniedError",
     "get_allowed_actions",
+    "get_user_actions",
     "check_permission",
     "require_permission",
 )
@@ -57,7 +58,8 @@ def get_allowed_actions(role: str) -> Set[str]:
     Return the set of actions allowed for a given role.
 
     The ``Super User`` role is treated as having all possible actions, except approving credit
-    overrides: those need the approver's own role, so an administrator cannot stand in for them.
+    overrides, which needs the approver's own role so an administrator cannot stand in for them, and
+    ``draft_only``, which restricts AI agents.
 
     :param role: Role name as defined in STATIC_ROLES.
     :return: Set of allowed action strings.
@@ -69,8 +71,24 @@ def get_allowed_actions(role: str) -> Set[str]:
         for role_actions in STATIC_ROLES.values():
             all_actions.update(role_actions)
         all_actions.discard("all_permissions")
-        return {a for a in all_actions if not a.startswith("approve_override_")}
+        return {a for a in all_actions if not a.startswith("approve_override_") and a != "draft_only"}
     return actions
+
+
+def get_user_actions(user_id: str) -> frozenset[str]:
+    """
+    Return the actions a user is allowed; empty for a user with no role.
+
+    :param user_id: The user identifier.
+    :raises Exception: Whatever the entitlements database raises; the caller must fail closed.
+    """
+    conn = get_db_connection()
+    try:
+        initialize_db(conn)
+        role = get_user_role(conn, user_id)
+    finally:
+        conn.close()
+    return frozenset(get_allowed_actions(role)) if role else frozenset()
 
 
 def check_permission(

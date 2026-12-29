@@ -32,7 +32,13 @@ def trader_conn(ent_conn):
     [
         ("Trader", ["execute_trade", "place_order"], []),
         ("Read_only", ["view_data"], ["execute_trade"]),
-        ("Super User", ["execute_trade", "view_data", "settle_trade", "view_financials"], ["all_permissions"]),
+        (
+            "Super User",
+            ["execute_trade", "view_data", "settle_trade", "view_financials"],
+            ["all_permissions", "draft_only", "approve_override_credit"],
+        ),
+        ("Sales", ["place_order", "view_data"], ["execute_trade"]),
+        ("AI Agent", ["view_data", "propose_order", "draft_only"], ["place_order", "execute_trade"]),
     ],
 )
 def test_allowed_actions(role, expected_in, expected_not_in):

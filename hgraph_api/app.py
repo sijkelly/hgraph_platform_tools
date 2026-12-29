@@ -27,6 +27,21 @@ __all__ = ("create_app",)
 logger = logging.getLogger(__name__)
 
 
+def _switch(name: str, *, default: bool) -> bool:
+    """Read an on/off setting. A value that is neither stops the start, rather than being guessed at.
+
+    :raises RuntimeError: If the value is not recognised.
+    """
+    value = os.getenv(name, "").strip().lower()
+    if not value:
+        return default
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise RuntimeError(f"{name} must be true or false, not {value!r}")
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     # The order engine starts on first use (see get_order_engine); stop it on shutdown
@@ -71,9 +86,13 @@ def create_app() -> FastAPI:
     # Read from env at factory time so CLI --db-dir takes effect
     app.state.db_dir = os.getenv("API_DB_DIR", api_config.get("API_DB_DIR", "."))
 
-    # Entitlements enforcement on write endpoints (off by default for dev;
-    # when on, errors in the checker fail closed)
-    app.state.enforce_entitlements = os.getenv("API_ENFORCE_ENTITLEMENTS", "").lower() in ("1", "true", "yes")
+    # Every request needs a role that allows it, unless switched off; errors in the check fail closed.
+    # AI agents can never change an order, whatever this says.
+    app.state.enforce_entitlements = _switch("API_ENFORCE_ENTITLEMENTS", default=True)
+    if not app.state.enforce_entitlements:
+        logger.warning("API_ENFORCE_ENTITLEMENTS=false: any caller can enter and change orders. Development use only.")
+    # Whether one person may both enter and fill an order, for desks too small to split the two
+    app.state.allow_self_fill = _switch("ORDER_ALLOW_SELF_FILL", default=False)
 
     # How orders are valued for the credit check; a setting that makes no sense stops the start
     app.state.credit_rules = credit_rules_from_settings()

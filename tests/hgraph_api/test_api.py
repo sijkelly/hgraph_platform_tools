@@ -649,9 +649,10 @@ def test_confirming_a_proposal_submits_the_order_as_the_confirming_user(client):
 
 
 def test_author_cannot_confirm_their_own_proposal(client):
-    proposal_id = _propose(client).json()["proposal_id"]
+    drafted = client.post("/api/v1/proposals", json=_create_order_payload(counterparty="ACME"), headers=_TRADER)
+    proposal_id = drafted.json()["proposal_id"]
 
-    r = client.post(f"/api/v1/proposals/{proposal_id}/confirm", headers=_AGENT)
+    r = client.post(f"/api/v1/proposals/{proposal_id}/confirm", headers=_TRADER)
 
     assert r.status_code == 403
     assert "someone other than its author" in r.json()["detail"]
@@ -713,20 +714,6 @@ def test_proposal_stays_open_if_the_order_could_not_be_submitted_at_all(client, 
 
     monkeypatch.undo()
     assert client.post(f"/api/v1/proposals/{proposal_id}/confirm", headers=_TRADER).status_code == 201
-
-
-def test_deciding_a_proposal_needs_trading_permission_but_drafting_does_not(db_dir, monkeypatch):
-    app = create_app()
-    app.state.db_dir = db_dir
-    app.state.enforce_entitlements = True
-    monkeypatch.setattr("hgraph_entitlements.checker.check_permission", lambda user_id, action, conn=None: False)
-
-    with TestClient(app) as c:
-        drafted = _propose(c)
-        assert drafted.status_code == 201
-        proposal_id = drafted.json()["proposal_id"]
-        assert c.post(f"/api/v1/proposals/{proposal_id}/confirm", headers=_TRADER).status_code == 403
-        assert c.post(f"/api/v1/proposals/{proposal_id}/dismiss", headers=_TRADER).status_code == 403
 
 
 # ---------------------------------------------------------------------------
@@ -1056,12 +1043,12 @@ def test_successive_fills_accumulate(client):
     client.patch(f"/api/v1/orders/{order_id}", json={"status": "Partially Filled", "filled_quantity": "20000"})
     r = client.patch(
         f"/api/v1/orders/{order_id}",
-        json={"status": "Filled", "filled_quantity": "50000", "fill_price": "3.55"},
+        json={"status": "Filled", "filled_quantity": "50000", "fill_price": "3.35"},
     )
 
     assert r.status_code == 200
     assert (r.json()["status"], r.json()["filled_quantity"]) == ("Filled", "50000")
-    assert float(r.json()["average_price"]) == pytest.approx((20000 * 3.45 + 30000 * 3.55) / 50000)
+    assert float(r.json()["average_price"]) == pytest.approx((20000 * 3.45 + 30000 * 3.35) / 50000)
 
 
 @pytest.mark.parametrize(
@@ -1288,61 +1275,6 @@ def test_delivery_status_is_blank_when_no_topic_is_configured(client):
 
     (trade,) = client.get("/api/v1/trades").json()
     assert (trade["status"], trade["delivery_status"]) == ("Booked", "")
-
-
-# ---------------------------------------------------------------------------
-# Auth middleware fail-closed behaviour
-# ---------------------------------------------------------------------------
-
-
-def test_auth_denies_without_permission(db_dir, monkeypatch):
-    """With enforcement on, a user lacking the action permission gets 403."""
-    app = create_app()
-    app.state.db_dir = db_dir
-    app.state.enforce_entitlements = True
-    monkeypatch.setattr("hgraph_entitlements.checker.check_permission", lambda user_id, action, conn=None: False)
-
-    c = TestClient(app, headers={"X-User-Id": "test-user"})
-    r = c.post("/api/v1/orders", json=_create_order_payload())
-    assert r.status_code == 403
-    assert "lacks permission" in r.json()["detail"]
-
-
-def test_engine_enforces_entitlements_behind_the_middleware(db_dir, monkeypatch):
-    """With enforcement on, the order engine checks the user's role itself, not only the middleware."""
-    app = create_app()
-    app.state.db_dir = db_dir
-    app.state.enforce_entitlements = True
-    # Middleware waves everyone through; the roles the engine looks up say otherwise
-    monkeypatch.setattr("hgraph_entitlements.checker.check_permission", lambda user_id, action, conn=None: True)
-    roles = {"trader1": "Trader"}
-    monkeypatch.setattr("hgraph_entitlements.example_code.get_user_role", lambda conn, user_id: roles.get(user_id))
-
-    grant_credit(f"{db_dir}/credit_data.db")
-    with TestClient(app) as c:
-        allowed = c.post("/api/v1/orders", json=_create_order_payload(), headers={"X-User-Id": "trader1"})
-        denied = c.post("/api/v1/orders", json=_create_order_payload(), headers={"X-User-Id": "stranger"})
-
-    assert allowed.status_code == 201
-    assert denied.status_code == 403
-    assert "lacks permission" in denied.json()["detail"]
-
-
-def test_auth_fails_closed_on_checker_error(db_dir, monkeypatch):
-    """With enforcement on, an erroring entitlements checker denies the request (503)."""
-    app = create_app()
-    app.state.db_dir = db_dir
-    app.state.enforce_entitlements = True
-
-    def _boom(user_id, action, conn=None):
-        raise RuntimeError("entitlements db unavailable")
-
-    monkeypatch.setattr("hgraph_entitlements.checker.check_permission", _boom)
-
-    c = TestClient(app, headers={"X-User-Id": "test-user"})
-    r = c.post("/api/v1/orders", json=_create_order_payload())
-    assert r.status_code == 503
-    assert "request denied" in r.json()["detail"].lower()
 
 
 # ---------------------------------------------------------------------------

@@ -24,7 +24,7 @@ def _client(tmp_path, oms_db) -> TestClient:
     app = create_app()
     app.state.db_dir = str(tmp_path)
     app.state.database_url = oms_db
-    return TestClient(app)
+    return TestClient(app, headers=_TRADER)
 
 
 def test_orders_trades_and_proposals_survive_a_restart(tmp_path, oms_db):
@@ -61,7 +61,7 @@ def test_orders_trades_and_proposals_survive_a_restart(tmp_path, oms_db):
         )
 
         # ...and carries on from there
-        fill = api.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "6000", "price": "3.55"}, headers=_TRADER)
+        fill = api.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "6000", "price": "3.35"}, headers=_TRADER)
         assert fill.json()["status"] == "Filled"
         assert len(api.get(f"/api/v1/orders/{order_id}/trades").json()) == 2
 

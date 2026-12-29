@@ -6,8 +6,19 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from hgraph_oms.exposure import CreditRules, order_exposure, priced_quantity
-from hgraph_oms.model import CreditPosition, OrderDetails, OrderFill, OrderSnapshot, OrderStatus
-from hgraph_oms.pre_trade import check_credit, check_override_decision
+from hgraph_oms.model import (
+    AcceptOrder,
+    AmendOrder,
+    CancelOrder,
+    CreditPosition,
+    OrderDetails,
+    OrderFill,
+    OrderSnapshot,
+    OrderStatus,
+    RejectOrder,
+    RequestCreditExtension,
+)
+from hgraph_oms.pre_trade import check_credit, check_order_permission, check_override_decision
 from hgraph_oms.trades import find_product
 
 NOW = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
@@ -196,3 +207,32 @@ def test_existing_order_that_cannot_be_valued_blocks_new_ones_by_name():
     old = _order(replace(GAS, unit="lots"), "ORD-OLD")
     assert "Existing order ORD-OLD for ACME cannot be valued" in _check(others=[old])
     assert _check(others=[replace(old, status=OrderStatus.CANCELLED)]) == ""
+
+
+_SALES = frozenset({"place_order"})
+_TRADER = frozenset({"place_order", "execute_trade"})
+
+
+@pytest.mark.parametrize(
+    "message,user,actions,allowed",
+    [
+        (AmendOrder, "sales1", _SALES, True),
+        (AmendOrder, "sales2", _SALES, False),
+        (AmendOrder, "trader1", _TRADER, True),
+        (CancelOrder, "sales2", _SALES, False),
+        (CancelOrder, "desk1", {"execute_trade"}, True),
+        (RequestCreditExtension, "sales1", _SALES, True),
+        (RequestCreditExtension, "sales2", _SALES, False),
+        (RequestCreditExtension, "trader1", _TRADER, True),
+        (RequestCreditExtension, "desk1", {"execute_trade"}, False),
+        (AcceptOrder, "sales1", _SALES, False),
+        (AcceptOrder, "trader1", _TRADER, True),
+        (RejectOrder, "sales1", _SALES, False),
+    ],
+)
+def test_what_a_user_may_do_to_an_order_sales1_entered(message, user, actions, allowed):
+    details = OrderDetails(instrument="Henry Hub Natural Gas", side="Buy", quantity=1.0, price=3.0)
+    order = OrderSnapshot(order_id="O1", details=details, status=OrderStatus.PENDING, entered_by=("sales1",))
+    extra = {"reason": "Client hedge"} if message is RequestCreditExtension else {}
+    failure = check_order_permission(message(order_id="O1", user_id=user, **extra), order, {user: frozenset(actions)})
+    assert (failure == "") is allowed, failure
