@@ -79,6 +79,8 @@ class ProductSpec:
     :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
     :param timezone: Where the commodity is delivered, as an IANA name.  A month in which the clocks change
         there has an hour more or less of delivery.
+    :param aliases: Other names traders use for exactly this product, for reading messages.
+    :param tickers: Futures roots for it, so that ``NG`` lets ``NGG27`` be read as February 2027.
     """
 
     name: str
@@ -88,6 +90,8 @@ class ProductSpec:
     price_unit: str = ""
     asset: str = ""
     timezone: str = "UTC"
+    aliases: tuple[str, ...] = ()
+    tickers: tuple[str, ...] = ()
 
 
 # Demo reference data.  A deployment replaces this with its own product master.
@@ -99,6 +103,8 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         currency="USD",
         price_unit="MMBtu",
         asset="NaturalGas",
+        aliases=("Henry Hub", "Henry Hub gas", "HH", "HH gas"),
+        tickers=("NG", "HH"),
     ),
     ProductSpec(
         name="WTI Crude Oil",
@@ -107,6 +113,8 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         currency="USD",
         price_unit="bbl",
         asset="Oil",
+        aliases=("WTI", "WTI crude"),
+        tickers=("CL", "WTI"),
     ),
     ProductSpec(
         name="TTF Natural Gas",
@@ -116,6 +124,8 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         price_unit="MWh",
         asset="NaturalGas",
         timezone="Europe/Amsterdam",
+        aliases=("TTF", "TTF gas"),
+        tickers=("TTF", "TFM"),
     ),
     ProductSpec(
         name="PJM Western Hub Power",
@@ -125,6 +135,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         price_unit="MWh",
         asset="Electricity",
         timezone="America/New_York",
+        aliases=("PJM Western Hub", "PJM West", "PJM West power", "PJM-W"),
     ),
 )
 

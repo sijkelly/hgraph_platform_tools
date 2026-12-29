@@ -2,6 +2,7 @@
 
 Usage:
     uv run python scripts/eval_order_parser.py --dry-run
+    uv run python scripts/eval_order_parser.py --rules
     uv run python scripts/eval_order_parser.py --yes --output results.json --price 4 20 [--ask-key] [--max-cost 1]
     uv run python scripts/eval_order_parser.py --regrade --output results.json
 
@@ -19,9 +20,12 @@ from typing import Any
 
 from hgraph_api.services.language_model import ModelUnavailableError, configured_model
 from hgraph_api.services.nlp_order_parser import ORDER_FIELDS, parse_order_text
+from hgraph_api.services.order_rules import read_with_rules
 from hgraph_api.services.parser_eval import (
     CaseResult,
+    EvalCase,
     case_inputs,
+    grade_case,
     grade_saved,
     load_cases,
     run_cases,
@@ -50,12 +54,31 @@ def _print_summary(summary: dict[str, Any]) -> None:
                 print(f"  {name}: expected {values['expected']!r}, got {values['got']!r}")
 
 
+def _score_rules(cases: list[EvalCase]) -> int:
+    """Score the fixed rules, which need no model. Exit 1 if they were sure of a wrong reading."""
+    results, sure = [], 0
+    wrong_but_sure = []
+    for case in cases:
+        reading = read_with_rules(case.text, case.context, counterparties=case.counterparties, today=case.today)
+        result = grade_case(case, reading.fields)
+        results.append(result)
+        sure += not reading.doubts
+        if not reading.doubts and not result.passed:
+            wrong_but_sure.append(case.id)
+    _print_summary(summarise(results))
+    print(f"\nSettled without a model: {sure}/{len(cases)}, of which wrong: {len(wrong_but_sure)}")
+    for case_id in wrong_but_sure:
+        print(f"  {case_id}")
+    return 1 if wrong_but_sure else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate the order parser against labelled messages.")
     parser.add_argument("--cases", default=DEFAULT_CASES, help="JSON-lines file of cases")
     parser.add_argument("--limit", type=int, default=None, help="Only run the first N cases")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="List the cases; send nothing")
+    mode.add_argument("--rules", action="store_true", help="Score the fixed rules alone; send nothing")
     mode.add_argument("--regrade", action="store_true", help="Grade the replies saved in --output; send nothing")
     mode.add_argument("--yes", action="store_true", help="Confirm that the API calls may be made")
     parser.add_argument("--output", default=None, help="JSON file to save every reply and the scores to")
@@ -74,12 +97,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     cases = load_cases(args.cases)[: args.limit]
-    print(f"{len(cases)} case(s) from {os.path.relpath(args.cases)}; one model call each")
+    print(f"{len(cases)} case(s) from {os.path.relpath(args.cases)}")
 
     if args.dry_run:
         for case in cases:
             print(f"  {case.id}: {case.text[:90]!r}")
         return 0
+    if args.rules:
+        return _score_rules(cases)
     if not (args.yes or args.regrade):
         print("Nothing sent. This may cost money; re-run with --yes to go ahead, or --dry-run to list the cases.")
         return 2

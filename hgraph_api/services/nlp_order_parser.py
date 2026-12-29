@@ -1,20 +1,25 @@
 """
-Order parser using whichever AI model the deployment has set up (see ``language_model``).
+Reads free text (typed instructions or pasted chat from any source) into order fields.
 
-Parses free-text order descriptions (natural language or pasted chat messages)
-into structured order fields for a person to review before anything is
-submitted.  Models differ in how strictly they follow a requested format, so
+:func:`read_order` tries the fixed rules in ``order_rules`` first, which need no AI.  Only a message they
+cannot fully account for goes to an AI model, and only if the deployment has set one up (see
+``language_model``).  Either way a person reviews the result before anything is submitted.
+
+Models differ in how strictly they follow a requested format, so
 every reply is checked here, and the parsed fields are then checked against
 the platform's own reference data so the reviewer is told about anything that
 would not book.
 """
 
 import json
+import logging
+import os
 from datetime import date
 from typing import Any, Iterable
 
 from hgraph_api.services.language_model import LanguageModel, configured_model
 from hgraph_api.services.order_engine import parse_number
+from hgraph_api.services.order_rules import read_with_rules
 from hgraph_oms.exposure import priced_quantity
 from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
 
@@ -22,8 +27,11 @@ __all__ = (
     "ORDER_FIELDS",
     "OUTPUT_SCHEMA",
     "parse_order_text",
+    "read_order",
     "review_parsed_order",
 )
+
+logger = logging.getLogger(__name__)
 
 ORDER_FIELDS = (
     "instrument",
@@ -230,5 +238,38 @@ def parse_order_text(
         raise RuntimeError(f"The model's reply could not be read: {exc}") from None
 
     parsed["warnings"] = review_parsed_order(parsed, products)
+    parsed["raw_text"] = text
+    return parsed
+
+
+def read_order(
+    text: str,
+    context: str | None = None,
+    *,
+    counterparties: Iterable[str] = (),
+    products: Iterable[ProductSpec] = DEFAULT_PRODUCTS,
+    today: date | None = None,
+) -> dict[str, Any]:
+    """Read an order with fixed rules, asking an AI model only about a message the rules cannot settle.
+
+    Takes and returns the same as :func:`parse_order_text`.  With no model set up, or if the model fails,
+    the result is what the rules found, with each doubt as a warning for the reviewer.
+    """
+    products, counterparties = tuple(products), tuple(counterparties)
+    reading = read_with_rules(text, context, counterparties=counterparties, products=products, today=today)
+    doubts = list(reading.doubts)
+    if doubts and os.getenv("AI_PROVIDER", "").strip():
+        try:
+            return parse_order_text(
+                text, context=context, counterparties=counterparties, products=products, today=today
+            )
+        except RuntimeError as exc:
+            logger.warning("The AI model could not read a message: %s", exc)
+            doubts.append(f"Read without AI: {exc}")
+
+    parsed: dict[str, Any] = dict(reading.fields)
+    if reading.notes:
+        parsed["notes"] = "; ".join(reading.notes)
+    parsed["warnings"] = doubts + review_parsed_order(parsed, products)
     parsed["raw_text"] = text
     return parsed
