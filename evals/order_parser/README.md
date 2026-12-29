@@ -1,7 +1,8 @@
 # Order parser evaluation
 
-Measures how accurately `POST /api/v1/orders/parse-nlp` (`hgraph_api/services/nlp_order_parser.py`) turns
-free text into order fields.
+Measures how accurately free text is turned into order fields, by the fixed rules
+(`hgraph_api/services/order_rules.py`) and by an AI model (`hgraph_api/services/nlp_order_parser.py`).
+`POST /api/v1/orders/parse-nlp` tries the rules first and asks a model only about what they cannot settle.
 
 - `cases.jsonl` — one case per line: the message, today's date, the known counterparties, optional UI
   context, and the expected value of every field (`null` where the message does not give one).
@@ -16,6 +17,9 @@ real order flow. Replace or extend them with real, anonymised messages before re
 ```bash
 # Show what would run, without calling a model
 uv run python scripts/eval_order_parser.py --dry-run
+
+# Score the fixed rules, free and offline. Exits 1 if they were sure of any wrong reading
+uv run python scripts/eval_order_parser.py --rules
 
 # Run it: one call per case to the model the AI_ settings name (see .env.example)
 # --price: that model's US dollars per million input and output tokens; 0 0 for one you host

@@ -490,6 +490,7 @@ _PARSED_ORDER = {
 
 def _use_fake_model(monkeypatch, **kwargs) -> _FakeModel:
     fake = _FakeModel(**kwargs)
+    monkeypatch.setenv("AI_PROVIDER", "openai-compatible")
     monkeypatch.setattr("hgraph_api.services.nlp_order_parser.configured_model", lambda: fake)
     return fake
 
@@ -499,7 +500,7 @@ def test_parse_nlp_success(client, monkeypatch):
 
     r = client.post(
         "/api/v1/orders/parse-nlp",
-        json={"text": "Buy 50k MMBtu Henry Hub gas Jan 27 at 3.45 with ACME"},
+        json={"text": "Buy 50k MMBtu Henry Hub gas Jan 27 at 3.45 with ACME if you can"},
     )
     assert r.status_code == 200
     data = r.json()
@@ -508,7 +509,7 @@ def test_parse_nlp_success(client, monkeypatch):
     assert data["quantity"]["value"] == "50000"
     assert data["portfolio"] is None  # not mentioned in the text
     assert data["warnings"] == []
-    assert data["raw_text"] == "Buy 50k MMBtu Henry Hub gas Jan 27 at 3.45 with ACME"
+    assert data["raw_text"] == "Buy 50k MMBtu Henry Hub gas Jan 27 at 3.45 with ACME if you can"
     assert client.get("/api/v1/orders").json() == []  # parsing never submits anything
 
 
@@ -558,19 +559,37 @@ def test_parse_nlp_warns_about_what_would_not_submit_or_book(client, monkeypatch
         ({"reply": {"side": "Buy"}}, "could not be read"),
     ],
 )
-def test_parse_nlp_reports_model_failures_as_unavailable(client, monkeypatch, fake_kwargs, expected):
+def test_parse_nlp_falls_back_to_the_rules_when_the_model_fails(client, monkeypatch, fake_kwargs, expected):
     _use_fake_model(monkeypatch, **fake_kwargs)
 
-    r = client.post("/api/v1/orders/parse-nlp", json={"text": "Buy gas"})
-    assert r.status_code == 503
-    assert expected in r.json()["detail"]
+    data = client.post("/api/v1/orders/parse-nlp", json={"text": "Buy 50k HH basis Feb 27"}).json()
+    assert data["quantity"]["value"] == "50000"
+    assert data["quantity"]["confidence"] < 0.7
+    assert any(warning.startswith("Read without AI") and expected in warning for warning in data["warnings"])
 
 
 def test_parse_nlp_with_no_model_set_up(client, monkeypatch):
     monkeypatch.delenv("AI_PROVIDER", raising=False)
-    r = client.post("/api/v1/orders/parse-nlp", json={"text": "Buy gas"})
-    assert r.status_code == 503
-    assert "not set up" in r.json()["detail"]
+    data = client.post("/api/v1/orders/parse-nlp", json={"text": "Buy 50k HH basis Feb 27"}).json()
+    assert data["instrument"]["value"] == "Henry Hub Natural Gas"
+    assert "Not understood: basis" in data["warnings"]
+
+
+def test_parse_nlp_does_not_ask_the_model_about_a_plain_order(client, monkeypatch, seeded_party_db):
+    fake = _use_fake_model(monkeypatch, reply=_PARSED_ORDER)
+
+    data = client.post("/api/v1/orders/parse-nlp", json={"text": "sell 50k HH Feb 2035 @ 3.42 to ACME"}).json()
+
+    assert fake.requests == []
+    assert {name: data[name]["value"] for name in ("side", "quantity", "price", "counterparty", "delivery_period")} == {
+        "side": "Sell",
+        "quantity": "50000",
+        "price": "3.42",
+        "counterparty": "ACME",
+        "delivery_period": "February 2035",
+    }
+    assert data["warnings"] == []
+    assert client.get("/api/v1/orders").json() == []
 
 
 # ---------------------------------------------------------------------------
