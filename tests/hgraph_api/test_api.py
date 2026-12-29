@@ -72,7 +72,8 @@ def empty_client(db_dir):
     """Create a FastAPI TestClient with empty databases in the temp dir."""
     app = create_app()
     app.state.db_dir = db_dir
-    # The context manager runs the app's shutdown, which stops the order engine thread
+    app.state.credit_rules = CreditRules(reference_prices=(("Henry Hub Natural Gas", 3.5),))  # for market orders
+    # The context manager starts the order engine, and stops its thread at the end
     with TestClient(app, headers={"X-User-Id": "test-user"}) as test_client:
         yield test_client
 
@@ -975,13 +976,7 @@ def test_create_order_malformed_is_refused_and_not_recorded(client, overrides, e
     assert client.get("/api/v1/orders").json() == []
 
 
-def _value_market_orders(client):
-    """Configure the reference price a market order needs. Call before the first order."""
-    client.app.state.credit_rules = CreditRules(reference_prices=(("Henry Hub Natural Gas", 3.5),))
-
-
 def test_create_market_order(client):
-    _value_market_orders(client)
     r = client.post("/api/v1/orders", json=_create_order_payload(order_type="Market", price=""))
     assert r.status_code == 201
     assert (r.json()["order_type"], r.json()["price"]) == ("Market", "")
@@ -1066,7 +1061,6 @@ def test_fill_endpoint_records_executions(client):
 
 
 def test_fill_on_market_order_needs_price(client):
-    _value_market_orders(client)
     order_id = _working_order(client, order_type="Market", price="")
 
     assert client.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "100"}).status_code == 400
@@ -1246,6 +1240,64 @@ def test_undelivered_trades_show_as_pending_with_the_error(db_dir, monkeypatch):
         (trade,) = c.get("/api/v1/trades", params={"undelivered": True}).json()
 
     assert (trade["status"], trade["delivery_status"]) == ("Booked", "Pending")
+
+
+def _app_delivering_to(db_dir, send):
+    app = create_app()
+    app.state.db_dir = db_dir
+    app.state.trade_sender = send
+    return app
+
+
+def test_trades_waiting_at_a_restart_are_sent_without_any_request(db_dir, monkeypatch):
+    import threading
+
+    monkeypatch.setenv("TRADE_KAFKA_TOPIC", "trades.booked")
+    published, arrived = [], threading.Event()
+
+    def _broker_down(topic, trade_id, message):
+        raise ConnectionError("broker unavailable")
+
+    def _broker_up(topic, trade_id, message):
+        published.append(trade_id)
+        arrived.set()
+
+    grant_credit(f"{db_dir}/credit_data.db")
+    with TestClient(_app_delivering_to(db_dir, _broker_down), headers={"X-User-Id": "test-user"}) as c:
+        order_id = _working_order(c, counterparty="ACME")
+        c.patch(f"/api/v1/orders/{order_id}", json={"status": "Filled"})
+
+    with TestClient(_app_delivering_to(db_dir, _broker_up)):
+        assert arrived.wait(timeout=5)
+    assert published == [f"{order_id}-F1"]
+
+
+def test_the_api_starts_without_the_order_engine_and_keeps_trying(db_dir, monkeypatch):
+    import time
+
+    from hgraph_api import app as app_module
+
+    monkeypatch.setattr(app_module, "_ENGINE_CHECK_INTERVAL", 0.05)
+    app = create_app()
+    app.state.db_dir = db_dir
+    app.state.order_engine = None
+
+    real, attempts = app_module.get_order_engine, []
+
+    def _fails_twice(started):
+        attempts.append(started)
+        if len(attempts) <= 2:
+            raise RuntimeError("Another order engine is already running")
+        return real(started)
+
+    monkeypatch.setattr(app_module, "get_order_engine", _fails_twice)
+    with TestClient(app) as c:
+        assert c.get("/api/v1/health").status_code == 200
+        deadline = time.monotonic() + 5
+        while app.state.order_engine is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert app.state.order_engine.is_running
+    assert app.state.order_engine is None  # stopped with the app
 
 
 def test_delivery_status_is_blank_when_no_topic_is_configured(client):

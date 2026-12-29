@@ -8,6 +8,11 @@ unavailable broker never holds up the order engine.  A failed send is retried
 with a growing delay, and because the outbox is on disk, records still pending
 when the process stops are delivered after the next start.
 
+A failure that would stop any message, such as an unavailable broker, stops the round so that
+everything stays in order.  A record that cannot be sent itself, because its file is missing or the
+broker will not take it, is passed over: it stays pending with the reason and is tried again on
+every round, but only later messages under the same key wait for it.
+
 Delivery is at-least-once: a message can be sent twice if the process stops
 between the broker's acknowledgement and recording it.  Every trade is keyed
 by its trade ID, and every credit message carries a ``message_id``, so the consumer can discard a repeat.
@@ -22,11 +27,17 @@ from typing import Any, Callable, Iterable
 from hgraph_oms.booking import TradeBooker
 from hgraph_oms.credit_messages import CreditMessageStore
 
-__all__ = ("TradeSender", "TradePublisher", "CreditMessagePublisher", "kafka_trade_sender")
+__all__ = ("TradeSender", "UnsendableMessageError", "TradePublisher", "CreditMessagePublisher", "kafka_trade_sender")
 
 logger = logging.getLogger(__name__)
 
-# (topic, trade_id, message) -> None; raises if the downstream system did not acknowledge
+
+class UnsendableMessageError(Exception):
+    """This message cannot be sent as it is, whatever the state of the downstream system."""
+
+
+# (topic, trade_id, message) -> None; raises if the downstream system did not acknowledge.  Raising
+# UnsendableMessageError says the message is at fault, so that others are still sent
 TradeSender = Callable[[str, str, dict[str, Any]], None]
 
 
@@ -97,24 +108,38 @@ class _OutboxPublisher:
         raise NotImplementedError
 
     def deliver_pending(self) -> bool:
-        """Send every undelivered record, oldest first, stopping at the first failure.
+        """Send every undelivered record, oldest first.
 
-        Stopping keeps records in order and avoids hammering a broker that is down.
+        Stops at the first failure that is not the record's own fault, which keeps records in order
+        and avoids hammering a broker that is down.
 
         :returns: ``True`` if nothing is left to deliver.
         """
+        waiting: set[str] = set()  # message keys whose earlier message has not gone
         for key, load in self._undelivered():
             if self._stopping.is_set():
                 return False
+            message_key = self._message_key(key)
+            if message_key in waiting:
+                continue
             try:
-                self._send(self.topic, self._message_key(key), load())
+                try:
+                    message = load()
+                except Exception as exc:
+                    raise UnsendableMessageError(str(exc)) from exc
+                self._send(self.topic, message_key, message)
+            except UnsendableMessageError as exc:
+                logger.error("%s %s cannot be sent and needs attention: %s", self.record_name, key, exc)
+                self._record(key, sent=False, detail=f"Cannot be sent: {exc}")
+                waiting.add(message_key)
             except Exception as exc:
                 logger.error("%s %s was not delivered to '%s': %s", self.record_name, key, self.topic, exc)
                 self._record(key, sent=False, detail=str(exc))
                 return False
-            self._record(key, sent=True, detail=f"topic {self.topic}")
-            logger.info("Delivered %s %s to '%s'", self.record_name.lower(), key, self.topic)
-        return True
+            else:
+                self._record(key, sent=True, detail=f"topic {self.topic}")
+                logger.info("Delivered %s %s to '%s'", self.record_name.lower(), key, self.topic)
+        return not waiting
 
     def _run(self) -> None:
         backoff = self._retry_backoff
@@ -196,7 +221,7 @@ def kafka_trade_sender(bootstrap_servers: str | None = None) -> TradeSender:
     sender: list[Any] = []
 
     def send(topic: str, trade_id: str, message: dict[str, Any]) -> None:
-        from hgraph_trade.hgraph_trade_booker.kafka_sender import KafkaSender
+        from hgraph_trade.hgraph_trade_booker.kafka_sender import MESSAGE_ERRORS, KafkaSender
 
         with lock:
             try:
@@ -204,6 +229,8 @@ def kafka_trade_sender(bootstrap_servers: str | None = None) -> TradeSender:
                     # The publisher does the retrying, so each call makes a single attempt
                     sender.append(KafkaSender(bootstrap_servers=bootstrap_servers, max_retries=1))
                 sender[0].send_to_kafka(topic, message, key=trade_id)
+            except MESSAGE_ERRORS as exc:
+                raise UnsendableMessageError(f"{type(exc).__name__}: {exc}") from exc
             except Exception as exc:
                 # kafka-python's own messages rarely say which broker; make the stored error useful
                 brokers = bootstrap_servers or "the configured brokers"
