@@ -131,6 +131,7 @@ hgraph_platform_tools/
 ├── secure_config.py                    # Centralised env-var config
 ├── pyproject.toml                      # PEP 621 project metadata (uv/hatch)
 ├── Dockerfile, compose.yaml            # Container image for the API (needs ../hg_oap as a build context)
+├── compose.postgres.yaml, compose.kafka.yaml  # Optional PostgreSQL and Kafka broker for the above
 ├── CLAUDE.md                           # This file
 │
 ├── hgraph_trade/                       # Core trade processing
