@@ -162,7 +162,7 @@ hgraph_platform_tools/
 ├── hgraph_api/                         # FastAPI OMS service
 │   ├── app.py                          # Application factory
 │   ├── routers/                        # orders, overrides, proposals, credit, parties, portfolios, entitlements, health
-│   ├── services/                       # Order engine access, order parser, language_model.py (any AI vendor)
+│   ├── services/                       # Order engine access, order_rules.py (reads orders without AI), language_model.py
 │   ├── websockets/                     # Live order and credit feeds
 │   ├── mcp_server.py                   # MCP tools for AI agents (read + propose only)
 │   ├── client_auth.py                  # Bearer-token sign-in for API clients (MCP server)

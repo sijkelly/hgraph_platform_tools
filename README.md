@@ -10,7 +10,7 @@ notification pipelines for commodity and financial trade processing.
 - **REST + WebSocket** — FastAPI service for orders, credit, parties, portfolios and entitlements
 - **Pre-trade credit check** — Orders are rejected when they would breach a counterparty credit limit, or
   cannot be checked against one (see [Credit check](#credit-check))
-- **Natural-language order entry** — Free text or pasted chat parsed into order fields by the AI model you choose
+- **Natural-language order entry** — Free text or pasted chat read into order fields by fixed rules, with an AI model of your choice for the rest
 - **UI** — Served to the [hgraph_oms_ui](https://github.com/sijkelly/hgraph_oms_ui) React front end
 
 ### Order Core (`hgraph_oms`)
@@ -106,6 +106,10 @@ already seen.
 - **Order parsing** — `POST /api/v1/orders/parse-nlp` turns free text or a pasted client message into order
   fields with a confidence each. The result carries `warnings` for anything that would stop the order
   submitting or its trades booking.
+- **Rules first** — `hgraph_api/services/order_rules.py` reads ordinary trader shorthand ("buy 50k HH Feb 27 @ 3.42
+  from ACME", `NGG27`) without AI. It must account for every word: anything it does not recognise is a doubt, and
+  only a message with doubts goes to a model. With no model, the doubts are shown as warnings instead. Product
+  nicknames and futures roots are `aliases` and `tickers` on each `ProductSpec` in `hgraph_oms/trades.py`.
 - **Any model, or none** — `AI_PROVIDER`, `AI_MODEL`, `AI_BASE_URL` and `AI_API_KEY` choose the model: ChatGPT,
   Gemini, Claude, or an open-source model on your own server (see `.env.example`). With no provider set, no AI
   is used and nothing is sent. `hgraph_api/services/language_model.py` is the only code that knows about vendors.

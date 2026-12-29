@@ -265,3 +265,9 @@ def test_replies_from_another_model_are_not_mixed(paid_run, monkeypatch):
     monkeypatch.delenv("AI_PROVIDER")
     assert run("--yes") == 2
     assert len(sent) == 1
+
+
+def test_the_rules_are_scored_without_a_model(monkeypatch, capsys):
+    monkeypatch.setattr(eval_order_parser, "configured_model", lambda: pytest.fail("asked for a model"))
+    assert eval_order_parser.main(["--rules"]) == 0
+    assert "of which wrong: 0" in capsys.readouterr().out
