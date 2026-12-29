@@ -75,6 +75,13 @@ def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str |
             }
         return {}
 
+    def build_total_quantity(leg_prefix: str) -> Dict[str, Any]:
+        """The total over the whole period, with the unit it is in when the trade gives one."""
+        total = {"totalNotionalQuantity": fpml_data.get(f"{leg_prefix}.totalNotionalQuantity", "")}
+        if unit := fpml_data.get(f"{leg_prefix}.totalNotionalQuantityUnit"):
+            total["totalNotionalQuantityUnit"] = unit
+        return total
+
     if sub_instrument_type == "fixedFloat":
         fixed_leg = {
             "fixedLeg": {
@@ -93,7 +100,7 @@ def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str |
                     "quantityFrequency": fpml_data.get("fixedLeg.quantityFrequency", ""),
                     "quantity": fpml_data.get("fixedLeg.quantity", ""),
                 },
-                "totalNotionalQuantity": fpml_data.get("fixedLeg.totalNotionalQuantity", ""),
+                **build_total_quantity("fixedLeg"),
             }
         }
         fixed_leg.update(build_relative_payment_dates("fixedLeg"))
@@ -118,7 +125,7 @@ def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str |
                     "quantityFrequency": fpml_data.get("floatingLeg.quantityFrequency", ""),
                     "quantity": fpml_data.get("floatingLeg.quantity", ""),
                 },
-                "totalNotionalQuantity": fpml_data.get("floatingLeg.totalNotionalQuantity", ""),
+                **build_total_quantity("floatingLeg"),
             }
         }
         float_leg["floatingLeg"].update(build_relative_payment_dates("floatingLeg"))
@@ -148,7 +155,7 @@ def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str |
                     "quantityFrequency": fpml_data.get("floatLeg1.quantityFrequency", ""),
                     "quantity": fpml_data.get("floatLeg1.quantity", ""),
                 },
-                "totalNotionalQuantity": fpml_data.get("floatLeg1.totalNotionalQuantity", ""),
+                **build_total_quantity("floatLeg1"),
             }
         }
         float_leg1["floatingLeg"].update(build_relative_payment_dates("floatLeg1"))
@@ -170,7 +177,7 @@ def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str |
                     "quantityFrequency": fpml_data.get("floatLeg2.quantityFrequency", ""),
                     "quantity": fpml_data.get("floatLeg2.quantity", ""),
                 },
-                "totalNotionalQuantity": fpml_data.get("floatLeg2.totalNotionalQuantity", ""),
+                **build_total_quantity("floatLeg2"),
                 "calculation": {
                     "pricingDates": {
                         "calculationPeriodsScheduleReference": {

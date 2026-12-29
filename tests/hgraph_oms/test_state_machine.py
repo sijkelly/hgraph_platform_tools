@@ -44,7 +44,7 @@ def _fill(quantity=10.0, price=10.0, fill_id="F1") -> FillOrder:
         ({"side": "Hold"}, "Side must be 'Buy' or 'Sell'"),
         ({"quantity": 0.0}, "Quantity must be greater than zero"),
         ({"quantity": float("nan")}, "Quantity must be greater than zero"),
-        ({"price": -1.0}, "Price must be greater than zero"),
+        ({"price": float("nan")}, "Price must be a number"),
     ],
 )
 def test_validate_details(changes, expected):
@@ -152,8 +152,8 @@ def test_fills_accumulate_to_filled():
     "fill,expected",
     [
         (_fill(quantity=100.5), "Fill of 100.5 exceeds remaining quantity 100"),
-        (_fill(quantity=0.0), "Fill quantity and price must be greater than zero"),
-        (_fill(price=0.0), "Fill quantity and price must be greater than zero"),
+        (_fill(quantity=0.0), "Fill quantity must be greater than zero"),
+        (_fill(price=float("inf")), "Fill price must be a number"),
         (_fill(fill_id=""), "Fill ID must not be empty"),
         (_fill(fill_id="F0"), "Fill F0 already applied"),
     ],

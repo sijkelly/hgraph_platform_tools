@@ -87,7 +87,7 @@ function tradeCard(t) {
   add("Quantity", `${t.quantity.toLocaleString()} ${t.unit}`);
   add("Fixed price", `${t.price} ${t.currency}`);
   add("Delivery", `${t.start} to ${t.end}`);
-  add("Portfolio", t.portfolio); add("Trade date", t.trade_date);
+  add("Portfolio", t.portfolio); add("Book", t.book); add("Trade date", t.trade_date);
   return el("article", "card", el("div", "who", `Trade ${t.trade_id}`), terms);
 }
 

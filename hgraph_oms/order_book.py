@@ -53,6 +53,9 @@ def _reduces(current: OrderSnapshot, details: OrderDetails) -> bool:
     """Whether amending an order to ``details`` leaves it taking no more credit than it does now."""
     if details.price is None or current.details.price is None:
         return details.price is current.details.price and details.quantity <= current.details.quantity
+    if details.price <= 0 or current.details.price <= 0:
+        # How these are valued depends on the reference price, so only a smaller quantity is sure to be less
+        return details.price == current.details.price and details.quantity <= current.details.quantity
     remaining = max(details.quantity - current.filled_quantity, 0.0)
     return remaining * details.price <= current.remaining_quantity * current.details.price
 

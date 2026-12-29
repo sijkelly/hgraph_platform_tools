@@ -17,8 +17,10 @@ Writing the trade out is I/O and lives in :mod:`hgraph_oms.booking`.
 import calendar
 import re
 from dataclasses import dataclass
-from datetime import date, datetime
-from typing import Any, Iterable, Mapping
+from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
+from typing import Any, Iterable
+from zoneinfo import ZoneInfo
 
 from hgraph_oms.event_log import LoggedEvent
 from hgraph_oms.model import FillOrder, OrderResponse, OrderSnapshot
@@ -33,6 +35,9 @@ __all__ = (
     "tickets_from_events",
     "parse_delivery_period",
     "find_product",
+    "QuantityTerms",
+    "quantity_terms",
+    "priced_quantity",
     "ticket_to_trade_data",
 )
 
@@ -72,6 +77,8 @@ class ProductSpec:
     :param pricing_instrument: Key into the booking pipeline's instrument mappings (e.g. ``outright``).
     :param commodity_reference: The floating price index the swap settles against.
     :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
+    :param timezone: Where the commodity is delivered, as an IANA name.  A month in which the clocks change
+        there has an hour more or less of delivery.
     """
 
     name: str
@@ -80,6 +87,7 @@ class ProductSpec:
     currency: str
     price_unit: str = ""
     asset: str = ""
+    timezone: str = "UTC"
 
 
 # Demo reference data.  A deployment replaces this with its own product master.
@@ -107,6 +115,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         currency="EUR",
         price_unit="MWh",
         asset="NaturalGas",
+        timezone="Europe/Amsterdam",
     ),
     ProductSpec(
         name="PJM Western Hub Power",
@@ -115,6 +124,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         currency="USD",
         price_unit="MWh",
         asset="Electricity",
+        timezone="America/New_York",
     ),
 )
 
@@ -236,6 +246,82 @@ def find_product(instrument: str, products: Iterable[ProductSpec] = DEFAULT_PROD
     raise ValueError(f"Instrument '{instrument}' is not in the product reference data")
 
 
+# ---------------------------------------------------------------------------
+# Quantities
+# ---------------------------------------------------------------------------
+
+# Spellings of the units that products are priced in
+_UNIT_NAMES = {
+    **dict.fromkeys(("mmbtu", "mmbtus", "dth", "dekatherm", "dekatherms"), "MMBtu"),
+    **dict.fromkeys(("mwh", "mwhs"), "MWh"),
+    **dict.fromkeys(("bbl", "bbls", "barrel", "barrels"), "bbl"),
+}
+
+# How often a quantity is delivered, in FpML's terms
+TERM = "Term"  # once: it is the whole amount
+PER_DAY = "PerCalendarDay"
+PER_HOUR = "PerHour"
+
+
+@dataclass(frozen=True, kw_only=True)
+class QuantityTerms:
+    """What an order's unit means: 10 ``MMBtu/day`` is 10 ``MMBtu`` delivered ``PerCalendarDay``."""
+
+    unit: str
+    frequency: str
+
+
+def quantity_terms(unit: str, product: ProductSpec) -> QuantityTerms:
+    """Return what a unit means for a product.
+
+    A volume (``MMBtu``, ``MWh``, ``bbl``) is the total.  ``MW`` is a rate: it is delivered every hour
+    of the period, counted round the clock because an order does not say peak or off-peak.  A volume per
+    day (``MMBtu/day``) is delivered every day of the period.
+
+    :raises ValueError: If the unit does not fit the product.
+    """
+    name = unit.lower().replace(" ", "")
+    if _UNIT_NAMES.get(name) == product.price_unit:
+        return QuantityTerms(unit=product.price_unit, frequency=TERM)
+    if name == "mw" and product.price_unit == "MWh":
+        return QuantityTerms(unit="MW", frequency=PER_HOUR)
+    volume, _, per = name.partition("/")
+    if per in ("day", "d") and _UNIT_NAMES.get(volume) == product.price_unit:
+        return QuantityTerms(unit=product.price_unit, frequency=PER_DAY)
+
+    usable = f"{product.price_unit}, {product.price_unit}/day" + (" or MW" if product.price_unit == "MWh" else "")
+    problem = f"unit '{unit}' cannot be used" if name else "a unit is needed"
+    raise ValueError(f"{problem} for {product.name} (use {usable})")
+
+
+@lru_cache(maxsize=1024)
+def _deliveries(delivery_period: str, frequency: str, zone: str) -> float:
+    """How many times a quantity is delivered. Cached: every open order is valued again on each credit check."""
+    start, end = parse_delivery_period(delivery_period)
+    if frequency == PER_DAY:
+        return (end - start).days + 1
+    local = ZoneInfo(zone)
+    first = datetime.combine(start, time(), local).astimezone(timezone.utc)
+    last = datetime.combine(end + timedelta(days=1), time(), local).astimezone(timezone.utc)
+    return (last - first) / timedelta(hours=1)
+
+
+def priced_quantity(quantity: float, unit: str, delivery_period: str, product: ProductSpec) -> float:
+    """Return the total quantity over the delivery period, in the unit the product is priced in.
+
+    :raises ValueError: If the unit does not fit the product or the delivery period is not understood.
+    """
+    terms = quantity_terms(unit, product)
+    if terms.frequency == TERM:
+        return quantity
+    return quantity * _deliveries(delivery_period, terms.frequency, product.timezone)
+
+
+# ---------------------------------------------------------------------------
+# Tickets -> trade data
+# ---------------------------------------------------------------------------
+
+
 def ticket_to_trade_data(
     ticket: TradeTicket,
     *,
@@ -249,7 +335,7 @@ def ticket_to_trade_data(
 
     :param internal_party: Our own legal entity on the trade.
     :raises ValueError: If the ticket cannot be booked as it stands — unknown instrument,
-        delivery period not understood, no counterparty, or an unsafe trade ID.
+        unit that does not fit it, delivery period not understood, no counterparty, or an unsafe trade ID.
     """
     if not _SAFE_ID.match(ticket.trade_id):
         raise ValueError(f"Trade ID '{ticket.trade_id}' may only contain letters, digits, '.', '_' and '-'")
@@ -266,11 +352,13 @@ def ticket_to_trade_data(
     fixed_payer, fixed_receiver = (
         (internal_party, ticket.counterparty) if buying else (ticket.counterparty, internal_party)
     )
-    leg_quantity: Mapping[str, Any] = {
-        "quantityUnit": ticket.unit,
-        "quantityFrequency": "Term",
+    terms = quantity_terms(ticket.unit, product)
+    leg_quantity: dict[str, Any] = {
+        "quantityUnit": terms.unit,
+        "quantityFrequency": terms.frequency,
         "quantity": ticket.quantity,
-        "totalNotionalQuantity": ticket.quantity,
+        "totalNotionalQuantity": priced_quantity(ticket.quantity, ticket.unit, ticket.delivery_period, product),
+        "totalNotionalQuantityUnit": product.price_unit,
     }
 
     return {
@@ -282,7 +370,7 @@ def ticket_to_trade_data(
         "trade_date": trade_date,
         "counterparty": {"internal": internal_party, "external": ticket.counterparty},
         "portfolio": {"internal": ticket.portfolio, "external": ""},
-        "book": ticket.book,
+        "book": {"internal": ticket.book, "external": ""},
         "traders": {"internal": ticket.trader, "external": ""},
         "buy_sell": ticket.side.lower(),
         "effective_date": start.isoformat(),
@@ -303,7 +391,7 @@ def ticket_to_trade_data(
         "fixedLeg.receiverPartyReference": fixed_receiver,
         "fixedLeg.price": ticket.price,
         "fixedLeg.priceCurrency": product.currency,
-        "fixedLeg.priceUnit": ticket.unit,
+        "fixedLeg.priceUnit": product.price_unit,
         **{f"fixedLeg.{key}": value for key, value in leg_quantity.items()},
         "floatingLeg.payerPartyReference": fixed_receiver,
         "floatingLeg.receiverPartyReference": fixed_payer,

@@ -55,6 +55,10 @@ def create_trade_header(trade_data: Dict[str, Any]) -> Dict[str, Any]:
     internal_portfolio = portfolio.get("internal", "")
     external_portfolio = portfolio.get("external", "")
 
+    book = trade_data.get("book", {})
+    if isinstance(book, str):
+        book = {"internal": book}
+
     traders = trade_data.get("traders", {})
     internal_trader = traders.get("internal", "")
     external_trader = traders.get("external", "")
@@ -65,6 +69,7 @@ def create_trade_header(trade_data: Dict[str, Any]) -> Dict[str, Any]:
             "tradeDate": fpml_data.get("tradeDate", ""),
             "parties": [{"internalParty": internal_party}, {"externalParty": external_party}],
             "portfolio": {"internalPortfolio": internal_portfolio, "externalPortfolio": external_portfolio},
+            "book": {"internalBook": book.get("internal", ""), "externalBook": book.get("external", "")},
             "trader": {"internalTrader": internal_trader, "externalTrader": external_trader},
         },
         "metadata": {"type": "tradeHeader", "version": "1.0"},

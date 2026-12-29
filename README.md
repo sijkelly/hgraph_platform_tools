@@ -38,6 +38,10 @@ notification pipelines for commodity and financial trade processing.
   in order. One trade that cannot be sent (its file is missing, or the broker refuses it as too large) does not
   hold up the others: it stays `Pending` with `delivery_detail` starting "Cannot be sent", and is tried again
   every minute or so until someone puts it right.
+- **What a trade message says** — Who trades, the portfolio and the book are in `tradeHeader`. Each leg gives the
+  quantity as traded and how often it is delivered (`Term` for a volume, `PerCalendarDay`, or `PerHour` for `MW`),
+  then `totalNotionalQuantity` over the whole period in `totalNotionalQuantityUnit`, the unit the price is per.
+  Prices can be negative. Hours are counted round the clock where the product is delivered.
 - **Checking a trade message** — `messageFooter.checksum` is the SHA-256 of the rest of the message, written as
   UTF-8 JSON with sorted keys, no spaces and non-ASCII characters left as they are. `messageHeader.sendingTime`
   is when the message was created, in UTC (`2026-12-29T17:30:00.123456Z`), not when Kafka accepted it.
@@ -51,14 +55,17 @@ refused with the reason, and recorded as `Rejected`.
   this time". If it is missing, unreadable or in the future, every fill counts. Buys and sells are added
   together, not netted.
 - **What an order is worth** — Quantity x price over the whole delivery period. `MW` is multiplied by every
-  hour of the period (round the clock, because an order does not say peak or off-peak), and `MMBtu/day` by
-  every day. The unit must fit the product: lots and contracts are refused because their size is not in the
+  hour of the period (round the clock, because an order does not say peak or off-peak; a month in which the
+  clocks change has an hour more or less), and `MMBtu/day` by every day. The unit must fit the product: lots and contracts are refused because their size is not in the
   product data. Products are listed in `hgraph_oms/trades.py`; an order for any other instrument is refused.
 - **Which limit** — `Total` if there is one, otherwise `Bilateral`. Both must be active and within their dates
   if both exist. `Cleared`, `Intraday` and `Settlement` limits are not used.
 - **When** — On entry, on every amendment that makes the order bigger, and again when the order is accepted, so
   a limit suspended or withdrawn in between stops it.
 - **No limit** — Refused, with no way round it, unless the deployment switches overrides on (below).
+- **Zero and negative prices** — Allowed, because power, gas and basis trade there. Such an order counts for the
+  size of its price, or for the product's buffered reference price if that is bigger, and never reduces what
+  others use. One at exactly zero is refused if there is no reference price.
 - **Market orders** — Valued at `CREDIT_REFERENCE_PRICES` plus `CREDIT_MARKET_ORDER_BUFFER` (20%), and refused
   if the product has no reference price.
 - **Currencies** — Converted to the limit's currency at `CREDIT_FX_RATES`, and refused if there is no rate.
