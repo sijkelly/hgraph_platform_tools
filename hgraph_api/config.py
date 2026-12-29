@@ -20,7 +20,6 @@ def _load_api_config() -> dict[str, str]:
         "API_PORT": os.getenv("API_PORT", "8000"),
         "API_CORS_ORIGINS": os.getenv("API_CORS_ORIGINS", "http://localhost:5173,http://localhost:3000"),
         "API_DB_DIR": os.getenv("API_DB_DIR", "."),
-        "ANTHROPIC_API_KEY": os.getenv("ANTHROPIC_API_KEY", ""),
     }
 
 

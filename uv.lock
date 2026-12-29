@@ -575,12 +575,14 @@ all = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 api = [
-    { name = "anthropic" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "pydantic" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "uvicorn", extra = ["standard"] },
+]
+claude = [
+    { name = "anthropic" },
 ]
 database = [
     { name = "pymongo" },
@@ -631,14 +633,14 @@ web = [
 
 [package.metadata]
 requires-dist = [
-    { name = "anthropic", marker = "extra == 'api'", specifier = ">=0.40" },
+    { name = "anthropic", marker = "extra == 'claude'", specifier = ">=0.77" },
     { name = "black", marker = "extra == 'test'", specifier = ">=25.1.0" },
     { name = "coverage", marker = "extra == 'test'", specifier = ">=7.0" },
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.115" },
     { name = "hg-oap", marker = "extra == 'oap'", editable = "../hg_oap" },
     { name = "hgraph", specifier = ">=0.9.44,<0.10" },
     { name = "hgraph-platform-tools", extras = ["all", "test"], marker = "extra == 'dev'" },
-    { name = "hgraph-platform-tools", extras = ["messaging", "notification", "database", "web", "oap", "api", "ai", "postgres"], marker = "extra == 'all'" },
+    { name = "hgraph-platform-tools", extras = ["messaging", "notification", "database", "web", "oap", "api", "ai", "claude", "postgres"], marker = "extra == 'all'" },
     { name = "httpx", marker = "extra == 'ai'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'api'", specifier = ">=0.27" },
     { name = "httpx", marker = "extra == 'test'", specifier = ">=0.27" },
@@ -659,7 +661,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], marker = "extra == 'api'", specifier = ">=0.34" },
     { name = "xmlschema", specifier = ">=2.0" },
 ]
-provides-extras = ["messaging", "notification", "database", "web", "api", "ai", "postgres", "oap", "test", "all", "dev"]
+provides-extras = ["messaging", "notification", "database", "web", "api", "claude", "ai", "postgres", "oap", "test", "all", "dev"]
 
 [[package]]
 name = "hgraph-web"

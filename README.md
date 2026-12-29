@@ -10,7 +10,7 @@ notification pipelines for commodity and financial trade processing.
 - **REST + WebSocket** — FastAPI service for orders, credit, parties, portfolios and entitlements
 - **Pre-trade credit check** — Orders are rejected when they would breach a counterparty credit limit, or
   cannot be checked against one (see [Credit check](#credit-check))
-- **Natural-language order entry** — Free text or pasted chat parsed into order fields via the Claude API
+- **Natural-language order entry** — Free text or pasted chat parsed into order fields by the AI model you choose
 - **UI** — Served to the [hgraph_oms_ui](https://github.com/sijkelly/hgraph_oms_ui) React front end
 
 ### Order Core (`hgraph_oms`)
@@ -98,9 +98,11 @@ already seen.
 
 ### AI Layer
 - **Order parsing** — `POST /api/v1/orders/parse-nlp` turns free text or a pasted client message into order
-  fields with a confidence each, using the Claude API with a schema-enforced reply. The result carries
-  `warnings` for anything that would stop the order submitting or its trades booking. The model defaults to
-  `claude-opus-5-5`; set `ORDER_PARSER_MODEL` to change it.
+  fields with a confidence each. The result carries `warnings` for anything that would stop the order
+  submitting or its trades booking.
+- **Any model, or none** — `AI_PROVIDER`, `AI_MODEL`, `AI_BASE_URL` and `AI_API_KEY` choose the model: ChatGPT,
+  Gemini, Claude, or an open-source model on your own server (see `.env.example`). With no provider set, no AI
+  is used and nothing is sent. `hgraph_api/services/language_model.py` is the only code that knows about vendors.
 - **Parser evaluation** — `uv run python scripts/eval_order_parser.py --dry-run` lists the labelled messages
   in `evals/order_parser/`; with `--yes` it runs them through the parser and reports accuracy per field. The
   shipped cases are synthetic; see `evals/order_parser/README.md`.
@@ -362,7 +364,8 @@ uv pip install -e ".[messaging]"      # Kafka
 uv pip install -e ".[notification]"   # Jinja2 email templates
 uv pip install -e ".[database]"       # MongoDB
 uv pip install -e ".[web]"            # HTTP requests
-uv pip install -e ".[api]"            # FastAPI service and Claude order parsing
+uv pip install -e ".[api]"            # FastAPI service
+uv pip install -e ".[claude]"         # Claude as the AI model (other models need nothing extra)
 uv pip install -e ".[ai]"             # MCP server for AI agents
 uv pip install -e ".[postgres]"       # PostgreSQL for the order core (DATABASE_URL)
 uv pip install -e ".[oap]"            # hg_oap domain library (from ../hg_oap)
