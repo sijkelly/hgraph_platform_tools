@@ -32,9 +32,15 @@ notification pipelines for commodity and financial trade processing.
   reference data in `hgraph_oms/trades.py`.
 - **Delivery to the ETRM over Kafka** — Set `TRADE_KAFKA_TOPIC` (brokers from `KAFKA_BOOTSTRAP_SERVERS`) and
   each booked trade is published to that topic, keyed by trade ID, from a background thread. A trade stays
-  `Pending` and is retried until the broker acknowledges it, including across restarts. Delivery is
-  at-least-once, so consumers should ignore a trade ID they have already processed.
-  `GET /api/v1/trades?undelivered=true` lists what is still waiting.
+  `Pending` and is retried until the broker acknowledges it. Trades left waiting when the API stops are sent when
+  it starts again. Delivery is at-least-once, so consumers should ignore a trade ID they have already processed.
+  `GET /api/v1/trades?undelivered=true` lists what is still waiting. While the broker is down, everything waits
+  in order. One trade that cannot be sent (its file is missing, or the broker refuses it as too large) does not
+  hold up the others: it stays `Pending` with `delivery_detail` starting "Cannot be sent", and is tried again
+  every minute or so until someone puts it right.
+- **Checking a trade message** — `messageFooter.checksum` is the SHA-256 of the rest of the message, written as
+  UTF-8 JSON with sorted keys, no spaces and non-ASCII characters left as they are. `messageHeader.sendingTime`
+  is when the message was created, in UTC (`2026-12-29T17:30:00.123456Z`), not when Kafka accepted it.
 
 ### Credit check
 The credit system is the source of truth: its limits decide. An order that cannot be checked against one is
@@ -291,8 +297,7 @@ docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
 ```
 
 Pass the same set of compose files to every command (`stop`, `run`, `logs`, `down`), or set `COMPOSE_FILE` as
-above; otherwise compose starts the API without the database or the broker. After a restart the order engine,
-and with it delivery of trades still waiting, starts on the first request that uses orders.
+above; otherwise compose starts the API without the database or the broker.
 
 The image is built for `linux/amd64`, because hgraph publishes Linux wheels for x86-64 only; on Apple Silicon
 it runs under emulation. Other commands run the same way, e.g. `docker run --rm hgraph-oms hgraph-tools --help`.

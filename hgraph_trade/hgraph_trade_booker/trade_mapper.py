@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from secure_config import config
 from hgraph_entitlements.checker import check_permission, PermissionDeniedError
-from hgraph_trade.hgraph_trade_booker.message_wrapper import create_message_header, create_message_footer
+from hgraph_trade.hgraph_trade_booker.message_wrapper import add_checksum, create_message_footer, create_message_header
 from hgraph_trade.hgraph_trade_model import (
     create_trade_header,
     create_trade_footer,
@@ -100,6 +100,7 @@ def _build_single_message(
     message["tradeEconomics"] = trade_economics
     message["tradeFooter"] = create_trade_footer(dict(single_trade_data))
     message["messageFooter"] = create_message_footer()
+    add_checksum(message)
 
     return message
 

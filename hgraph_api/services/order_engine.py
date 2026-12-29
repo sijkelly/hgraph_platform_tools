@@ -138,9 +138,9 @@ def _publishers(app: FastAPI) -> list[TradePublisher | CreditMessagePublisher]:
 
 
 def get_order_engine(app: FastAPI) -> OrderEngine:
-    """Return the app's running order engine, starting it on first use.
+    """Return the app's running order engine, starting it if it is not running.
 
-    The engine is started lazily so that ``app.state.db_dir`` and
+    The server calls this as it starts, not :func:`~hgraph_api.app.create_app`, so that ``app.state.db_dir`` and
     ``app.state.enforce_entitlements`` can be set after the app is created.
     """
     with _engine_lock:
