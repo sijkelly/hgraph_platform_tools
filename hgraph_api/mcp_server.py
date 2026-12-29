@@ -21,7 +21,6 @@ import httpx
 
 from hgraph_api.client_auth import ClientAuthError
 from hgraph_oms.pre_trade import DRAFT_ONLY
-from hgraph_oms.trades import DEFAULT_PRODUCTS
 
 __all__ = ("TOOL_NAMES", "OmsApiError", "OmsApiTools", "build_server")
 
@@ -138,15 +137,13 @@ class OmsApiTools:
                 return {"counterparty_symbol": counterparty, "note": "No credit utilization is reported"}
             raise
 
-    def list_products(self) -> list[dict[str, str]]:
+    def list_products(self) -> list[dict[str, Any]]:
         """List the products the desk can book, with the exact instrument name to use in an order.
 
+        Each comes with its currency, the units an order can be in and, if it trades in lots, the size of a lot.
         An order for an instrument that is not listed is refused, because it cannot be credit checked.
         """
-        return [
-            {"instrument": p.name, "price_index": p.commodity_reference, "currency": p.currency, "asset": p.asset}
-            for p in DEFAULT_PRODUCTS
-        ]
+        return self._call("GET", "/api/v1/products")
 
     def propose_order(
         self,

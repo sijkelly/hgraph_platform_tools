@@ -9,6 +9,7 @@ HTTP requests into those messages and the engine's refusals into HTTP errors.
 import logging
 import os
 import re
+from dataclasses import replace
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -31,6 +32,7 @@ from hgraph_api.services.order_engine import (
     order_to_dict,
     orders_to_dicts,
     parse_number,
+    products_in_use,
     sync_credit,
     sync_permissions,
     order_db_target,
@@ -53,6 +55,7 @@ from hgraph_oms.model import (
     RequestCreditExtension,
 )
 from hgraph_oms.model import OrderResponse as EngineResponse
+from hgraph_oms.products import find_product
 from hgraph_oms.state_machine import validate_details
 
 __all__ = ("router", "trades_router", "order_details_from_request", "submit_new_order", "apply_credit_message")
@@ -102,7 +105,10 @@ def parse_nlp_order(request_body: NLPParseRequest, request: Request) -> NLPParse
 
     try:
         parsed = read_order(
-            request_body.text, context=request_body.context, counterparties=_known_counterparties(request)
+            request_body.text,
+            context=request_body.context,
+            counterparties=_known_counterparties(request),
+            products=products_in_use(request.app),
         )
     except Exception as exc:
         logger.error("NLP parsing failed: %s", exc)
@@ -224,8 +230,11 @@ def _fill_message(order: OrderSnapshot, user_id: str, quantity: float, price_tex
 # ---------------------------------------------------------------------------
 
 
-def order_details_from_request(request_body: CreateOrderRequest) -> OrderDetails:
-    """Convert and validate the order fields of a request, raising 400 if they are malformed."""
+def order_details_from_request(request_body: CreateOrderRequest, request: Request) -> OrderDetails:
+    """Convert and validate the order fields of a request, raising 400 if they are malformed.
+
+    A product given by another of its names (``HH``) is put on the order under its own.
+    """
     if not request_body.instrument.strip():
         raise HTTPException(status_code=400, detail="Instrument must not be empty")
     if request_body.side not in ("Buy", "Sell"):
@@ -237,7 +246,10 @@ def order_details_from_request(request_body: CreateOrderRequest) -> OrderDetails
     invalid = validate_details(details)
     if invalid:
         raise HTTPException(status_code=400, detail=invalid)
-    return details
+    try:
+        return replace(details, instrument=find_product(details.instrument, products_in_use(request.app)).name)
+    except ValueError:
+        return details  # not one of ours: the credit check refuses it, which puts it on record
 
 
 def submit_new_order(request: Request, details: OrderDetails, *, order_id: str | None = None) -> OrderResponse:
@@ -261,7 +273,7 @@ def create_order(request_body: CreateOrderRequest, request: Request) -> OrderRes
     switched on, one that only lacks a credit limit is created on hold instead (``credit_hold``).  If limit
     extensions are, so is one that the limit has no room for.
     """
-    return submit_new_order(request, order_details_from_request(request_body))
+    return submit_new_order(request, order_details_from_request(request_body, request))
 
 
 @router.get("", response_model=list[OrderResponse])

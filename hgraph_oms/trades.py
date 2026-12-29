@@ -14,16 +14,21 @@ ETRM needs.  This module holds the pure steps of that hand-off:
 Writing the trade out is I/O and lives in :mod:`hgraph_oms.booking`.
 """
 
-import calendar
 import re
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
-from functools import lru_cache
+from datetime import datetime
 from typing import Any, Iterable
-from zoneinfo import ZoneInfo
 
 from hgraph_oms.event_log import LoggedEvent
 from hgraph_oms.model import FillOrder, OrderResponse, OrderSnapshot
+from hgraph_oms.products import (
+    DEFAULT_PRODUCTS,
+    ProductSpec,
+    find_product,
+    parse_delivery_period,
+    priced_quantity,
+    quantity_terms,
+)
 from hgraph_oms.state_machine import apply_message
 
 __all__ = (
@@ -35,9 +40,6 @@ __all__ = (
     "tickets_from_events",
     "parse_delivery_period",
     "find_product",
-    "QuantityTerms",
-    "quantity_terms",
-    "priced_quantity",
     "ticket_to_trade_data",
 )
 
@@ -68,76 +70,6 @@ class TradeTicket:
     book: str = ""
     trader: str = ""
     executed_at: datetime | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class ProductSpec:
-    """Reference data that turns an order's instrument name into a bookable product.
-
-    :param pricing_instrument: Key into the booking pipeline's instrument mappings (e.g. ``outright``).
-    :param commodity_reference: The floating price index the swap settles against.
-    :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
-    :param aliases: Other names traders use for exactly this product, for reading messages.
-    :param tickers: Futures roots for it, so that ``NG`` lets ``NGG27`` be read as February 2027.
-    :param timezone: Where the commodity is delivered, as an IANA name.  A month in which the clocks change
-        there has an hour more or less of delivery.
-    """
-
-    name: str
-    pricing_instrument: str
-    commodity_reference: str
-    currency: str
-    price_unit: str = ""
-    asset: str = ""
-    aliases: tuple[str, ...] = ()
-    tickers: tuple[str, ...] = ()
-    timezone: str = "UTC"
-
-
-# Demo reference data.  A deployment replaces this with its own product master.
-DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
-    ProductSpec(
-        name="Henry Hub Natural Gas",
-        pricing_instrument="outright",
-        commodity_reference="NATURAL GAS-HENRY HUB-NYMEX",
-        currency="USD",
-        price_unit="MMBtu",
-        asset="NaturalGas",
-        aliases=("Henry Hub", "Henry Hub gas", "HH", "HH gas"),
-        tickers=("NG", "HH"),
-    ),
-    ProductSpec(
-        name="WTI Crude Oil",
-        pricing_instrument="outright",
-        commodity_reference="OIL-WTI-NYMEX",
-        currency="USD",
-        price_unit="bbl",
-        asset="Oil",
-        aliases=("WTI", "WTI crude"),
-        tickers=("CL", "WTI"),
-    ),
-    ProductSpec(
-        name="TTF Natural Gas",
-        pricing_instrument="outright",
-        commodity_reference="NATURAL GAS-TTF-ICE ENDEX",
-        currency="EUR",
-        price_unit="MWh",
-        asset="NaturalGas",
-        aliases=("TTF", "TTF gas"),
-        tickers=("TTF", "TFM"),
-        timezone="Europe/Amsterdam",
-    ),
-    ProductSpec(
-        name="PJM Western Hub Power",
-        pricing_instrument="outright",
-        commodity_reference="ELECTRICITY-PJM-WESTERN HUB-REAL TIME",
-        currency="USD",
-        price_unit="MWh",
-        asset="Electricity",
-        aliases=("PJM Western Hub", "PJM West", "PJM West power", "PJM-W"),
-        timezone="America/New_York",
-    ),
-)
 
 
 # ---------------------------------------------------------------------------
@@ -200,135 +132,6 @@ def tickets_from_events(events: Iterable[LoggedEvent | tuple]) -> tuple[TradeTic
 
 
 # ---------------------------------------------------------------------------
-# Tickets -> booking pipeline input
-# ---------------------------------------------------------------------------
-
-_MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
-_MONTHS.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
-
-_MONTH_YEAR = re.compile(r"^([A-Za-z]+)[\s-]+(\d{4})$")
-_ISO_MONTH = re.compile(r"^(\d{4})-(\d{2})$")
-_QUARTER = re.compile(r"^Q([1-4])[\s-]+(\d{4})$", re.IGNORECASE)
-_YEAR = re.compile(r"^(?:Cal(?:endar)?[\s-]*)?(\d{4})$", re.IGNORECASE)
-
-
-def _month_range(year: int, first_month: int, last_month: int) -> tuple[date, date]:
-    return date(year, first_month, 1), date(year, last_month, calendar.monthrange(year, last_month)[1])
-
-
-def parse_delivery_period(text: str) -> tuple[date, date]:
-    """Return the first and last day of a delivery period.
-
-    Understands a month (``January 2027``, ``Jan 2027``, ``2027-01``), a quarter (``Q3 2026``)
-    and a calendar year (``Cal 2027``, ``2027``).
-
-    :raises ValueError: If the period is empty or not in one of those forms.
-    """
-    period = text.strip()
-    if not period:
-        raise ValueError("Delivery period is required to book a trade")
-
-    if match := _MONTH_YEAR.match(period):
-        month = _MONTHS.get(match.group(1).lower())
-        if month:
-            return _month_range(int(match.group(2)), month, month)
-    if match := _ISO_MONTH.match(period):
-        month = int(match.group(2))
-        if 1 <= month <= 12:
-            return _month_range(int(match.group(1)), month, month)
-    if match := _QUARTER.match(period):
-        last_month = int(match.group(1)) * 3
-        return _month_range(int(match.group(2)), last_month - 2, last_month)
-    if match := _YEAR.match(period):
-        return _month_range(int(match.group(1)), 1, 12)
-
-    raise ValueError(f"Delivery period '{text}' is not understood (use e.g. 'January 2027', 'Q3 2026', 'Cal 2027')")
-
-
-def find_product(instrument: str, products: Iterable[ProductSpec] = DEFAULT_PRODUCTS) -> ProductSpec:
-    """Return the product an order's instrument name refers to (case-insensitive).
-
-    :raises ValueError: If no product has that name.
-    """
-    wanted = instrument.strip().lower()
-    for product in products:
-        if product.name.lower() == wanted:
-            return product
-    raise ValueError(f"Instrument '{instrument}' is not in the product reference data")
-
-
-# ---------------------------------------------------------------------------
-# Quantities
-# ---------------------------------------------------------------------------
-
-# Spellings of the units that products are priced in
-_UNIT_NAMES = {
-    **dict.fromkeys(("mmbtu", "mmbtus", "dth", "dekatherm", "dekatherms"), "MMBtu"),
-    **dict.fromkeys(("mwh", "mwhs"), "MWh"),
-    **dict.fromkeys(("bbl", "bbls", "barrel", "barrels"), "bbl"),
-}
-
-# How often a quantity is delivered, in FpML's terms
-TERM = "Term"  # once: it is the whole amount
-PER_DAY = "PerCalendarDay"
-PER_HOUR = "PerHour"
-
-
-@dataclass(frozen=True, kw_only=True)
-class QuantityTerms:
-    """What an order's unit means: 10 ``MMBtu/day`` is 10 ``MMBtu`` delivered ``PerCalendarDay``."""
-
-    unit: str
-    frequency: str
-
-
-def quantity_terms(unit: str, product: ProductSpec) -> QuantityTerms:
-    """Return what a unit means for a product.
-
-    A volume (``MMBtu``, ``MWh``, ``bbl``) is the total.  ``MW`` is a rate: it is delivered every hour
-    of the period, counted round the clock because an order does not say peak or off-peak.  A volume per
-    day (``MMBtu/day``) is delivered every day of the period.
-
-    :raises ValueError: If the unit does not fit the product.
-    """
-    name = unit.lower().replace(" ", "")
-    if _UNIT_NAMES.get(name) == product.price_unit:
-        return QuantityTerms(unit=product.price_unit, frequency=TERM)
-    if name == "mw" and product.price_unit == "MWh":
-        return QuantityTerms(unit="MW", frequency=PER_HOUR)
-    volume, _, per = name.partition("/")
-    if per in ("day", "d") and _UNIT_NAMES.get(volume) == product.price_unit:
-        return QuantityTerms(unit=product.price_unit, frequency=PER_DAY)
-
-    usable = f"{product.price_unit}, {product.price_unit}/day" + (" or MW" if product.price_unit == "MWh" else "")
-    problem = f"unit '{unit}' cannot be used" if name else "a unit is needed"
-    raise ValueError(f"{problem} for {product.name} (use {usable})")
-
-
-@lru_cache(maxsize=1024)
-def _deliveries(delivery_period: str, frequency: str, zone: str) -> float:
-    """How many times a quantity is delivered. Cached: every open order is valued again on each credit check."""
-    start, end = parse_delivery_period(delivery_period)
-    if frequency == PER_DAY:
-        return (end - start).days + 1
-    local = ZoneInfo(zone)
-    first = datetime.combine(start, time(), local).astimezone(timezone.utc)
-    last = datetime.combine(end + timedelta(days=1), time(), local).astimezone(timezone.utc)
-    return (last - first) / timedelta(hours=1)
-
-
-def priced_quantity(quantity: float, unit: str, delivery_period: str, product: ProductSpec) -> float:
-    """Return the total quantity over the delivery period, in the unit the product is priced in.
-
-    :raises ValueError: If the unit does not fit the product or the delivery period is not understood.
-    """
-    terms = quantity_terms(unit, product)
-    if terms.frequency == TERM:
-        return quantity
-    return quantity * _deliveries(delivery_period, terms.frequency, product.timezone)
-
-
-# ---------------------------------------------------------------------------
 # Tickets -> trade data
 # ---------------------------------------------------------------------------
 
@@ -367,7 +170,7 @@ def ticket_to_trade_data(
     leg_quantity: dict[str, Any] = {
         "quantityUnit": terms.unit,
         "quantityFrequency": terms.frequency,
-        "quantity": ticket.quantity,
+        "quantity": ticket.quantity * terms.size,
         "totalNotionalQuantity": priced_quantity(ticket.quantity, ticket.unit, ticket.delivery_period, product),
         "totalNotionalQuantityUnit": product.price_unit,
     }

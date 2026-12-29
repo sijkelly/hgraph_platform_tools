@@ -28,6 +28,8 @@ def test_labelled_messages(case):
         ("buy 50k HH Feb 27 @ 3.42 from ACME", ("Buy", "50000", "MMBtu", _GAS, "February 2027", "3.42", "ACME")),
         ("Buy 10 lots NGG7 at 3.45", ("Buy", "10", "lots", _GAS, "February 2027", "3.45", "")),
         ("sell 5000 bbl CLH27 @ 71.20 to GLOBEX", ("Sell", "5000", "bbl", _OIL, "March 2027", "71.20", "GLOBEX")),
+        ("sell 50k HH Feb 27 @ -0.42", ("Sell", "50000", "MMBtu", _GAS, "February 2027", "-0.42", "")),
+        ("sell 50k HH Feb 27 at -$1.05", ("Sell", "50000", "MMBtu", _GAS, "February 2027", "-1.05", "")),
         ("buy TTF 5000 MWh Jan 2027 at 31 eur", ("Buy", "5000", "MWh", _TTF, "January 2027", "31", "")),
         ("buy 10 MW PJM West Q3 27 48/MWh", ("Buy", "10", "MW", _POWER, "Q3 2027", "48", "")),
         ("buy 50k HH may 27 at market", ("Buy", "50000", "MMBtu", _GAS, "May 2027", "", "")),
@@ -73,7 +75,7 @@ def test_plain_orders_are_read_without_doubt(text, expected):
         "buy 50 HH Feb 27 @ 3.42",
         "buy 1.5m HH Feb 27 @ 3.42",
         "buy 50.000 mmbtu HH Feb 27 @ 3.42",
-        "buy 50k HH Feb 27 @ -0.42",
+        "buy 50k HH Feb 27 -0.42",  # a dash or a minus sign
         "buy 50k HH Feb 27 @ 3.42/3.45",
         "buy 50k HH Feb 27 around 3.42",
         "buy TTF 5000 MWh Jan 2027 at $31",

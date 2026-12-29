@@ -72,7 +72,7 @@ def test_gas_order_goes_from_message_to_trade(api, tmp_path):
 def test_unclear_message_goes_to_a_person_and_drafts_nothing(api):
     status, reasons = _send(_stage(api), "unclear")
     assert status == "handed_over"
-    assert any("lots" in reason for reason in reasons) and any("no price" in reason for reason in reasons)
+    assert any("no price" in reason for reason in reasons)
     assert api.get("/api/v1/proposals").json() == []
 
 

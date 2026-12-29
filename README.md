@@ -28,8 +28,8 @@ notification pipelines for commodity and financial trade processing.
 - **Fills become trades** — Each fill is a trade ticket that is mapped by the booking pipeline and written to
   `booked_trades/` (override with `TRADE_OUTPUT_DIR`). The outcome is recorded per trade, a failure keeps its
   reason, and any fill not yet booked is booked on restart. `GET /api/v1/trades` and
-  `GET /api/v1/orders/{id}/trades` show the status. Instrument names are resolved through demo product
-  reference data in `hgraph_oms/trades.py`.
+  `GET /api/v1/orders/{id}/trades` show the status. Instrument names are resolved through the
+  [product list](#products).
 - **Delivery to the ETRM over Kafka** — Set `TRADE_KAFKA_TOPIC` (brokers from `KAFKA_BOOTSTRAP_SERVERS`) and
   each booked trade is published to that topic, keyed by trade ID, from a background thread. A trade stays
   `Pending` and is retried until the broker acknowledges it. Trades left waiting when the API stops are sent when
@@ -39,7 +39,7 @@ notification pipelines for commodity and financial trade processing.
   hold up the others: it stays `Pending` with `delivery_detail` starting "Cannot be sent", and is tried again
   every minute or so until someone puts it right.
 - **What a trade message says** — Who trades, the portfolio and the book are in `tradeHeader`. Each leg gives the
-  quantity as traded and how often it is delivered (`Term` for a volume, `PerCalendarDay`, or `PerHour` for `MW`),
+  quantity as traded and how often it is delivered (`Term` for a volume, `PerCalendarDay`, `PerMonth`, or `PerHour` for `MW`),
   then `totalNotionalQuantity` over the whole period in `totalNotionalQuantityUnit`, the unit the price is per.
   Prices can be negative. Hours are counted round the clock where the product is delivered.
 - **Checking a trade message** — `messageFooter.checksum` is the SHA-256 of the rest of the message, written as
@@ -56,8 +56,9 @@ refused with the reason, and recorded as `Rejected`.
   together, not netted.
 - **What an order is worth** — Quantity x price over the whole delivery period. `MW` is multiplied by every
   hour of the period (round the clock, because an order does not say peak or off-peak; a month in which the
-  clocks change has an hour more or less), and `MMBtu/day` by every day. The unit must fit the product: lots and contracts are refused because their size is not in the
-  product data. Products are listed in `hgraph_oms/trades.py`; an order for any other instrument is refused.
+  clocks change has an hour more or less), and `MMBtu/day` by every day. The unit must fit
+  the product. Lots are multiplied up if the product says how big a lot is, and refused if not. An order for an
+  instrument that is not in the [product list](#products) is refused.
 - **Which limit** — `Total` if there is one, otherwise `Bilateral`. Both must be active and within their dates
   if both exist. `Cleared`, `Intraday` and `Settlement` limits are not used.
 - **When** — On entry, on every amendment that makes the order bigger, and again when the order is accepted, so
@@ -116,7 +117,7 @@ already seen.
 - **Rules first** — `hgraph_api/services/order_rules.py` reads ordinary trader shorthand ("buy 50k HH Feb 27 @ 3.42
   from ACME", `NGG27`) without AI. It must account for every word: anything it does not recognise is a doubt, and
   only a message with doubts goes to a model. With no model, the doubts are shown as warnings instead. Product
-  nicknames and futures roots are `aliases` and `tickers` on each `ProductSpec` in `hgraph_oms/trades.py`.
+  nicknames and futures roots are `aliases` and `tickers` on each product in the [product list](#products).
 - **Any model, or none** — `AI_PROVIDER`, `AI_MODEL`, `AI_BASE_URL` and `AI_API_KEY` choose the model: ChatGPT,
   Gemini, Claude, or an open-source model on your own server (see `.env.example`). With no provider set, no AI
   is used and nothing is sent. `hgraph_api/services/language_model.py` is the only code that knows about vendors.
@@ -131,6 +132,39 @@ already seen.
   tools to read orders, trades, counterparties, credit and products and to draft proposals. There is no tool
   that submits, amends, fills or cancels an order. The agent's user needs the `AI Agent` role
   (`hgraph-tools entitlements update ai-agent "AI Agent"`), and the tools do not work without it.
+
+### Products
+Set `PRODUCTS_FILE` to a JSON file listing what the desk trades. Without it, four demo products are used.
+`hgraph-tools products` prints the list in use, which is a starting point for your own, and
+`hgraph-tools products --file products.json` checks one. The API reads the file when it starts, and does not
+start with a mistake in it. `GET /api/v1/products` shows the list to the screens and to AI agents.
+
+```json
+[
+  {
+    "name": "Henry Hub Natural Gas",
+    "commodity_reference": "NATURAL GAS-HENRY HUB-NYMEX",
+    "currency": "USD",
+    "price_unit": "MMBtu",
+    "asset": "NaturalGas",
+    "aliases": ["Henry Hub", "HH"],
+    "tickers": ["NG"],
+    "timezone": "America/Chicago",
+    "lot_size": 10000,
+    "lot_unit": "MMBtu/month"
+  }
+]
+```
+
+- The first four fields are required. An order can use an alias, and is recorded under the product's name.
+- **Lots** — `lot_unit` is the price unit, the price unit `/day` or `/month`, or `MW` for a product priced in
+  MWh. With `MMBtu/month`, 10 lots of a quarter are 300,000 MMBtu. The demo sizes are those of the main futures
+  contracts (NYMEX `NG` and `CL`, ICE Endex TTF). Other contracts on the same product differ, so set the size
+  your desk means.
+- **Time zone** — Where the product is delivered, for counting the hours of a `MW` quantity.
+- **Changing the list** — Keep a product while any order or recent fill uses it. Without it those cannot be
+  valued, and new orders for the same counterparty are refused.
+- Everything still books as a fixed-for-floating swap on `commodity_reference`.
 
 ### Database
 - **SQLite by default** — With nothing configured, each store is a SQLite file in the API's database
@@ -338,6 +372,9 @@ hgraph-tools notify --file trade.json
 
 # Parse FpML XSD schema
 hgraph-tools parse-xsd --xsd path/to/fpml.xsd --output output.json
+
+# Check a product list
+hgraph-tools products --file products.json
 
 # OMS API (REST + WebSocket) for the hgraph_oms_ui front end
 hgraph-tools serve --port 8000 --db-dir ./data/

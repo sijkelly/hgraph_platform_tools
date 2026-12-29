@@ -3,7 +3,8 @@ The deployment's credit rules, read from its settings.
 
 ``CREDIT_OVERRIDE_APPROVALS``, ``CREDIT_LIMIT_EXTENSIONS``, ``CREDIT_REFERENCE_PRICES``, ``CREDIT_MARKET_ORDER_BUFFER`` and
 ``CREDIT_FX_RATES`` are described in ``.env.example``.  Reference prices and exchange rates are
-fixed values that someone must keep up to date; there is no market data feed behind them.
+fixed values that someone must keep up to date; there is no market data feed behind them.  The
+products that orders are valued and booked as come from ``PRODUCTS_FILE``.
 """
 
 import math
@@ -11,7 +12,7 @@ import os
 
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.pre_trade import OVERRIDE_ACTIONS
-from hgraph_oms.trades import find_product
+from hgraph_oms.products import find_product, products_from_settings
 
 __all__ = ("credit_rules_from_settings",)
 
@@ -57,10 +58,14 @@ def credit_rules_from_settings() -> CreditRules:
     if extensions not in ("", "true", "false"):
         raise RuntimeError(f"CREDIT_LIMIT_EXTENSIONS must be true or false, got '{extensions}'")
 
+    try:
+        products = products_from_settings()
+    except ValueError as exc:
+        raise RuntimeError(f"PRODUCTS_FILE: {exc}") from None
     prices = _pairs("CREDIT_REFERENCE_PRICES")
     for instrument, _price in prices:
         try:
-            find_product(instrument)
+            find_product(instrument, products)
         except ValueError as exc:
             raise RuntimeError(f"CREDIT_REFERENCE_PRICES: {exc}") from None
 
@@ -76,6 +81,7 @@ def credit_rules_from_settings() -> CreditRules:
     return CreditRules(
         override_approvals=approvals,
         limit_extensions=extensions == "true",
+        products=products,
         reference_prices=prices,
         market_order_buffer=(
             _number("CREDIT_MARKET_ORDER_BUFFER", buffer, allow_zero=True) if buffer else defaults.market_order_buffer
