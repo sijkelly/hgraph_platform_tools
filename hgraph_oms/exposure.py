@@ -36,6 +36,8 @@ class CreditRules:
     :param override_approvals: The approvals that together let an order go ahead for a counterparty with
         no credit limit, for example ``("compliance", "credit", "senior_management")``.  Empty, the
         default, means there are no overrides: such an order is refused.
+    :param limit_extensions: Hold an order the limit has no room for, so that the desk can ask credit to
+        raise it.  ``False``, the default, refuses the order.
     :param reference_prices: ``(instrument, price)`` pairs used to value market orders.  A market
         order for an instrument that is not listed is refused.
     :param market_order_buffer: Added to the reference price, as a fraction, because a market order
@@ -44,6 +46,7 @@ class CreditRules:
     """
 
     override_approvals: tuple[str, ...] = ()
+    limit_extensions: bool = False
     products: tuple[ProductSpec, ...] = DEFAULT_PRODUCTS
     reference_prices: tuple[tuple[str, float], ...] = ()
     market_order_buffer: float = 0.2

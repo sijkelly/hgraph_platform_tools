@@ -1,21 +1,23 @@
-"""Credit override endpoints: approvers decide whether an order goes ahead without a credit limit.
+"""Credit override and limit extension endpoints, for orders the credit limit does not cover.
 
-Overrides are off unless ``CREDIT_OVERRIDE_APPROVALS`` is set.  Each approval needs its own role, which
-is checked whether or not entitlements are enforced elsewhere.
+An override lets an order go ahead with no credit limit, once every approval has been given.  A limit
+extension asks credit to raise the limit instead; the order goes ahead once the credit system has.  Both are
+off unless the deployment switches them on.  Approvers need their own role, which is checked whether or not
+entitlements are enforced elsewhere.
 """
 
 from fastapi import APIRouter, Request
 
-from hgraph_api.routers.orders import decide_override
+from hgraph_api.routers.orders import apply_credit_message
 from hgraph_api.schemas.orders import (
     ApproveOverrideRequest,
-    DeclineOverrideRequest,
+    CreditMessageResponse,
+    CreditReasonRequest,
     OrderResponse,
-    OverrideReportResponse,
     OverridesResponse,
 )
 from hgraph_api.services.order_engine import get_order_engine
-from hgraph_oms.model import ApproveCredit, DeclineCredit
+from hgraph_oms.model import ApproveCredit, DecideCreditExtension, DeclineCredit, RequestCreditExtension
 
 __all__ = ("router",)
 
@@ -29,12 +31,13 @@ def _user_id(request: Request) -> str:
 
 @router.get("", response_model=OverridesResponse)
 def get_overrides(request: Request) -> OverridesResponse:
-    """Return the approvals an override needs, and each override with whether the credit system has it."""
-    engine = get_order_engine(request.app)
-    reports = request.app.state.override_reports.reports()
+    """Return what is switched on, and each message to credit with whether it has been delivered."""
+    rules = get_order_engine(request.app).credit_rules
+    messages = request.app.state.credit_messages.messages()
     return OverridesResponse(
-        required_approvals=list(engine.credit_rules.override_approvals),
-        reports=[OverrideReportResponse(**vars(r)) for r in reports],
+        required_approvals=list(rules.override_approvals),
+        limit_extensions=rules.limit_extensions,
+        messages=[CreditMessageResponse(**vars(m)) for m in messages],
     )
 
 
@@ -44,12 +47,36 @@ def approve_override(order_id: str, request_body: ApproveOverrideRequest, reques
     message = ApproveCredit(
         order_id=order_id, user_id=_user_id(request), approval=request_body.approval, reason=request_body.reason
     )
-    return decide_override(request, message)
+    return apply_credit_message(request, message)
 
 
 @router.post("/{order_id}/decline", response_model=OrderResponse)
-def decline_override(order_id: str, request_body: DeclineOverrideRequest, request: Request) -> OrderResponse:
+def decline_override(order_id: str, request_body: CreditReasonRequest, request: Request) -> OrderResponse:
     """Refuse the override, which rejects the order. Any one approver can do this."""
-    return decide_override(
-        request, DeclineCredit(order_id=order_id, user_id=_user_id(request), reason=request_body.reason)
+    message = DeclineCredit(order_id=order_id, user_id=_user_id(request), reason=request_body.reason)
+    return apply_credit_message(request, message)
+
+
+@router.post("/{order_id}/request-extension", response_model=OrderResponse)
+def request_extension(order_id: str, request_body: CreditReasonRequest, request: Request) -> OrderResponse:
+    """Ask credit to raise the counterparty's limit to what this order needs."""
+    message = RequestCreditExtension(order_id=order_id, user_id=_user_id(request), reason=request_body.reason)
+    return apply_credit_message(request, message)
+
+
+@router.post("/{order_id}/approve-extension", response_model=OrderResponse)
+def approve_extension(order_id: str, request_body: CreditReasonRequest, request: Request) -> OrderResponse:
+    """Agree to the higher limit. The order can be accepted once the credit system has raised it."""
+    message = DecideCreditExtension(
+        order_id=order_id, user_id=_user_id(request), approved=True, reason=request_body.reason
     )
+    return apply_credit_message(request, message)
+
+
+@router.post("/{order_id}/decline-extension", response_model=OrderResponse)
+def decline_extension(order_id: str, request_body: CreditReasonRequest, request: Request) -> OrderResponse:
+    """Refuse the higher limit, which rejects the order."""
+    message = DecideCreditExtension(
+        order_id=order_id, user_id=_user_id(request), approved=False, reason=request_body.reason
+    )
+    return apply_credit_message(request, message)

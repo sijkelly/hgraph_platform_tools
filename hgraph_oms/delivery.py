@@ -1,16 +1,16 @@
 """
-Delivers booked trades to the ETRM, and credit overrides to the credit system, at least once.
+Delivers booked trades to the ETRM, and credit messages to the credit system and officer, at least once.
 
 The stored records are the outbox: a booked trade stays undelivered until the
-downstream system acknowledges it, and so does an override report.  A publisher
+downstream system acknowledges it, and so does a message about credit.  A publisher
 works through the undelivered records on a background thread, oldest first, so a slow or
 unavailable broker never holds up the order engine.  A failed send is retried
 with a growing delay, and because the outbox is on disk, records still pending
 when the process stops are delivered after the next start.
 
 Delivery is at-least-once: a message can be sent twice if the process stops
-between the broker's acknowledgement and recording it.  Every message is keyed
-by its trade or order ID so the consumer can discard a repeat.
+between the broker's acknowledgement and recording it.  Every trade is keyed
+by its trade ID, and every credit message carries a ``message_id``, so the consumer can discard a repeat.
 """
 
 import json
@@ -20,9 +20,9 @@ from functools import partial
 from typing import Any, Callable, Iterable
 
 from hgraph_oms.booking import TradeBooker
-from hgraph_oms.credit_overrides import OverrideReportStore
+from hgraph_oms.credit_messages import CreditMessageStore
 
-__all__ = ("TradeSender", "TradePublisher", "OverridePublisher", "kafka_trade_sender")
+__all__ = ("TradeSender", "TradePublisher", "CreditMessagePublisher", "kafka_trade_sender")
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +85,10 @@ class _OutboxPublisher:
         """Tell the publisher there may be new records to deliver. Safe to call from any thread."""
         self._wake.set()
 
+    def _message_key(self, key: str) -> str:
+        """The key a record's message is sent under; its own key unless overridden."""
+        return key
+
     def _undelivered(self) -> Iterable[tuple[str, Callable[[], dict[str, Any]]]]:
         """The key of each undelivered record, oldest first, and a function that loads its message."""
         raise NotImplementedError
@@ -103,7 +107,7 @@ class _OutboxPublisher:
             if self._stopping.is_set():
                 return False
             try:
-                self._send(self.topic, key, load())
+                self._send(self.topic, self._message_key(key), load())
             except Exception as exc:
                 logger.error("%s %s was not delivered to '%s': %s", self.record_name, key, self.topic, exc)
                 self._record(key, sent=False, detail=str(exc))
@@ -148,21 +152,31 @@ class TradePublisher(_OutboxPublisher):
         self.booker.record_delivery(key, sent=sent, detail=detail)
 
 
-class OverridePublisher(_OutboxPublisher):
-    """Sends credit override reports to the credit system. ``options`` are the retry settings."""
+class CreditMessagePublisher(_OutboxPublisher):
+    """Sends one recipient's credit messages: to a topic for the credit system, by email for the officer.
 
-    record_name = "Credit override"
+    Messages are sent under their order's ID, so that those about one order stay in sequence.
 
-    def __init__(self, store: OverrideReportStore, topic: str, send: TradeSender, **options: float):
+    :param topic: Where ``send`` sends to: a Kafka topic or email addresses.
+    :param options: The retry settings.
+    """
+
+    record_name = "Credit message"
+
+    def __init__(self, store: CreditMessageStore, recipient: str, topic: str, send: TradeSender, **options: float):
         super().__init__(topic, send, **options)
         self.store = store
+        self.recipient = recipient
+
+    def _message_key(self, key: str) -> str:
+        return key.rpartition("-")[0]  # a message ID is the order ID and version
 
     def _undelivered(self) -> Iterable[tuple[str, Callable[[], dict[str, Any]]]]:
-        for report in self.store.reports(undelivered=True):
-            yield report.order_id, partial(dict, report.message)
+        for message in self.store.messages(undelivered_to=self.recipient):
+            yield message.message_id, partial(dict, message.message)
 
     def _record(self, key: str, *, sent: bool, detail: str) -> None:
-        self.store.record_delivery(key, sent=sent, detail=detail)
+        self.store.record_delivery(key, self.recipient, sent=sent, detail=detail)
 
 
 def _read_json(path: str) -> dict[str, Any]:

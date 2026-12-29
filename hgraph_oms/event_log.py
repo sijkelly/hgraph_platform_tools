@@ -18,7 +18,9 @@ from hgraph_oms.model import (
     AmendOrder,
     ApproveCredit,
     CancelOrder,
+    DecideCreditExtension,
     DeclineCredit,
+    ExtensionTerms,
     FillOrder,
     NewOrder,
     OrderDetails,
@@ -26,6 +28,7 @@ from hgraph_oms.model import (
     OrderResponse,
     OrderSnapshot,
     RejectOrder,
+    RequestCreditExtension,
 )
 from hgraph_oms.state_machine import apply_message
 
@@ -60,6 +63,8 @@ _MESSAGE_TYPES: dict[str, type[OrderMessage]] = {
         FillOrder,
         ApproveCredit,
         DeclineCredit,
+        RequestCreditExtension,
+        DecideCreditExtension,
     )
 }
 
@@ -110,6 +115,8 @@ def message_from_dict(data: dict[str, Any]) -> OrderMessage:
         raise ValueError(f"Unknown message type: {type_name!r}")
     if "details" in fields:
         fields["details"] = OrderDetails(**fields["details"])
+    if fields.get("terms"):
+        fields["terms"] = ExtensionTerms(**fields["terms"])
     return cls(**fields)
 
 

@@ -176,8 +176,8 @@ hgraph_platform_tools/
 │   ├── proposals.py                    # Orders drafted by an agent, awaiting a person's decision
 │   ├── trades.py                       # Fills -> trade tickets -> booking pipeline input (pure)
 │   ├── booking.py                      # TradeBooker: books tickets, records the outcome
-│   ├── credit_overrides.py             # Reports of credit overrides, for the credit system
-│   ├── delivery.py                     # Sends booked trades and override reports to Kafka, with retry
+│   ├── credit_messages.py              # Overrides and limit extensions, as messages for credit
+│   ├── delivery.py                     # Sends booked trades and credit messages, with retry
 │   ├── engine_graph.py                 # hgraph wiring for the real-time engine
 │   └── engine.py                       # OrderEngine: runs the graph on a thread
 ├── hgraph_oap_adapter/                 # hg_oap domain objects <-> pipeline dicts and stores

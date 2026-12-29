@@ -23,7 +23,7 @@ _ROLES = {
 }
 _ALL = "compliance,credit,senior_management"
 _APPROVERS = {"compliance": "compliance1", "credit": "credit1", "senior_management": "senior1"}
-_TOPIC = "credit.override"
+_TOPIC = "credit.messages"
 
 
 class _CreditSystem:
@@ -54,7 +54,7 @@ def start(tmp_path, monkeypatch, oms_db, credit_system):
     for module in ("example_code", "checker"):
         monkeypatch.setattr(f"hgraph_entitlements.{module}.get_user_role", lambda conn, user_id: _ROLES.get(user_id))
     monkeypatch.setenv("ENTITLEMENTS_DB_PATH", str(tmp_path / "entitlements.db"))
-    monkeypatch.setenv("CREDIT_OVERRIDE_KAFKA_TOPIC", _TOPIC)
+    monkeypatch.setenv("CREDIT_SYSTEM_KAFKA_TOPIC", _TOPIC)
     init_party_db(oms_db)
     upsert_legal_entity(
         oms_db, LegalEntity(symbol="NOLIMIT", name="No Limit Ltd", classification=PartyClassification.SWAP_DEALER)
@@ -66,7 +66,7 @@ def start(tmp_path, monkeypatch, oms_db, credit_system):
         app.state.db_dir = str(tmp_path)
         app.state.database_url = oms_db
         app.state.enforce_entitlements = enforce
-        app.state.override_sender = credit_system.send
+        app.state.credit_sender = credit_system.send
         return TestClient(app)
 
     return _start
@@ -127,7 +127,11 @@ def test_overrides_are_off_by_default(start, enforce):
         (order,) = api.get("/api/v1/orders", headers=_as("trader1")).json()
         assert (order["status"], order["credit_hold"]) == ("Rejected", "")
         _refused(_approve(api, order["order_id"], "credit"), "Credit overrides are switched off", 409)
-        assert api.get("/api/v1/overrides", headers=_as("trader1")).json() == {"required_approvals": [], "reports": []}
+        assert api.get("/api/v1/overrides", headers=_as("trader1")).json() == {
+            "required_approvals": [],
+            "limit_extensions": False,
+            "messages": [],
+        }
 
 
 def test_order_waits_for_every_approval_and_is_then_reported(start, credit_system):
@@ -205,7 +209,7 @@ def test_the_credit_system_has_the_last_word_on_an_approved_order(start, oms_db,
         # A limit has arrived since: it decides, and the approvals do not count against it
         grant_credit(oms_db, "NOLIMIT", 5_000.0)
         _refused(_accept(api, order_id), "would breach credit limit", 422)
-        _refused(_approve(api, other, "credit"), "Credit limit exceeded", 422)
+        _refused(_approve(api, other, "credit"), "the counterparty has a credit limit", 409)
         grant_credit(oms_db, "NOLIMIT", 1_000_000.0, status=CreditStatus.SUSPENDED)
         _refused(_accept(api, order_id), "not active", 422)
 
@@ -213,7 +217,7 @@ def test_the_credit_system_has_the_last_word_on_an_approved_order(start, oms_db,
         grant_credit(oms_db, "NOLIMIT", 1_000_000.0)
         accepted = _accept(api, order_id).json()
         assert (accepted["status"], accepted["credit_override"]) == ("Working", False)
-        assert api.get("/api/v1/overrides", headers=_as("trader1")).json()["reports"] == []
+        assert api.get("/api/v1/overrides", headers=_as("trader1")).json()["messages"] == []
     assert credit_system.received == []
 
 
@@ -251,7 +255,7 @@ def test_approvals_and_reports_survive_a_restart(start, credit_system):
         assert _accept(api, order_id).status_code == 200  # a broker outage does not hold up the order
         assert credit_system.tried.wait(5)
         before = {o["order_id"]: o for o in api.get("/api/v1/orders", headers=_as("trader1")).json()}
-        (report,) = api.get("/api/v1/overrides", headers=_as("trader1")).json()["reports"]
+        (report,) = api.get("/api/v1/overrides", headers=_as("trader1")).json()["messages"]
         assert (report["order_id"], report["status"]) == (order_id, "Pending")
 
     # Switched off now: what is owed to the credit system still goes, and nothing more is let through
@@ -265,13 +269,13 @@ def test_approvals_and_reports_survive_a_restart(start, credit_system):
     with start():
         pass
     with start() as api:
-        (report,) = api.get("/api/v1/overrides", headers=_as("trader1")).json()["reports"]
+        (report,) = api.get("/api/v1/overrides", headers=_as("trader1")).json()["messages"]
     assert (report["status"], len(credit_system.received)) == ("Sent", 1)
 
 
 def test_an_override_missed_by_the_report_store_is_reported_after_a_restart(start, credit_system, monkeypatch):
     with monkeypatch.context() as broken:
-        broken.setattr("hgraph_oms.credit_overrides.OverrideReportStore.add", lambda *_: 1 / 0)
+        broken.setattr("hgraph_oms.credit_messages.CreditMessageStore.add", lambda *_: 1 / 0)
         with start() as api:
             order_id = _held(api)
             _approve_all(api, order_id)
@@ -292,6 +296,6 @@ def test_one_approval_can_be_enough_if_configured(start):
 
 
 def test_overrides_need_somewhere_to_report_to(start, monkeypatch):
-    monkeypatch.setenv("CREDIT_OVERRIDE_KAFKA_TOPIC", "")
-    with pytest.raises(RuntimeError, match="CREDIT_OVERRIDE_KAFKA_TOPIC"):
+    monkeypatch.setenv("CREDIT_SYSTEM_KAFKA_TOPIC", "")
+    with pytest.raises(RuntimeError, match="CREDIT_SYSTEM_KAFKA_TOPIC"):
         start()
