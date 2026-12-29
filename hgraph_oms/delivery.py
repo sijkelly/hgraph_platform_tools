@@ -15,7 +15,7 @@ every round, but only later messages under the same key wait for it.
 
 Delivery is at-least-once: a message can be sent twice if the process stops
 between the broker's acknowledgement and recording it.  Every trade is keyed
-by its trade ID, and every credit message carries a ``message_id``, so the consumer can discard a repeat.
+by its trade ID and carries its version, and every credit message carries a ``message_id``, so the consumer can discard a repeat.
 """
 
 import json
@@ -171,10 +171,14 @@ class TradePublisher(_OutboxPublisher):
 
     def _undelivered(self) -> Iterable[tuple[str, Callable[[], dict[str, Any]]]]:
         for booking in self.booker.bookings(undelivered=True):
-            yield booking.trade_id, partial(_read_json, booking.detail)
+            yield f"{booking.trade_id}~v{booking.version}", partial(_read_json, booking.detail)
+
+    def _message_key(self, key: str) -> str:
+        return key.rpartition("~v")[0]  # versions of one trade share a key, so they stay in order
 
     def _record(self, key: str, *, sent: bool, detail: str) -> None:
-        self.booker.record_delivery(key, sent=sent, detail=detail)
+        trade_id, _, version = key.rpartition("~v")
+        self.booker.record_delivery(trade_id, version=int(version), sent=sent, detail=detail)
 
 
 class CreditMessagePublisher(_OutboxPublisher):

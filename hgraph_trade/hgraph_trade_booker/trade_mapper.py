@@ -41,8 +41,8 @@ logger = logging.getLogger(__name__)
 # Map trade types to the entitlements action required
 _ACTION_FOR_TRADE_TYPE: Dict[str, str] = {
     "newTrade": "execute_trade",
-    "amendTrade": "execute_trade",
-    "cancelTrade": "execute_trade",
+    "amendTrade": "correct_trade",
+    "cancelTrade": "correct_trade",
     "settlement": "settle_trade",
     "approval": "approve_trade",
 }

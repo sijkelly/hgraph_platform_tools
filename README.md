@@ -33,11 +33,22 @@ notification pipelines for commodity and financial trade processing.
 - **Delivery to the ETRM over Kafka** — Set `TRADE_KAFKA_TOPIC` (brokers from `KAFKA_BOOTSTRAP_SERVERS`) and
   each booked trade is published to that topic, keyed by trade ID, from a background thread. A trade stays
   `Pending` and is retried until the broker acknowledges it. Trades left waiting when the API stops are sent when
-  it starts again. Delivery is at-least-once, so consumers should ignore a trade ID they have already processed.
+  it starts again. Delivery is at-least-once, so consumers should ignore a trade ID and version they have already
+  processed.
   `GET /api/v1/trades?undelivered=true` lists what is still waiting. While the broker is down, everything waits
   in order. One trade that cannot be sent (its file is missing, or the broker refuses it as too large) does not
   hold up the others: it stays `Pending` with `delivery_detail` starting "Cannot be sent", and is tried again
   every minute or so until someone puts it right.
+- **Correcting and cancelling trades** — `POST /api/v1/trades/{id}/correct` changes a trade's quantity, price,
+  portfolio or book, and `POST /api/v1/trades/{id}/cancel` takes it away; both need a `reason`. Anything else that
+  is wrong (counterparty, product, side, delivery) means cancelling the trade and entering it again. The ETRM gets a
+  message with the same trade ID, the next `version` in `partyTradeIdentifier`, the full terms and a
+  `changeReason`; `messageType` in the message header is `amendTrade` or `cancelTrade` instead of `newTrade`.
+  Versions of one trade are sent in order. A trade that could not be booked goes as a new trade once corrected,
+  and is not sent at all if cancelled. The order follows its trades: cancelling a trade of a `Filled` order opens
+  the order again for that quantity, so cancel the order too if it should not trade. Credit already reported as
+  used is not given back until the credit system reports again.
+  `GET /api/v1/trades/{id}/history` shows every version, who made it and why.
 - **What a trade message says** — Who trades, the portfolio and the book are in `tradeHeader`. Each leg gives the
   quantity as traded and how often it is delivered (`Term` for a volume, `PerCalendarDay`, `PerMonth`, or `PerHour` for `MW`),
   then `totalNotionalQuantity` over the whole period in `totalNotionalQuantityUnit`, the unit the price is per.
@@ -245,6 +256,10 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   like anyone else if they are off.
 - **Entering and filling** — Whoever entered or amended an order cannot fill it, `Super User` included. A desk
   too small to split the two can set `ORDER_ALLOW_SELF_FILL=true`.
+- **Correcting and cancelling trades** — Needs `correct_trade`, which `Trader`, `Trading Manager` and
+  `Super User` have. To let another role do it, add the action to that role in
+  `hgraph_entitlements/example_code.py`. Whoever entered or amended the order cannot do it, unless
+  `ORDER_ALLOW_SELF_FILL=true`. An AI agent never can.
 - **Fill price** — A fill above a Buy order's limit, or below a Sell order's, is refused. If the desk did agree
   to it, amend the order's price first; someone else then records the fill.
 - **On by default** — `API_ENFORCE_ENTITLEMENTS=false` switches role checks off for development. The rules for

@@ -8,6 +8,7 @@ from kafka.errors import KafkaTimeoutError, MessageSizeTooLargeError
 
 from hgraph_oms.booking import PENDING, SENT, TradeBooker
 from hgraph_oms.delivery import TradePublisher, UnsendableMessageError, _OutboxPublisher, kafka_trade_sender
+from tests.hgraph_oms.test_booking import AMENDED
 from tests.hgraph_oms.test_trades import TICKET
 
 TOPIC = "trades.booked"
@@ -217,3 +218,24 @@ def test_kafka_sender_tells_a_bad_message_from_a_bad_broker(monkeypatch, error, 
 
     with pytest.raises(expected):
         kafka_trade_sender("broker:9092")(TOPIC, "ORD-1-F1", {})
+
+
+def test_versions_of_a_trade_are_sent_in_order_under_the_trade_id(oms_db, tmp_path):
+    booker = TradeBooker(oms_db, str(tmp_path / "booked"), internal_party="OURCO")
+    downstream = _Downstream()
+    publisher = TradePublisher(booker, TOPIC, downstream.send)
+    booker.book([TICKET, AMENDED, replace(TICKET, trade_id="ORD-1-F2", fill_id="F2")])
+
+    # The correction must not arrive before the trade it corrects, and does not hold up another trade
+    downstream.refuses = {TICKET.trade_id}
+    assert not publisher.deliver_pending()
+    assert [key for _, key, _ in downstream.received] == ["ORD-1-F2"]
+    assert [b.version for b in booker.bookings(undelivered=True)] == [1, 2]
+
+    downstream.refuses = set()
+    assert publisher.deliver_pending()
+    sent = [
+        (key, m["tradeHeader"]["tradeHeader"]["partyTradeIdentifier"]["version"]) for _, key, m in downstream.received
+    ]
+    assert sent[1:] == [("ORD-1-F1", 1), ("ORD-1-F1", 2)]
+    assert [b.delivery_status for b in booker.history("ORD-1-F1")] == [SENT, SENT]

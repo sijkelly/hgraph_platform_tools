@@ -110,6 +110,22 @@ class FillRequest(BaseModel):
     fill_id: str = ""
 
 
+class CorrectTradeRequest(BaseModel):
+    """What a trade should have been. Leave out whatever was right."""
+
+    quantity: str | None = None
+    price: str | None = None
+    portfolio: str | None = None
+    book: str | None = None
+    reason: str
+
+
+class CancelTradeRequest(BaseModel):
+    """Why a trade is being cancelled."""
+
+    reason: str
+
+
 class CreditApprovalResponse(BaseModel):
     """An approval given for an order's credit override."""
 
@@ -216,7 +232,11 @@ class OrderResponse(BaseModel):
 class TradeBookingResponse(BaseModel):
     """A trade created from one fill, and whether it reached the booking pipeline.
 
-    ``status`` is ``Booked`` or ``Failed``; ``detail`` is the booked file or the reason it failed.
+    ``status`` is ``Booked``, ``Failed``, or ``Not needed`` for a trade cancelled before it could be booked;
+    ``detail`` is the booked file or the reason there is none.
+
+    ``version`` starts at 1 and goes up with each correction and when the trade is cancelled; ``changed_by``
+    and ``change_reason`` say who made this version and why.
 
     ``delivery_status`` is ``Sent`` once the downstream system acknowledged the trade, ``Pending``
     while it is waiting or being retried (``delivery_detail`` then holds the latest error), and
@@ -228,10 +248,16 @@ class TradeBookingResponse(BaseModel):
     fill_id: str
     quantity: str
     price: str
+    portfolio: str = ""
+    book: str = ""
     executed_at: str
     status: str
     detail: str
     updated_at: str
+    version: int = 1
+    cancelled: bool = False
+    changed_by: str = ""
+    change_reason: str = ""
     delivery_status: str = ""
     delivery_attempts: int = 0
     delivery_detail: str = ""

@@ -65,7 +65,11 @@ def create_trade_header(trade_data: Dict[str, Any]) -> Dict[str, Any]:
 
     return {
         "tradeHeader": {
-            "partyTradeIdentifier": {"tradeId": fpml_data.get("tradeId", "")},
+            "partyTradeIdentifier": {
+                "tradeId": fpml_data.get("tradeId", ""),
+                "version": trade_data.get("trade_version", 1),
+            },
+            **({"changeReason": trade_data["change_reason"]} if trade_data.get("change_reason") else {}),
             "tradeDate": fpml_data.get("tradeDate", ""),
             "parties": [{"internalParty": internal_party}, {"externalParty": external_party}],
             "portfolio": {"internalPortfolio": internal_portfolio, "externalPortfolio": external_portfolio},
