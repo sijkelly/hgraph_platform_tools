@@ -187,7 +187,8 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
 - **PostgreSQL** — Set `DATABASE_URL=postgresql://user:password@host:5432/dbname` (and install the `postgres`
   extra) and the order log, trade bookings, proposals, parties, portfolios, credit and entitlements all use
   that database. Tables are created on first use. The Kafka subscribers and `hgraph-tools entitlements` read
-  the same setting, so they write where the API reads. Nothing is migrated from existing SQLite files.
+  the same setting, so they write where the API reads. Existing SQLite data is not picked
+  up by itself: move it with a backup (see [Backing up](docs/backup.md)).
 - **One engine per database** — The order engine holds a PostgreSQL advisory lock on its schema, so a second
   API instance pointed at the same database refuses to process orders (`503`) rather than run a second,
   diverging order book. After a crash the lock is released with the connection and a restart takes over.
@@ -365,6 +366,11 @@ above; otherwise compose starts the API without the database or the broker.
 The image is built for `linux/amd64`, because hgraph publishes Linux wheels for x86-64 only; on Apple Silicon
 it runs under emulation. Other commands run the same way, e.g. `docker run --rm hgraph-oms hgraph-tools --help`.
 
+### Backups
+
+`hgraph-tools backup create` writes the whole deployment to one file while the API runs, and `backup restore` puts it
+back on either kind of database. See [Backing up and restoring a deployment](docs/backup.md).
+
 ### Demo
 
 `scripts/demo/run.sh --fresh` starts a scripted demo with made-up data: the platform, its front end, a Kafka
@@ -393,6 +399,11 @@ hgraph-tools customer setup --file customer.json --check
 hgraph-tools customer setup --file customer.json
 hgraph-tools customer status
 hgraph-tools prices set "Henry Hub" 4.05
+
+# Backing up and restoring a deployment (docs/backup.md)
+hgraph-tools backup create --to backups/ --keep 30
+hgraph-tools backup verify backups/oms-20270104T180000Z.tar.gz
+hgraph-tools backup restore backups/oms-20270104T180000Z.tar.gz
 
 # Static data
 hgraph-tools static-admin --init-db --db-path static_data.db

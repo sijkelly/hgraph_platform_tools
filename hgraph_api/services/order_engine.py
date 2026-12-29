@@ -37,6 +37,7 @@ __all__ = (
     "ORDER_EVENTS_DB",
     "TRADE_BOOKINGS_DB",
     "MARKET_RATES_DB",
+    "CREDIT_MESSAGES_DB",
     "order_db_target",
     "get_order_engine",
     "get_trade_booker",
