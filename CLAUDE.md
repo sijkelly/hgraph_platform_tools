@@ -95,6 +95,7 @@ Tests live in ``tests/`` and mirror the source directory structure:
 | ``hgraph_oms/`` | ``tests/hgraph_oms/`` |
 | ``hgraph_oap_adapter/`` | ``tests/hgraph_oap_adapter/`` |
 | ``hgraph_static_admin/`` | ``tests/hgraph_static_admin/`` |
+| ``scripts/demo/`` | ``tests/scripts/demo/`` |
 
 ```bash
 # Run all tests
@@ -188,6 +189,7 @@ hgraph_platform_tools/
 ├── hgraph_entitlements/                # Role-based access control
 ├── hgraph_notification/                # Email notifications
 ├── hgraph_static_admin/                # Party, portfolio and credit stores + Kafka subscribers
+├── compose.demo.yaml, scripts/demo/    # Scripted demo (scripts/demo/run.sh; see its README)
 ├── scripts/seed_demo_data.py           # Demo data for the API
 ├── scripts/eval_order_parser.py        # Order parser evaluation (cases in evals/order_parser/)
 │
