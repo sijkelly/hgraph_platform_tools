@@ -207,9 +207,10 @@ def seeded_portfolio_db(db_dir):
 
 
 def test_health(client):
+    client.get("/api/v1/orders")  # starts the order engine
     r = client.get("/api/v1/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok"}
+    assert r.json() == {"status": "ok", "checks": {"order_engine": "ok", "database": "ok"}}
 
 
 # ---------------------------------------------------------------------------
@@ -1359,7 +1360,8 @@ def test_the_api_starts_without_the_order_engine_and_keeps_trying(db_dir, monkey
 
     monkeypatch.setattr(app_module, "get_order_engine", _fails_twice)
     with TestClient(app) as c:
-        assert c.get("/api/v1/health").status_code == 200
+        assert c.get("/api/v1/health").status_code == 503
+        assert c.get("/api/v1/health/live").status_code == 200
         deadline = time.monotonic() + 5
         while app.state.order_engine is None and time.monotonic() < deadline:
             time.sleep(0.02)

@@ -1,0 +1,47 @@
+# Alerts for the figures at /metrics. See docs/monitoring.md for what to do about each.
+groups:
+  - name: oms
+    rules:
+      - alert: OmsNotAnswering
+        expr: up{job="oms"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "The API is not answering"}
+      - alert: OmsNotWorking
+        expr: oms_check_ok == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "{{ $labels.check }} is not working, so orders cannot be entered"}
+      - alert: OmsFiguresMissing
+        expr: up{job="oms"} == 1 unless on(instance) oms_trades_waiting
+        for: 5m
+        labels: {severity: warning}
+        annotations: {summary: "The API is up, but its figures could not be read"}
+      - alert: OmsTradesNotBooked
+        expr: oms_trades_not_booked > 0
+        labels: {severity: critical}
+        annotations: {summary: "{{ $value }} trade(s) could not be booked"}
+      - alert: OmsTradesStuck
+        expr: oms_trades_stuck > 0
+        labels: {severity: critical}
+        annotations: {summary: "{{ $value }} trade(s) cannot be sent to the ETRM until someone puts them right"}
+      - alert: OmsTradesWaiting
+        expr: oms_oldest_trade_waiting_seconds > 300
+        labels: {severity: warning}
+        annotations: {summary: "A trade has waited {{ $value | humanizeDuration }} to reach the ETRM"}
+      - alert: OmsCreditMessagesWaiting
+        expr: oms_oldest_credit_message_waiting_seconds > 300
+        labels: {severity: warning}
+        annotations: {summary: "A message has waited {{ $value | humanizeDuration }} to reach credit"}
+      - alert: OmsCreditReportOld
+        expr: oms_credit_report_age_seconds > 86400
+        labels: {severity: warning}
+        annotations: {summary: "The credit system last reported {{ $value | humanizeDuration }} ago"}
+      - alert: OmsDiskLow
+        expr: oms_disk_free_bytes < 1e9
+        labels: {severity: warning}
+        annotations: {summary: "{{ $value | humanize1024 }}B of disk space is left"}
+      - alert: OmsErrors
+        expr: increase(oms_http_responses_total{code="5xx"}[10m]) > 5
+        labels: {severity: warning}
+        annotations: {summary: "The API gave {{ $value | humanize }} server errors in 10 minutes"}

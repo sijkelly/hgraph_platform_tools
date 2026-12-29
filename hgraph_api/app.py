@@ -8,6 +8,7 @@ and CORS settings.  Call :func:`create_app` to get a ready-to-run instance.
 import asyncio
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -17,8 +18,15 @@ from starlette.concurrency import run_in_threadpool
 from hgraph_api.config import api_config
 from hgraph_api.routers import credit, orders, parties, portfolios, products, proposals, entitlements, health, overrides
 from hgraph_api.middleware.auth import AuthMiddleware
+from hgraph_api.middleware.counting import ResponseCounter
 from hgraph_api.services.credit_rules import credit_rules_from_settings
-from hgraph_api.services.order_engine import check_credit_message_settings, get_order_engine, stop_order_engine
+from hgraph_api.services.monitoring import health_monitor
+from hgraph_api.services.order_engine import (
+    check_credit_message_settings,
+    get_order_engine,
+    stop_engine_without_lock,
+    stop_order_engine,
+)
 from hgraph_api.services.tenancy import tenant_id
 from hgraph_api.services.tokens import HEADER, auth_settings
 from hgraph_api.websockets import credit_ws, orders_ws
@@ -44,11 +52,13 @@ async def _start_order_engine(app: FastAPI) -> None:
 async def _keep_order_engine_running(app: FastAPI) -> None:
     while True:
         await asyncio.sleep(_ENGINE_CHECK_INTERVAL)
+        await run_in_threadpool(stop_engine_without_lock, app)
         await _start_order_engine(app)
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
+    app.state.started_at = time.monotonic()
     # Start the order engine now, not on the first order: trades and credit messages left waiting when
     # the last run stopped are delivered by it.  The API still starts if it cannot, for example while
     # the instance this one replaces is shutting down, and keeps trying.
@@ -58,6 +68,8 @@ async def _lifespan(app: FastAPI):
     keeper.cancel()
     await asyncio.wait([keeper])  # a start under way must finish before it can be stopped
     stop_order_engine(app)
+    health_monitor(app).close()
+    app.state.health_monitor = None
     close_databases()
 
 
@@ -93,6 +105,9 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    app.add_middleware(ResponseCounter)  # last added is outermost, so it sees every response
+    app.state.metrics_token = os.getenv("METRICS_TOKEN", "").strip()
+
     # Store db_dir in app state so routers can access it
     # Read from env at factory time so CLI --db-dir takes effect
     app.state.db_dir = os.getenv("API_DB_DIR", api_config.get("API_DB_DIR", "."))
@@ -116,6 +131,7 @@ def create_app() -> FastAPI:
 
     # Register routers
     app.include_router(health.router)
+    app.include_router(health.metrics_router)
     app.include_router(credit.router)
     app.include_router(parties.router)
     app.include_router(portfolios.router)

@@ -33,6 +33,7 @@ _WS_TOKEN_PROTOCOL = "bearer"
 # Paths that do not require authentication
 _PUBLIC_PREFIXES = (
     "/api/v1/health",
+    "/metrics",  # checks its own token
     "/docs",
     "/openapi.json",
     "/redoc",
@@ -40,6 +41,7 @@ _PUBLIC_PREFIXES = (
 )
 
 _VIEW = frozenset({"view_data"})
+_STATUS = frozenset({"view_data", "view_system_status"})
 _ENTER = frozenset({"place_order"})
 _EXECUTE = frozenset({"execute_trade"})
 _CORRECT = frozenset({"correct_trade"})
@@ -78,6 +80,8 @@ def _required_actions(method: str, path: str) -> frozenset[str] | None:
     Empty if any identified user may make it; ``None`` if nobody may.
     """
     if method in _READ_METHODS:
+        if path == "/api/v1/status":
+            return _STATUS
         return _NOTHING if path.startswith(_ANY_USER_PREFIXES) else _VIEW
     for rule_method, pattern, actions in _WRITE_RULES:
         if method == rule_method and pattern.fullmatch(path):

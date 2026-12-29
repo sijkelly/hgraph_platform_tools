@@ -22,6 +22,7 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Iterable, Iterator, Sequence
 from urllib.parse import parse_qs, urlsplit
 
@@ -263,6 +264,39 @@ class Database:
             return False
         self._locks[name] = connection
         return True
+
+    def holds_lock(self, name: str) -> bool:
+        """Whether a lock taken with :meth:`try_lock` is still held.
+
+        A PostgreSQL lock is lost with the connection that holds it, for example when the server restarts;
+        from then on another process can take it.
+        """
+        if self.dialect == SQLITE:
+            return True
+        connection = self._locks.get(name)
+        if connection is None:
+            return False
+        try:
+            connection.execute("SELECT 1")
+        except Exception:
+            return False
+        return True
+
+    def check_writable(self) -> None:
+        """Check that the database can be reached and would take a write, without writing anything.
+
+        :raises Exception: Whatever the database raises if not.
+        """
+        if self.dialect == SQLITE:
+            # Opened as an existing file: connecting to a missing one would create it, empty
+            connection = sqlite3.connect(f"{Path(self.target).absolute().as_uri()}?mode=rw", uri=True, timeout=1.0)
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                connection.rollback()
+            finally:
+                connection.close()
+        elif self.query("SELECT current_setting('transaction_read_only') AS read_only")[0]["read_only"] == "on":
+            raise RuntimeError(f"{self.description} is read-only")
 
     def unlock(self, name: str) -> None:
         """Release a lock taken with :meth:`try_lock`. Does nothing if it is not held."""

@@ -27,7 +27,7 @@ from typing import Callable
 from hgraph import EvaluationMode, run_graph
 
 from hgraph_oms.credit_messages import CreditNotice, notices_from_events, notices_from_responses
-from hgraph_oms.engine_graph import Envelope, PermissionUpdate, Stop, build_engine_graph
+from hgraph_oms.engine_graph import Envelope, PermissionUpdate, Ping, Stop, build_engine_graph
 from hgraph_oms.db import get_database
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.event_log import append_events, init_event_log, read_events, replay
@@ -138,6 +138,19 @@ class OrderEngine:
     @property
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def ping(self, *, timeout: float = 2.0) -> bool:
+        """Whether the graph is working: it answers a message sent through the same queue as orders."""
+        ping = Ping(threading.Event())
+        try:
+            self._push(ping)
+        except RuntimeError:
+            return False
+        return ping.answered.wait(timeout)
+
+    def holds_lock(self) -> bool:
+        """Whether this is still the only engine that can write to its database."""
+        return self._db.holds_lock(_ENGINE_LOCK)
 
     # ------------------------------------------------------------------
     # Inputs
