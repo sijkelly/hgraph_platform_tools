@@ -179,6 +179,7 @@ hgraph_platform_tools/
 │   ├── settings.py                     # TENANT_ID, DATABASE_URL -> where a store keeps its data
 │   ├── event_log.py                    # Append-only event log and replay
 │   ├── proposals.py                    # Orders drafted by an agent, awaiting a person's decision
+│   ├── products.py                     # Product list (PRODUCTS_FILE), units, lots, delivery periods (pure)
 │   ├── trades.py                       # Fills -> trade tickets -> booking pipeline input (pure)
 │   ├── booking.py                      # TradeBooker: books tickets, records the outcome
 │   ├── credit_messages.py              # Overrides and limit extensions, as messages for credit
@@ -239,6 +240,9 @@ hgraph-tools notify --file trade.json
 
 # Parse XSD schema
 hgraph-tools parse-xsd --xsd path/to/fpml.xsd --output output.json
+
+# Check a product list
+hgraph-tools products --file products.json
 
 # OMS API for the hgraph_oms_ui front end
 hgraph-tools serve --port 8000 --db-dir ./data/

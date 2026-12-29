@@ -62,6 +62,10 @@ def _check(details=GAS, position=LIMIT, others=(), rules=CreditRules(), **kwargs
         ("PJM Western Hub Power", "MW", "March 2027", 7_430.0),  # the clocks go forward
         ("TTF Natural Gas", "MW", "October 2027", 7_450.0),  # and back
         ("TTF Natural Gas", "MWh/day", "October 2027", 310.0),
+        ("Henry Hub Natural Gas", "MMBtu/month", "Q1 2027", 30.0),
+        ("Henry Hub Natural Gas", "lots", "January 2027", 100_000.0),
+        ("Henry Hub Natural Gas", "Contracts", "Q1 2027", 300_000.0),  # a lot is per month
+        ("TTF Natural Gas", "lot", "February 2027", 6_720.0),  # a lot is 1 MW
     ],
 )
 def test_priced_quantity(instrument, unit, period, expected):
@@ -71,9 +75,9 @@ def test_priced_quantity(instrument, unit, period, expected):
 @pytest.mark.parametrize(
     "instrument,unit,period,expected",
     [
-        ("Henry Hub Natural Gas", "lots", "January 2027", "unit 'lots' cannot be used"),
+        ("PJM Western Hub Power", "lots", "January 2027", "unit 'lots' cannot be used"),  # no lot size
         ("Henry Hub Natural Gas", "MW", "January 2027", "unit 'MW' cannot be used"),
-        ("PJM Western Hub Power", "MMBtu", "January 2027", "use MWh, MWh/day or MW"),
+        ("PJM Western Hub Power", "MMBtu", "January 2027", "use MWh, MWh/day, MWh/month or MW"),
         ("PJM Western Hub Power", "", "January 2027", "a unit is needed"),
         ("PJM Western Hub Power", "MW", "next winter", "is not understood"),
         ("PJM Western Hub Power", "MW", "", "Delivery period is required"),
@@ -234,7 +238,7 @@ def test_unlisted_instrument_is_refused():
 
 
 def test_existing_order_that_cannot_be_valued_blocks_new_ones_by_name():
-    old = _order(replace(GAS, unit="lots"), "ORD-OLD")
+    old = _order(replace(GAS, unit="tons"), "ORD-OLD")
     assert "Existing order ORD-OLD for ACME cannot be valued" in _check(others=[old])
     assert _check(others=[replace(old, status=OrderStatus.CANCELLED)]) == ""
 

@@ -160,7 +160,7 @@ def test_buyer_pays_fixed_and_receives_floating(side, fixed_payer, fixed_receive
         ({"instrument": "Unobtainium"}, "not in the product reference data"),
         ({"delivery_period": "soon"}, "not understood"),
         ({"delivery_period": ""}, "Delivery period is required"),
-        ({"unit": "lots"}, "unit 'lots' cannot be used"),
+        ({"unit": "MW"}, "unit 'MW' cannot be used"),
         ({"counterparty": ""}, "counterparty is required"),
         ({"trade_id": "../../etc/passwd"}, "may only contain"),
     ],
@@ -203,6 +203,12 @@ def test_trade_data_maps_to_a_swap_with_its_economics_filled_in():
             {"unit": "mmbtu/day", "quantity": 10_000.0},
             {"quantityUnit": "MMBtu", "quantityFrequency": "PerCalendarDay", "quantity": 10_000.0},
             310_000.0,
+            "MMBtu",
+        ),
+        (
+            {"unit": "lots", "quantity": 5.0, "delivery_period": "Q1 2027"},
+            {"quantityUnit": "MMBtu", "quantityFrequency": "PerMonth", "quantity": 50_000.0},
+            150_000.0,
             "MMBtu",
         ),
         (

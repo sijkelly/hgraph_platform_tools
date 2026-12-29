@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from hgraph_oms.model import OrderDetails, OrderSnapshot
-from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, priced_quantity
+from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, find_product, priced_quantity
 
 __all__ = ("CreditRules", "priced_quantity", "assumed_price", "convert", "order_exposure", "order_value")
 
@@ -45,9 +45,9 @@ class CreditRules:
 
 
 def _buffered_reference(instrument: str, rules: CreditRules) -> float | None:
-    wanted = instrument.strip().lower()
+    product = find_product(instrument, rules.products)
     for name, price in rules.reference_prices:
-        if name.lower() == wanted:
+        if find_product(name, rules.products) is product:
             return price * (1 + rules.market_order_buffer)
     return None
 
@@ -69,7 +69,8 @@ def assumed_price(details: OrderDetails, rules: CreditRules) -> float:
     That is the limit price, or for a market order the buffered reference price.  See
     :func:`_price_at_risk` for a limit price of zero or less.
 
-    :raises ValueError: If a market order, or one at a price of zero, is for an instrument with no reference price.
+    :raises ValueError: If the instrument is not known, or has no reference price and the order needs one
+        because it is a market order or at a price of zero.
     """
     if details.price is not None:
         value = _price_at_risk(details.price, details.instrument, rules)

@@ -1,0 +1,367 @@
+"""
+The products the desk trades, and what an order's quantity means for each.
+
+A product turns the instrument name on an order into something that can be valued and booked: the
+index it settles against, its currency and price unit, and how big a lot is.  Each deployment gives
+its own list in a JSON file (``PRODUCTS_FILE``); :data:`DEFAULT_PRODUCTS` is demo data.
+"""
+
+import calendar
+import json
+import math
+import os
+import re
+from dataclasses import dataclass, fields, replace
+from datetime import date, datetime, time, timedelta, timezone
+from functools import lru_cache
+from typing import Any, Iterable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from hgraph_trade.hgraph_trade_mapping.instrument_mappings import map_pricing_instrument
+
+__all__ = (
+    "ProductSpec",
+    "DEFAULT_PRODUCTS",
+    "find_product",
+    "parse_delivery_period",
+    "QuantityTerms",
+    "usable_units",
+    "quantity_terms",
+    "priced_quantity",
+    "load_products",
+    "products_from_settings",
+)
+
+
+@dataclass(frozen=True, kw_only=True)
+class ProductSpec:
+    """Reference data that turns an order's instrument name into a bookable product.
+
+    :param pricing_instrument: Key into the booking pipeline's instrument mappings (e.g. ``outright``).
+    :param commodity_reference: The floating price index the swap settles against.
+    :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
+    :param aliases: Other names traders use for exactly this product.  An order can use one in place of the name.
+    :param tickers: Futures roots for it, so that ``NG`` lets ``NGG27`` be read as February 2027.
+    :param timezone: Where the commodity is delivered, as an IANA name.  A month in which the clocks change
+        there has an hour more or less of delivery.
+    :param lot_size: How much one lot is, in ``lot_unit``.  Without it, orders in lots are refused.
+    :param lot_unit: The unit of ``lot_size``.  A lot is normally per month of delivery (``MMBtu/month``) or a
+        rate (``MW``), so that 10 lots of a quarter are three times 10 lots of a month.
+    """
+
+    name: str
+    pricing_instrument: str
+    commodity_reference: str
+    currency: str
+    price_unit: str = ""
+    asset: str = ""
+    aliases: tuple[str, ...] = ()
+    tickers: tuple[str, ...] = ()
+    timezone: str = "UTC"
+    lot_size: float = 0.0
+    lot_unit: str = ""
+
+
+# Demo reference data, used until a deployment gives its own list in PRODUCTS_FILE
+DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
+    ProductSpec(
+        name="Henry Hub Natural Gas",
+        pricing_instrument="outright",
+        commodity_reference="NATURAL GAS-HENRY HUB-NYMEX",
+        currency="USD",
+        price_unit="MMBtu",
+        asset="NaturalGas",
+        aliases=("Henry Hub", "Henry Hub gas", "HH", "HH gas"),
+        tickers=("NG", "HH"),
+        lot_size=10_000.0,
+        lot_unit="MMBtu/month",
+    ),
+    ProductSpec(
+        name="WTI Crude Oil",
+        pricing_instrument="outright",
+        commodity_reference="OIL-WTI-NYMEX",
+        currency="USD",
+        price_unit="bbl",
+        asset="Oil",
+        aliases=("WTI", "WTI crude"),
+        tickers=("CL", "WTI"),
+        lot_size=1_000.0,
+        lot_unit="bbl/month",
+    ),
+    ProductSpec(
+        name="TTF Natural Gas",
+        pricing_instrument="outright",
+        commodity_reference="NATURAL GAS-TTF-ICE ENDEX",
+        currency="EUR",
+        price_unit="MWh",
+        asset="NaturalGas",
+        aliases=("TTF", "TTF gas"),
+        tickers=("TTF", "TFM"),
+        lot_size=1.0,
+        lot_unit="MW",
+        timezone="Europe/Amsterdam",
+    ),
+    ProductSpec(
+        name="PJM Western Hub Power",
+        pricing_instrument="outright",
+        commodity_reference="ELECTRICITY-PJM-WESTERN HUB-REAL TIME",
+        currency="USD",
+        price_unit="MWh",
+        asset="Electricity",
+        aliases=("PJM Western Hub", "PJM West", "PJM West power", "PJM-W"),
+        timezone="America/New_York",
+    ),
+)
+
+
+def find_product(instrument: str, products: Iterable[ProductSpec] = DEFAULT_PRODUCTS) -> ProductSpec:
+    """Return the product with this name or alias, ignoring case.
+
+    :raises ValueError: If it is not in the product reference data.
+    """
+    wanted = instrument.strip().lower()
+    for product in products:
+        if wanted == product.name.lower() or wanted in (alias.lower() for alias in product.aliases):
+            return product
+    raise ValueError(f"Instrument '{instrument}' is not in the product reference data")
+
+
+# ---------------------------------------------------------------------------
+# Delivery periods
+# ---------------------------------------------------------------------------
+
+_MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
+_MONTHS.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
+
+_MONTH_YEAR = re.compile(r"^([A-Za-z]+)[\s-]+(\d{4})$")
+_ISO_MONTH = re.compile(r"^(\d{4})-(\d{2})$")
+_QUARTER = re.compile(r"^Q([1-4])[\s-]+(\d{4})$", re.IGNORECASE)
+_YEAR = re.compile(r"^(?:Cal(?:endar)?[\s-]*)?(\d{4})$", re.IGNORECASE)
+
+
+def _month_range(year: int, first_month: int, last_month: int) -> tuple[date, date]:
+    return date(year, first_month, 1), date(year, last_month, calendar.monthrange(year, last_month)[1])
+
+
+def parse_delivery_period(text: str) -> tuple[date, date]:
+    """Return the first and last day of a delivery period.
+
+    Understands a month (``January 2027``, ``Jan 2027``, ``2027-01``), a quarter (``Q3 2026``)
+    and a calendar year (``Cal 2027``, ``2027``).
+
+    :raises ValueError: If the period is empty or not in one of those forms.
+    """
+    period = text.strip()
+    if not period:
+        raise ValueError("Delivery period is required to book a trade")
+
+    if match := _MONTH_YEAR.match(period):
+        month = _MONTHS.get(match.group(1).lower())
+        if month:
+            return _month_range(int(match.group(2)), month, month)
+    if match := _ISO_MONTH.match(period):
+        month = int(match.group(2))
+        if 1 <= month <= 12:
+            return _month_range(int(match.group(1)), month, month)
+    if match := _QUARTER.match(period):
+        last_month = int(match.group(1)) * 3
+        return _month_range(int(match.group(2)), last_month - 2, last_month)
+    if match := _YEAR.match(period):
+        return _month_range(int(match.group(1)), 1, 12)
+
+    raise ValueError(f"Delivery period '{text}' is not understood (use e.g. 'January 2027', 'Q3 2026', 'Cal 2027')")
+
+
+# ---------------------------------------------------------------------------
+# Quantities
+# ---------------------------------------------------------------------------
+
+# Other spellings of the units that products are priced in
+_UNIT_NAMES = {
+    **dict.fromkeys(("mmbtu", "mmbtus", "dth", "dekatherm", "dekatherms"), "mmbtu"),
+    **dict.fromkeys(("mwh", "mwhs"), "mwh"),
+    **dict.fromkeys(("bbl", "bbls", "barrel", "barrels"), "bbl"),
+    **dict.fromkeys(("therm", "therms", "th"), "therm"),
+    **dict.fromkeys(("tonne", "tonnes", "mt"), "tonne"),  # a "ton" may be a short ton, so it is not listed
+    **dict.fromkeys(("gal", "gals", "gallon", "gallons"), "gal"),
+}
+_LOTS = frozenset({"lot", "lots", "contract", "contracts"})
+
+# How often a quantity is delivered
+TERM = "Term"  # once: it is the whole amount
+PER_MONTH = "PerMonth"
+PER_DAY = "PerCalendarDay"
+PER_HOUR = "PerHour"
+_FREQUENCIES = {"day": PER_DAY, "d": PER_DAY, "month": PER_MONTH, "mo": PER_MONTH}
+
+
+@dataclass(frozen=True, kw_only=True)
+class QuantityTerms:
+    """What one of an order's units means.
+
+    ``MMBtu/day`` is 1 ``MMBtu`` ``PerCalendarDay``; a ``lot`` might be 10,000 ``MMBtu`` ``PerMonth``.
+    """
+
+    unit: str
+    frequency: str
+    size: float = 1.0
+
+
+def _unit_name(unit: str) -> str:
+    name = unit.lower().replace(" ", "")
+    return _UNIT_NAMES.get(name, name)
+
+
+def usable_units(product: ProductSpec) -> tuple[str, ...]:
+    """Return the units an order for this product can be in."""
+    unit = product.price_unit
+    return (
+        *((unit, f"{unit}/day", f"{unit}/month") if unit else ()),
+        *(("MW",) if _unit_name(unit) == "mwh" else ()),
+        *(("lots",) if product.lot_size else ()),
+    )
+
+
+def quantity_terms(unit: str, product: ProductSpec) -> QuantityTerms:
+    """Return what a unit means for a product.
+
+    The unit the product is priced in (``MMBtu``, ``MWh``, ``bbl``) is the total.  With ``/day`` or
+    ``/month`` it is delivered every day or month of the period.  ``MW`` is a rate: it is delivered every
+    hour, counted round the clock because an order does not say peak or off-peak.  Lots are whatever the
+    product says one lot is.
+
+    :raises ValueError: If the unit does not fit the product.
+    """
+    name = _unit_name(unit)
+    if name in _LOTS and product.lot_size:
+        lot = quantity_terms(product.lot_unit, replace(product, lot_size=0.0))
+        return replace(lot, size=product.lot_size)
+    priced_in = _unit_name(product.price_unit)
+    if name and name == priced_in:
+        return QuantityTerms(unit=product.price_unit, frequency=TERM)
+    if name == "mw" and priced_in == "mwh":
+        return QuantityTerms(unit="MW", frequency=PER_HOUR)
+    volume, _, per = name.partition("/")
+    if per in _FREQUENCIES and volume and _unit_name(volume) == priced_in:
+        return QuantityTerms(unit=product.price_unit, frequency=_FREQUENCIES[per])
+
+    *others, last = usable_units(product) or ("no unit: the product has no price unit",)
+    usable = f"{', '.join(others)} or {last}" if others else last
+    problem = f"unit '{unit}' cannot be used" if name else "a unit is needed"
+    raise ValueError(f"{problem} for {product.name} (use {usable})")
+
+
+@lru_cache(maxsize=1024)
+def _deliveries(delivery_period: str, frequency: str, zone: str) -> float:
+    """How many times a quantity is delivered. Cached: every open order is valued again on each credit check."""
+    start, end = parse_delivery_period(delivery_period)
+    if frequency == PER_MONTH:
+        return (end.year - start.year) * 12 + end.month - start.month + 1
+    if frequency == PER_DAY:
+        return (end - start).days + 1
+    local = ZoneInfo(zone)
+    first = datetime.combine(start, time(), local).astimezone(timezone.utc)
+    last = datetime.combine(end + timedelta(days=1), time(), local).astimezone(timezone.utc)
+    return (last - first) / timedelta(hours=1)
+
+
+def priced_quantity(quantity: float, unit: str, delivery_period: str, product: ProductSpec) -> float:
+    """Return the total quantity over the delivery period, in the unit the product is priced in.
+
+    :raises ValueError: If the unit does not fit the product or the delivery period is not understood.
+    """
+    terms = quantity_terms(unit, product)
+    if terms.frequency == TERM:
+        return quantity * terms.size
+    return quantity * terms.size * _deliveries(delivery_period, terms.frequency, product.timezone)
+
+
+# ---------------------------------------------------------------------------
+# A deployment's own list
+# ---------------------------------------------------------------------------
+
+_REQUIRED = ("name", "commodity_reference", "currency", "price_unit")
+_LISTS = ("aliases", "tickers")
+
+
+def load_products(path: str) -> tuple[ProductSpec, ...]:
+    """Read a product list from a JSON file: a list of objects with the fields of :class:`ProductSpec`.
+
+    ``name``, ``commodity_reference``, ``currency`` and ``price_unit`` are required.
+
+    :raises ValueError: If the list cannot be read, or anything in it is missing, unknown or ambiguous.
+        A mistake here would misprice or misroute trades, so nothing is guessed.
+    """
+    try:
+        with open(path, encoding="utf-8") as file:
+            rows = json.load(file)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"The product list {path} cannot be read: {exc}") from exc
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"The product list {path} must be a list with at least one product")
+
+    products = []
+    taken: dict[str, str] = {}
+    for number, row in enumerate(rows, 1):
+        label = f"Product {number} in {path}"
+        if isinstance(row, dict) and row.get("name"):
+            label += f" ({row['name']})"
+        try:
+            product = _product(row)
+            for kind, names in (("name", (product.name, *product.aliases)), ("ticker", product.tickers)):
+                for name in {name.lower() for name in names}:
+                    if other := taken.get(f"{kind} {name}"):
+                        raise ValueError(f"the {kind} '{name}' is already used by {other}")
+                    taken[f"{kind} {name}"] = product.name
+        except ValueError as exc:
+            raise ValueError(f"{label}: {exc}") from None
+        products.append(product)
+    return tuple(products)
+
+
+def _product(row: Any) -> ProductSpec:
+    if not isinstance(row, dict):
+        raise ValueError("must be an object")
+    known = {field.name for field in fields(ProductSpec)}
+    if unknown := sorted(set(row) - known):
+        raise ValueError(f"unknown field {', '.join(unknown)}")
+    values: dict[str, Any] = {"pricing_instrument": "outright"}
+    for name, value in row.items():
+        if name == "lot_size":
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < math.inf:
+                raise ValueError("lot_size must be a number, zero or more")
+            values[name] = float(value)
+        elif name in _LISTS:
+            if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
+                raise ValueError(f"{name} must be a list of names")
+            values[name] = tuple(item.strip() for item in value)
+        elif not isinstance(value, str):
+            raise ValueError(f"{name} must be text")
+        else:
+            values[name] = value.strip()
+    if missing := [name for name in _REQUIRED if not values.get(name)]:
+        raise ValueError(f"{', '.join(missing)} must be given")
+
+    product = ProductSpec(**values)
+    if map_pricing_instrument(product.pricing_instrument) != ("swap", "fixedFloat"):
+        raise ValueError("pricing_instrument must be a fixed-for-floating swap, such as 'outright'")
+    if not re.fullmatch(r"[A-Z]{3}", product.currency):
+        raise ValueError(f"currency must be a code such as USD, not '{product.currency}'")
+    try:
+        ZoneInfo(product.timezone)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        raise ValueError(f"timezone '{product.timezone}' is not known; use a name such as Europe/London") from None
+    if bool(product.lot_size) != bool(product.lot_unit):
+        raise ValueError("lot_size and lot_unit must be given together")
+    if product.lot_size:
+        quantity_terms(product.lot_unit, replace(product, lot_size=0.0))
+    return product
+
+
+def products_from_settings() -> tuple[ProductSpec, ...]:
+    """Return the deployment's product list: the one in ``PRODUCTS_FILE``, or the demo list if that is not set.
+
+    :raises ValueError: If the file is not a valid list.
+    """
+    path = os.getenv("PRODUCTS_FILE", "").strip()
+    return load_products(path) if path else DEFAULT_PRODUCTS

@@ -20,8 +20,7 @@ from typing import Any, Iterable
 from hgraph_api.services.language_model import LanguageModel, configured_model
 from hgraph_api.services.order_engine import parse_number
 from hgraph_api.services.order_rules import read_with_rules
-from hgraph_oms.exposure import priced_quantity
-from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
+from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period, priced_quantity
 
 __all__ = (
     "ORDER_FIELDS",
