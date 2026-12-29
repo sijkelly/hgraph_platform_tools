@@ -12,7 +12,9 @@ from typing import Iterable, Mapping
 from hgraph_oms.exposure import CreditRules, convert, order_exposure, order_value
 from hgraph_oms.model import (
     AmendOrder,
+    CancelFill,
     CancelOrder,
+    CorrectFill,
     CreditPosition,
     ExtensionTerms,
     FillOrder,
@@ -26,12 +28,14 @@ from hgraph_oms.model import (
 __all__ = (
     "PLACE_ORDER",
     "EXECUTE_TRADE",
+    "CORRECT_TRADE",
     "DRAFT_ONLY",
     "OVERRIDE_ACTIONS",
     "check_credit",
     "check_draft_only",
     "check_entitlement",
     "check_fill",
+    "check_fill_change",
     "check_order_permission",
     "check_override_decision",
     "check_extension_decision",
@@ -41,6 +45,8 @@ __all__ = (
 # Entitlements actions: entering an order, and accepting, rejecting or filling one
 PLACE_ORDER = "place_order"
 EXECUTE_TRADE = "execute_trade"
+# Correcting or cancelling a booked trade
+CORRECT_TRADE = "correct_trade"
 # Marks an AI agent, which may never change an order
 DRAFT_ONLY = "draft_only"
 # Approvals a credit override can need, and the entitlements action that lets a user give each one
@@ -206,7 +212,7 @@ def check_order_permission(
 
     Entering, amending and asking for a limit extension need ``place_order``; accepting, rejecting and
     filling need ``execute_trade``.  Someone who only has ``place_order`` can do these, and cancel, for the
-    orders they entered, not other people's.
+    orders they entered, not other people's.  Correcting or cancelling a trade needs ``correct_trade``.
 
     :param current: The order as it stands, or ``None`` if there is none.
     :param permissions: Allowed actions per user, or ``None`` when entitlements are not enforced.
@@ -214,6 +220,8 @@ def check_order_permission(
     """
     if permissions is None:
         return ""
+    if isinstance(message, (CorrectFill, CancelFill)):
+        return check_entitlement(message.user_id, CORRECT_TRADE, permissions)
     if not isinstance(message, (NewOrder, AmendOrder, CancelOrder, RequestCreditExtension)):
         return check_entitlement(message.user_id, EXECUTE_TRADE, permissions)
 
@@ -240,14 +248,38 @@ def check_fill(message: FillOrder, current: OrderSnapshot | None, *, allow_self_
         return ""
     if not allow_self_fill and message.user_id in current.entered_by:
         return "An order must be filled by someone other than whoever entered or amended it"
-    limit = current.details.price
+    return _worse_than_limit(message.price, current)
+
+
+def check_fill_change(
+    message: CorrectFill | CancelFill, current: OrderSnapshot | None, *, allow_self_fill: bool
+) -> str:
+    """Check who is correcting or cancelling a trade, and that a new price is no worse than the order's limit.
+
+    :param allow_self_fill: Whether whoever entered or amended the order may also do this.
+    :returns: A rejection reason, or an empty string.
+    """
+    if current is None:
+        return ""
+    if not allow_self_fill and message.user_id in current.entered_by:
+        return "A trade must be corrected or cancelled by someone other than whoever entered or amended its order"
+    if isinstance(message, CancelFill) or message.price is None:
+        return ""
+    # The limit may have been amended since the fill, so a price that stays the same is left alone
+    if any(fill.fill_id == message.fill_id and fill.price == message.price for fill in current.fills):
+        return ""
+    return _worse_than_limit(message.price, current)
+
+
+def _worse_than_limit(price: float, order: OrderSnapshot) -> str:
+    limit = order.details.price
     if limit is None:
         return ""
-    buying = current.details.side == "Buy"
-    if message.price > limit if buying else message.price < limit:
+    buying = order.details.side == "Buy"
+    if price > limit if buying else price < limit:
         return (
-            f"Fill price {message.price:g} is worse than the order's limit: "
-            f"{'at most' if buying else 'at least'} {limit:g} for a {current.details.side} order"
+            f"Fill price {price:g} is worse than the order's limit: "
+            f"{'at most' if buying else 'at least'} {limit:g} for a {order.details.side} order"
         )
     return ""
 

@@ -22,6 +22,8 @@ from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
     ApproveCredit,
+    CancelFill,
+    CorrectFill,
     CreditPosition,
     DecideCreditExtension,
     DeclineCredit,
@@ -40,6 +42,7 @@ from hgraph_oms.pre_trade import (
     check_draft_only,
     check_extension_decision,
     check_fill,
+    check_fill_change,
     check_order_permission,
     check_override_decision,
     extension_terms,
@@ -53,6 +56,9 @@ def _reduces(current: OrderSnapshot, details: OrderDetails) -> bool:
     """Whether amending an order to ``details`` leaves it taking no more credit than it does now."""
     if details.price is None or current.details.price is None:
         return details.price is current.details.price and details.quantity <= current.details.quantity
+    if details.price <= 0 or current.details.price <= 0:
+        # How these are valued depends on the reference price, so only a smaller quantity is sure to be less
+        return details.price == current.details.price and details.quantity <= current.details.quantity
     remaining = max(details.quantity - current.filled_quantity, 0.0)
     return remaining * details.price <= current.remaining_quantity * current.details.price
 
@@ -202,6 +208,8 @@ def process_messages(
                 failure = failure or "Credit limit extensions are switched off"
         if not failure and isinstance(message, FillOrder):
             failure = check_fill(message, current, allow_self_fill=allow_self_fill)
+        if not failure and isinstance(message, (CorrectFill, CancelFill)):
+            failure = check_fill_change(message, current, allow_self_fill=allow_self_fill)
         if not failure:
             message, failure = _credit_checked(message, current, orders, credit, rules, at)
 

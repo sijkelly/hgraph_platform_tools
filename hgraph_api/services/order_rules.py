@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Iterable
 
-from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, parse_delivery_period
+from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, parse_delivery_period
 
 __all__ = ("RulesReading", "read_with_rules")
 
@@ -190,13 +190,18 @@ def _find_prices(text: _Text) -> tuple[list[str], bool]:
     not_a_quantity = rf"(?![\d,]|\.\d|\s*(?:k|mm|m|{_UNIT})\b)"
     amount = rf"(?P<price>{_NUMBER})"
     found = []
+    # A minus sign counts only straight after a word such as "at", where it cannot be a dash
+    signed = rf"(?P<sign>-(?={_CURRENCY}?(?:\d|\.\d)))?{_CURRENCY}?\s*(?P<sign2>-(?=\d|\.\d))?"
     for pattern in (
-        rf"(?:@|\b(?:at|limit|px|price|around|about|circa)\b)\s*{_CURRENCY}?\s*{amount}{not_a_quantity}{per_unit}",
+        rf"(?:@|\b(?:at|limit|px|price|around|about|circa)\b)\s*{signed}{amount}{not_a_quantity}{per_unit}",
         rf"{_CURRENCY}\s*{amount}{not_a_quantity}{per_unit}",
         rf"(?<![\w.,:/-]){amount}(?:\s*{_CURRENCY}|\s*(?:/|per)\s*(?:{_UNIT})\b|\s+or\s+better\b){per_unit}",
         r"(?<![\w.,:/-])(?P<price>\d*\.\d+)(?![\d:/-]|\s*(?:k|mm|m|" + _UNIT + r")\b)",
     ):
-        found += [(match.start(), match.group("price")) for match in text.take(pattern)]
+        for match in text.take(pattern):
+            groups = match.groupdict()
+            sign = "-" if groups.get("sign") or groups.get("sign2") else ""
+            found.append((match.start(), sign + match.group("price")))
     market = text.take(r"(?:@|\bat\b)?\s*\b(?:the\s+)?(?:market|mkt)\b(?:\s+price\b)?")
     return [price for _, price in sorted(found)], bool(market)
 

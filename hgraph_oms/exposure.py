@@ -13,20 +13,11 @@ for the trader, so that the credit check refuses the order rather than guess.
 
 from dataclasses import dataclass
 from datetime import datetime
-from functools import lru_cache
 
-from hgraph_oms.model import OrderDetails, OrderSnapshot
-from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
+from hgraph_oms.model import FillTerms, OrderDetails, OrderFill, OrderSnapshot
+from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, find_product, priced_quantity
 
 __all__ = ("CreditRules", "priced_quantity", "assumed_price", "convert", "order_exposure", "order_value")
-
-# Spellings of the units that products are priced in
-_UNIT_NAMES = {
-    **dict.fromkeys(("mmbtu", "mmbtus", "dth", "dekatherm", "dekatherms"), "MMBtu"),
-    **dict.fromkeys(("mwh", "mwhs"), "MWh"),
-    **dict.fromkeys(("bbl", "bbls", "barrel", "barrels"), "bbl"),
-}
-_HOURS_PER_DAY = 24
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -53,50 +44,42 @@ class CreditRules:
     fx_rates: tuple[tuple[str, float], ...] = ()
 
 
-@lru_cache(maxsize=1024)
-def _days(delivery_period: str) -> int:
-    """Days in a delivery period. Cached: every open order is valued again on each check."""
-    start, end = parse_delivery_period(delivery_period)
-    return (end - start).days + 1
+def _buffered_reference(instrument: str, rules: CreditRules) -> float | None:
+    product = find_product(instrument, rules.products)
+    for name, price in rules.reference_prices:
+        if find_product(name, rules.products) is product:
+            return price * (1 + rules.market_order_buffer)
+    return None
 
 
-def priced_quantity(quantity: float, unit: str, delivery_period: str, product: ProductSpec) -> float:
-    """Return the total quantity over the delivery period, in the unit the product is priced in.
+def _price_at_risk(price: float, instrument: str, rules: CreditRules) -> float:
+    """Return what one unit traded at ``price`` counts for.
 
-    A volume (``MMBtu``, ``MWh``, ``bbl``) is already the total.  ``MW`` is a rate: it is delivered
-    every hour of the period, counted round the clock because an order does not say peak or off-peak.
-    A volume per day (``MMBtu/day``) is delivered every day of the period.
-
-    :raises ValueError: If the unit does not fit the product or the delivery period is not understood.
+    A price of zero or less must not make an order free, or let it offset others.  It counts for its
+    size, or for the buffered reference price if there is one and it is bigger.
     """
-    name = unit.lower().replace(" ", "")
-    if _UNIT_NAMES.get(name) == product.price_unit:
-        return quantity
-
-    volume, _, per = name.partition("/")
-    if name == "mw" and product.price_unit == "MWh":
-        periods_per_day = _HOURS_PER_DAY
-    elif per in ("day", "d") and _UNIT_NAMES.get(volume) == product.price_unit:
-        periods_per_day = 1
-    else:
-        usable = f"{product.price_unit}, {product.price_unit}/day" + (" or MW" if product.price_unit == "MWh" else "")
-        problem = f"unit '{unit}' cannot be used" if name else "a unit is needed"
-        raise ValueError(f"{problem} for {product.name} (use {usable})")
-
-    return quantity * periods_per_day * _days(delivery_period)
+    if price > 0:
+        return price
+    return max(abs(price), _buffered_reference(instrument, rules) or 0.0)
 
 
 def assumed_price(details: OrderDetails, rules: CreditRules) -> float:
-    """Return the limit price, or for a market order the buffered reference price.
+    """Return the price per unit an order is valued at, which is always above zero.
 
-    :raises ValueError: If a market order's instrument has no reference price.
+    That is the limit price, or for a market order the buffered reference price.  See
+    :func:`_price_at_risk` for a limit price of zero or less.
+
+    :raises ValueError: If the instrument is not known, or has no reference price and the order needs one
+        because it is a market order or at a price of zero.
     """
     if details.price is not None:
-        return details.price
-    wanted = details.instrument.strip().lower()
-    for instrument, price in rules.reference_prices:
-        if instrument.lower() == wanted:
-            return price * (1 + rules.market_order_buffer)
+        value = _price_at_risk(details.price, details.instrument, rules)
+        if not value:
+            raise ValueError(f"an order at a price of zero needs a reference price for {details.instrument}")
+        return value
+    reference = _buffered_reference(details.instrument, rules)
+    if reference is not None:
+        return reference
     raise ValueError(f"there is no reference price for a market order in {details.instrument}; use a limit price")
 
 
@@ -115,6 +98,25 @@ def convert(amount: float, currency: str, to_currency: str, rules: CreditRules) 
     raise ValueError(f"no exchange rate is configured from {currency} to {to_currency}")
 
 
+def _unreported(fill: OrderFill, instrument: str, rules: CreditRules, reported_to: datetime | None) -> float:
+    """Return what a fill takes from credit beyond what the credit system knows of it.
+
+    If the credit system had the fill before it was corrected, only an increase counts.  After a decrease
+    or a cancellation nothing is given back until the credit system's next report includes it.
+    """
+
+    def value(terms: OrderFill | FillTerms) -> float:
+        return terms.quantity * _price_at_risk(terms.price, instrument, rules)
+
+    now = 0.0 if fill.cancelled else value(fill)
+    if reported_to is None or fill.at is None or fill.at > reported_to:
+        return now
+    if fill.changed_at is None or fill.changed_at <= reported_to:
+        return 0.0
+    known = [terms for terms in fill.earlier if terms.at is not None and terms.at <= reported_to]
+    return max(now - value(known[-1]), 0.0) if known else now
+
+
 def order_exposure(
     order: OrderSnapshot, rules: CreditRules, currency: str, *, reported_to: datetime | None = None
 ) -> float:
@@ -127,13 +129,15 @@ def order_exposure(
         ``None`` means it is not known to include any, so every fill counts.
     :raises ValueError: If the order cannot be valued.
     """
-    amount = 0.0
+    amount, counts = 0.0, order.is_open
     if order.is_open:
         amount += order.remaining_quantity * assumed_price(order.details, rules)
     for fill in order.fills:
-        if reported_to is None or fill.at is None or fill.at > reported_to:
-            amount += fill.quantity * fill.price
-    if not amount:
+        unreported = _unreported(fill, order.details.instrument, rules, reported_to)
+        if unreported:
+            amount += unreported
+            counts = True
+    if not counts:
         return 0.0
 
     product = find_product(order.details.instrument, rules.products)

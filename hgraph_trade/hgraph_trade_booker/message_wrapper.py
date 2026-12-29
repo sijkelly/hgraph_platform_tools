@@ -18,6 +18,8 @@ __all__ = (
     "create_message_header",
     "create_message_footer",
     "calculate_checksum",
+    "message_checksum",
+    "add_checksum",
     "filter_trade_data",
     "wrap_message_with_headers_and_footers",
 )
@@ -36,14 +38,14 @@ def create_message_header(msg_type: str, sender: str, target: str) -> Dict[str, 
         "messageType": msg_type,
         "senderCompID": sender,
         "targetCompID": target,
-        "sendingTime": datetime.datetime.now(datetime.timezone.utc).isoformat() + "Z",
+        "sendingTime": datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z"),
         "messageVersion": config["MESSAGE_VERSION"],
     }
 
 
 def create_message_footer() -> Dict[str, Any]:
     """
-    Create a message footer with integrity checks.
+    Create a message footer. Its checksum is filled in by :func:`add_checksum` once the message is complete.
 
     :return: A dictionary representing the message footer.
     """
@@ -58,6 +60,29 @@ def calculate_checksum(message: str) -> str:
     :return: The calculated SHA-256 checksum.
     """
     return hashlib.sha256(message.encode("utf-8")).hexdigest()
+
+
+def message_checksum(message: Dict[str, Any]) -> str:
+    """
+    Calculate the checksum of a complete message, which covers everything except the ``messageFooter``.
+
+    It is the SHA-256 of the rest of the message as UTF-8 JSON with sorted keys, no spaces and no escaping of
+    non-ASCII characters. A receiver can work it out the same way and compare.
+
+    :param message: The message, with or without its footer.
+    :return: The checksum in hexadecimal.
+    """
+    content = {key: value for key, value in message.items() if key != "messageFooter"}
+    return calculate_checksum(json.dumps(content, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+
+
+def add_checksum(message: Dict[str, Any]) -> None:
+    """
+    Write the message's checksum into its footer.
+
+    :param message: A complete message. Changing anything but the footer afterwards makes the checksum wrong.
+    """
+    message["messageFooter"]["checksum"] = message_checksum(message)
 
 
 def filter_trade_data(trade_data: Dict[str, Any]) -> Dict[str, Any]:
@@ -96,9 +121,7 @@ def wrap_message_with_headers_and_footers(
         "messageFooter": footer,
     }
 
-    # Exclude the footer itself from checksum calculation
-    serialized_message = json.dumps({"messageHeader": header, **filtered_trade_data}, separators=(",", ":"))
-    message["messageFooter"]["checksum"] = calculate_checksum(serialized_message)
+    add_checksum(message)
 
     return message
 

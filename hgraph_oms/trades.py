@@ -5,7 +5,8 @@ Every accepted fill is an execution, and every execution is a trade that the
 ETRM needs.  This module holds the pure steps of that hand-off:
 
 * :class:`TradeTicket` — what was executed, in the order's own terms.  A ticket
-  can always be produced from a fill.
+  can always be produced from a fill.  Correcting or cancelling the fill gives a
+  further ticket for the same trade, with the next version number.
 * :func:`ticket_to_trade_data` — the ticket in the input format of the booking
   pipeline (:mod:`hgraph_trade.hgraph_trade_booker`).  This needs reference data
   (which product the instrument name refers to, what dates the delivery period
@@ -14,21 +15,31 @@ ETRM needs.  This module holds the pure steps of that hand-off:
 Writing the trade out is I/O and lives in :mod:`hgraph_oms.booking`.
 """
 
-import calendar
 import re
-from dataclasses import dataclass
-from datetime import date, datetime
-from typing import Any, Iterable, Mapping
+from dataclasses import dataclass, replace
+from datetime import datetime
+from typing import Any, Iterable
 
 from hgraph_oms.event_log import LoggedEvent
-from hgraph_oms.model import FillOrder, OrderResponse, OrderSnapshot
+from hgraph_oms.model import CancelFill, CorrectFill, FillOrder, OrderMessage, OrderResponse, OrderSnapshot
+from hgraph_oms.products import (
+    DEFAULT_PRODUCTS,
+    ProductSpec,
+    find_product,
+    parse_delivery_period,
+    priced_quantity,
+    quantity_terms,
+)
 from hgraph_oms.state_machine import apply_message
 
 __all__ = (
+    "NEW",
+    "AMEND",
+    "CANCEL",
     "TradeTicket",
     "ProductSpec",
     "DEFAULT_PRODUCTS",
-    "ticket_for_fill",
+    "ticket_for_message",
     "tickets_from_responses",
     "tickets_from_events",
     "parse_delivery_period",
@@ -36,17 +47,26 @@ __all__ = (
     "ticket_to_trade_data",
 )
 
+# What a ticket asks the ETRM to do; the trade types of the booking pipeline
+NEW = "newTrade"
+AMEND = "amendTrade"
+CANCEL = "cancelTrade"
+
 # Trade IDs become file names and downstream keys, so keep them to a safe alphabet
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 
 
 @dataclass(frozen=True, kw_only=True)
 class TradeTicket:
-    """One execution against an order.
+    """One execution against an order, or a later change to it.
 
     :param trade_id: ``<order_id>-<fill_id>``; unique because fill IDs are unique per order.
     :param trader: The user who created the order.
-    :param executed_at: When the order book processed the fill (UTC).
+    :param executed_at: When the order book processed the fill (UTC); the same on every version.
+    :param version: 1 for the fill, then one more for each correction, and for a cancellation.
+    :param trade_type: :data:`NEW`, :data:`AMEND` or :data:`CANCEL`.  Every ticket has the trade's full
+        terms: a cancellation has the last ones.
+    :param changed_by: Who corrected or cancelled the trade; empty on version 1, as is ``change_reason``.
     """
 
     trade_id: str
@@ -63,71 +83,10 @@ class TradeTicket:
     book: str = ""
     trader: str = ""
     executed_at: datetime | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class ProductSpec:
-    """Reference data that turns an order's instrument name into a bookable product.
-
-    :param pricing_instrument: Key into the booking pipeline's instrument mappings (e.g. ``outright``).
-    :param commodity_reference: The floating price index the swap settles against.
-    :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
-    :param aliases: Other names traders use for exactly this product, for reading messages.
-    :param tickers: Futures roots for it, so that ``NG`` lets ``NGG27`` be read as February 2027.
-    """
-
-    name: str
-    pricing_instrument: str
-    commodity_reference: str
-    currency: str
-    price_unit: str = ""
-    asset: str = ""
-    aliases: tuple[str, ...] = ()
-    tickers: tuple[str, ...] = ()
-
-
-# Demo reference data.  A deployment replaces this with its own product master.
-DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
-    ProductSpec(
-        name="Henry Hub Natural Gas",
-        pricing_instrument="outright",
-        commodity_reference="NATURAL GAS-HENRY HUB-NYMEX",
-        currency="USD",
-        price_unit="MMBtu",
-        asset="NaturalGas",
-        aliases=("Henry Hub", "Henry Hub gas", "HH", "HH gas"),
-        tickers=("NG", "HH"),
-    ),
-    ProductSpec(
-        name="WTI Crude Oil",
-        pricing_instrument="outright",
-        commodity_reference="OIL-WTI-NYMEX",
-        currency="USD",
-        price_unit="bbl",
-        asset="Oil",
-        aliases=("WTI", "WTI crude"),
-        tickers=("CL", "WTI"),
-    ),
-    ProductSpec(
-        name="TTF Natural Gas",
-        pricing_instrument="outright",
-        commodity_reference="NATURAL GAS-TTF-ICE ENDEX",
-        currency="EUR",
-        price_unit="MWh",
-        asset="NaturalGas",
-        aliases=("TTF", "TTF gas"),
-        tickers=("TTF", "TFM"),
-    ),
-    ProductSpec(
-        name="PJM Western Hub Power",
-        pricing_instrument="outright",
-        commodity_reference="ELECTRICITY-PJM-WESTERN HUB-REAL TIME",
-        currency="USD",
-        price_unit="MWh",
-        asset="Electricity",
-        aliases=("PJM Western Hub", "PJM West", "PJM West power", "PJM-W"),
-    ),
-)
+    version: int = 1
+    trade_type: str = NEW
+    changed_by: str = ""
+    change_reason: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -135,13 +94,16 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
 # ---------------------------------------------------------------------------
 
 
-def ticket_for_fill(order: OrderSnapshot, fill: FillOrder, executed_at: datetime | None = None) -> TradeTicket:
-    """Return the trade ticket for an accepted fill.
+def ticket_for_message(order: OrderSnapshot, message: OrderMessage) -> TradeTicket | None:
+    """Return the trade ticket an accepted message gives rise to, or ``None`` if it does not touch a trade.
 
-    :param order: The order the fill was applied to (before or after the fill; only its terms are used).
+    :param order: The order straight after the message was applied.
     """
+    if not isinstance(message, (FillOrder, CorrectFill, CancelFill)):
+        return None
+    fill = next(f for f in order.fills if f.fill_id == message.fill_id)
     details = order.details
-    return TradeTicket(
+    ticket = TradeTicket(
         trade_id=f"{order.order_id}-{fill.fill_id}",
         order_id=order.order_id,
         fill_id=fill.fill_id,
@@ -152,24 +114,30 @@ def ticket_for_fill(order: OrderSnapshot, fill: FillOrder, executed_at: datetime
         unit=details.unit,
         counterparty=details.counterparty,
         delivery_period=details.delivery_period,
-        portfolio=details.portfolio,
-        book=details.book,
+        portfolio=fill.portfolio,
+        book=fill.book,
         trader=order.created_by,
-        executed_at=executed_at,
+        executed_at=fill.at,
+    )
+    if isinstance(message, FillOrder):
+        return ticket
+    return replace(
+        ticket,
+        version=fill.version,
+        trade_type=CANCEL if isinstance(message, CancelFill) else AMEND,
+        changed_by=message.user_id,
+        change_reason=message.reason.strip(),
     )
 
 
 def tickets_from_responses(responses: Iterable[OrderResponse]) -> tuple[TradeTicket, ...]:
-    """Return one ticket per accepted fill among the order book's responses."""
-    return tuple(
-        ticket_for_fill(r.snapshot, r.message, r.processed_at)
-        for r in responses
-        if r.accepted and isinstance(r.message, FillOrder) and r.snapshot is not None
-    )
+    """Return one ticket per accepted fill, correction or cancellation among the order book's responses."""
+    tickets = (ticket_for_message(r.snapshot, r.message) for r in responses if r.accepted and r.snapshot is not None)
+    return tuple(ticket for ticket in tickets if ticket is not None)
 
 
 def tickets_from_events(events: Iterable[LoggedEvent | tuple]) -> tuple[TradeTicket, ...]:
-    """Return the ticket of every accepted fill in the event log, in order.
+    """Return the ticket of every accepted fill, correction and cancellation in the event log, in order.
 
     Gives the same tickets the live graph produced, so trades that were logged but not
     booked before a crash can be found and booked on restart.
@@ -184,67 +152,15 @@ def tickets_from_events(events: Iterable[LoggedEvent | tuple]) -> tuple[TradeTic
         if failure or updated is None:
             continue
         orders[updated.order_id] = updated
-        if isinstance(message, FillOrder):
-            tickets.append(ticket_for_fill(updated, message, at))
+        ticket = ticket_for_message(updated, message)
+        if ticket is not None:
+            tickets.append(ticket)
     return tuple(tickets)
 
 
 # ---------------------------------------------------------------------------
-# Tickets -> booking pipeline input
+# Tickets -> trade data
 # ---------------------------------------------------------------------------
-
-_MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
-_MONTHS.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
-
-_MONTH_YEAR = re.compile(r"^([A-Za-z]+)[\s-]+(\d{4})$")
-_ISO_MONTH = re.compile(r"^(\d{4})-(\d{2})$")
-_QUARTER = re.compile(r"^Q([1-4])[\s-]+(\d{4})$", re.IGNORECASE)
-_YEAR = re.compile(r"^(?:Cal(?:endar)?[\s-]*)?(\d{4})$", re.IGNORECASE)
-
-
-def _month_range(year: int, first_month: int, last_month: int) -> tuple[date, date]:
-    return date(year, first_month, 1), date(year, last_month, calendar.monthrange(year, last_month)[1])
-
-
-def parse_delivery_period(text: str) -> tuple[date, date]:
-    """Return the first and last day of a delivery period.
-
-    Understands a month (``January 2027``, ``Jan 2027``, ``2027-01``), a quarter (``Q3 2026``)
-    and a calendar year (``Cal 2027``, ``2027``).
-
-    :raises ValueError: If the period is empty or not in one of those forms.
-    """
-    period = text.strip()
-    if not period:
-        raise ValueError("Delivery period is required to book a trade")
-
-    if match := _MONTH_YEAR.match(period):
-        month = _MONTHS.get(match.group(1).lower())
-        if month:
-            return _month_range(int(match.group(2)), month, month)
-    if match := _ISO_MONTH.match(period):
-        month = int(match.group(2))
-        if 1 <= month <= 12:
-            return _month_range(int(match.group(1)), month, month)
-    if match := _QUARTER.match(period):
-        last_month = int(match.group(1)) * 3
-        return _month_range(int(match.group(2)), last_month - 2, last_month)
-    if match := _YEAR.match(period):
-        return _month_range(int(match.group(1)), 1, 12)
-
-    raise ValueError(f"Delivery period '{text}' is not understood (use e.g. 'January 2027', 'Q3 2026', 'Cal 2027')")
-
-
-def find_product(instrument: str, products: Iterable[ProductSpec] = DEFAULT_PRODUCTS) -> ProductSpec:
-    """Return the product an order's instrument name refers to (case-insensitive).
-
-    :raises ValueError: If no product has that name.
-    """
-    wanted = instrument.strip().lower()
-    for product in products:
-        if product.name.lower() == wanted:
-            return product
-    raise ValueError(f"Instrument '{instrument}' is not in the product reference data")
 
 
 def ticket_to_trade_data(
@@ -260,7 +176,7 @@ def ticket_to_trade_data(
 
     :param internal_party: Our own legal entity on the trade.
     :raises ValueError: If the ticket cannot be booked as it stands — unknown instrument,
-        delivery period not understood, no counterparty, or an unsafe trade ID.
+        unit that does not fit it, delivery period not understood, no counterparty, or an unsafe trade ID.
     """
     if not _SAFE_ID.match(ticket.trade_id):
         raise ValueError(f"Trade ID '{ticket.trade_id}' may only contain letters, digits, '.', '_' and '-'")
@@ -277,23 +193,27 @@ def ticket_to_trade_data(
     fixed_payer, fixed_receiver = (
         (internal_party, ticket.counterparty) if buying else (ticket.counterparty, internal_party)
     )
-    leg_quantity: Mapping[str, Any] = {
-        "quantityUnit": ticket.unit,
-        "quantityFrequency": "Term",
-        "quantity": ticket.quantity,
-        "totalNotionalQuantity": ticket.quantity,
+    terms = quantity_terms(ticket.unit, product)
+    leg_quantity: dict[str, Any] = {
+        "quantityUnit": terms.unit,
+        "quantityFrequency": terms.frequency,
+        "quantity": ticket.quantity * terms.size,
+        "totalNotionalQuantity": priced_quantity(ticket.quantity, ticket.unit, ticket.delivery_period, product),
+        "totalNotionalQuantityUnit": product.price_unit,
     }
 
     return {
-        "tradeType": "newTrade",
+        "tradeType": ticket.trade_type,
         "instrument": product.pricing_instrument,
         "trade_id": ticket.trade_id,
+        "trade_version": ticket.version,
+        "change_reason": ticket.change_reason,
         "order_id": ticket.order_id,
         "fill_id": ticket.fill_id,
         "trade_date": trade_date,
         "counterparty": {"internal": internal_party, "external": ticket.counterparty},
         "portfolio": {"internal": ticket.portfolio, "external": ""},
-        "book": ticket.book,
+        "book": {"internal": ticket.book, "external": ""},
         "traders": {"internal": ticket.trader, "external": ""},
         "buy_sell": ticket.side.lower(),
         "effective_date": start.isoformat(),
@@ -314,7 +234,7 @@ def ticket_to_trade_data(
         "fixedLeg.receiverPartyReference": fixed_receiver,
         "fixedLeg.price": ticket.price,
         "fixedLeg.priceCurrency": product.currency,
-        "fixedLeg.priceUnit": ticket.unit,
+        "fixedLeg.priceUnit": product.price_unit,
         **{f"fixedLeg.{key}": value for key, value in leg_quantity.items()},
         "floatingLeg.payerPartyReference": fixed_receiver,
         "floatingLeg.receiverPartyReference": fixed_payer,

@@ -20,7 +20,14 @@ import time
 from typing import Any
 
 from kafka import KafkaProducer
-from kafka.errors import KafkaError
+from kafka.errors import (
+    CorruptRecordError,
+    InvalidRecordError,
+    InvalidTimestampError,
+    KafkaError,
+    MessageSizeTooLargeError,
+    RecordListTooLargeError,
+)
 
 from secure_config import config
 
@@ -28,6 +35,7 @@ __all__ = (
     "DEFAULT_MAX_RETRIES",
     "DEFAULT_RETRY_BACKOFF",
     "DEFAULT_SEND_TIMEOUT",
+    "MESSAGE_ERRORS",
     "KafkaSender",
 )
 
@@ -37,6 +45,15 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_RETRIES = 3
 DEFAULT_RETRY_BACKOFF = 1.0  # seconds; doubled on each retry
 DEFAULT_SEND_TIMEOUT = 10.0  # seconds to wait for the broker to acknowledge a message
+
+# Errors that are the message's own fault: sending it again cannot help, and other messages are not affected
+MESSAGE_ERRORS = (
+    CorruptRecordError,
+    InvalidRecordError,
+    InvalidTimestampError,
+    MessageSizeTooLargeError,
+    RecordListTooLargeError,
+)
 
 
 class KafkaSender:
@@ -91,7 +108,7 @@ class KafkaSender:
         :param serialize_as_json: Serialise dicts to JSON if True.
         :param key: Optional message key.  Messages with the same key go to the same partition,
                     and consumers can use it to recognise a message they have already processed.
-        :raises KafkaError: If all retry attempts are exhausted.
+        :raises KafkaError: If all retry attempts are exhausted, or at once if it is one of :data:`MESSAGE_ERRORS`.
 
         The call returns only once the broker has acknowledged the message; a message the
         broker did not acknowledge counts as a failed attempt.
@@ -114,6 +131,8 @@ class KafkaSender:
                         topic,
                     )
                 return  # success
+            except MESSAGE_ERRORS:
+                raise
             except KafkaError as exc:
                 last_error = exc
                 logger.warning(

@@ -5,18 +5,20 @@ Creates and configures the main FastAPI app with all routers, middleware,
 and CORS settings.  Call :func:`create_app` to get a ready-to-run instance.
 """
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.concurrency import run_in_threadpool
 
 from hgraph_api.config import api_config
-from hgraph_api.routers import credit, orders, parties, portfolios, proposals, entitlements, health, overrides
+from hgraph_api.routers import credit, orders, parties, portfolios, products, proposals, entitlements, health, overrides
 from hgraph_api.middleware.auth import AuthMiddleware
 from hgraph_api.services.credit_rules import credit_rules_from_settings
-from hgraph_api.services.order_engine import check_credit_message_settings, stop_order_engine
+from hgraph_api.services.order_engine import check_credit_message_settings, get_order_engine, stop_order_engine
 from hgraph_api.services.tenancy import tenant_id
 from hgraph_api.services.tokens import HEADER, auth_settings
 from hgraph_api.websockets import credit_ws, orders_ws
@@ -25,6 +27,9 @@ from hgraph_oms.db import close_databases
 __all__ = ("create_app",)
 
 logger = logging.getLogger(__name__)
+
+# Seconds between checks that the order engine is running
+_ENGINE_CHECK_INTERVAL = 30.0
 
 
 def _switch(name: str, *, default: bool) -> bool:
@@ -42,10 +47,30 @@ def _switch(name: str, *, default: bool) -> bool:
     raise RuntimeError(f"{name} must be true or false, not {value!r}")
 
 
+async def _start_order_engine(app: FastAPI) -> None:
+    """Start the order engine if it is not running. A failure is logged: it will be tried again."""
+    try:
+        await run_in_threadpool(get_order_engine, app)
+    except Exception as exc:
+        logger.error("Order engine could not be started; retrying in %gs: %s", _ENGINE_CHECK_INTERVAL, exc)
+
+
+async def _keep_order_engine_running(app: FastAPI) -> None:
+    while True:
+        await asyncio.sleep(_ENGINE_CHECK_INTERVAL)
+        await _start_order_engine(app)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
-    # The order engine starts on first use (see get_order_engine); stop it on shutdown
+    # Start the order engine now, not on the first order: trades and credit messages left waiting when
+    # the last run stopped are delivered by it.  The API still starts if it cannot, for example while
+    # the instance this one replaces is shutting down, and keeps trying.
+    await _start_order_engine(app)
+    keeper = asyncio.create_task(_keep_order_engine_running(app))
     yield
+    keeper.cancel()
+    await asyncio.wait([keeper])  # a start under way must finish before it can be stopped
     stop_order_engine(app)
     close_databases()
 
@@ -108,6 +133,7 @@ def create_app() -> FastAPI:
     app.include_router(credit.router)
     app.include_router(parties.router)
     app.include_router(portfolios.router)
+    app.include_router(products.router)
     app.include_router(entitlements.router)
     app.include_router(entitlements.me_router)
     app.include_router(orders.router)

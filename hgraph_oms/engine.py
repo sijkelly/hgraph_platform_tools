@@ -51,7 +51,7 @@ class OrderEngine:
     :param credit_rules: How orders are valued for the credit check, and what happens without a limit.
     :param trade_sink: Called on the graph thread with the trade tickets of each batch's fills,
         after the batch is logged and before callers are answered.  On start it is also given
-        the ticket of every fill in the event log, so it must skip trades it has already handled.
+        every ticket from the event log, so it must skip trades it has already handled.
     :param credit_sink: The same, for what credit must hear about: overrides and limit extensions.
     """
 

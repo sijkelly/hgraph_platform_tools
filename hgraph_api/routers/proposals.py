@@ -73,7 +73,7 @@ def _open_proposal(store: ProposalStore, proposal_id: str) -> OrderProposal:
 @router.post("", response_model=ProposalResponse, status_code=201)
 def propose_order(request_body: ProposeOrderRequest, request: Request) -> ProposalResponse:
     """Draft an order for a person to confirm. A malformed order is refused with 400."""
-    order_details_from_request(request_body)  # refuse what could never be submitted
+    order_details_from_request(request_body, request)  # refuse what could never be submitted
     fields = request_body.model_dump(include=set(CreateOrderRequest.model_fields))
     proposal = _store(request).create(
         fields,
@@ -112,7 +112,7 @@ def confirm_proposal(proposal_id: str, request: Request) -> OrderResponse:
     if user_id == proposal.proposed_by:
         raise HTTPException(status_code=403, detail="A proposal must be confirmed by someone other than its author")
 
-    details = order_details_from_request(CreateOrderRequest(**proposal.fields))
+    details = order_details_from_request(CreateOrderRequest(**proposal.fields), request)
     order_id = new_order_id()
     # Claim the proposal first so two people confirming at once cannot both submit an order
     if store.decide(proposal_id, CONFIRMED, decided_by=user_id, order_id=order_id) is None:

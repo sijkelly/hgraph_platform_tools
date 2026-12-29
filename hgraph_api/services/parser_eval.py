@@ -24,7 +24,7 @@ from typing import Any, Callable, Iterable
 from hgraph_api.services.language_model import ModelUnavailableError
 from hgraph_api.services.nlp_order_parser import ORDER_FIELDS
 from hgraph_api.services.order_engine import parse_number
-from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
+from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
 
 __all__ = (
     "EvalCase",

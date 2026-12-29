@@ -57,8 +57,15 @@ def _check(details=GAS, position=LIMIT, others=(), rules=CreditRules(), **kwargs
         ("PJM Western Hub Power", "MWh", "", 10.0),
         ("PJM Western Hub Power", "MW", "Cal 2027", 87_600.0),
         ("PJM Western Hub Power", "MW", "Cal 2028", 87_840.0),  # leap year
-        ("PJM Western Hub Power", "mw", "Q1 2027", 21_600.0),
+        ("PJM Western Hub Power", "mw", "Q1 2027", 21_590.0),  # 90 days, less the hour lost in March
         ("TTF Natural Gas", "MW", "February 2027", 6_720.0),
+        ("PJM Western Hub Power", "MW", "March 2027", 7_430.0),  # the clocks go forward
+        ("TTF Natural Gas", "MW", "October 2027", 7_450.0),  # and back
+        ("TTF Natural Gas", "MWh/day", "October 2027", 310.0),
+        ("Henry Hub Natural Gas", "MMBtu/month", "Q1 2027", 30.0),
+        ("Henry Hub Natural Gas", "lots", "January 2027", 100_000.0),
+        ("Henry Hub Natural Gas", "Contracts", "Q1 2027", 300_000.0),  # a lot is per month
+        ("TTF Natural Gas", "lot", "February 2027", 6_720.0),  # a lot is 1 MW
     ],
 )
 def test_priced_quantity(instrument, unit, period, expected):
@@ -68,9 +75,9 @@ def test_priced_quantity(instrument, unit, period, expected):
 @pytest.mark.parametrize(
     "instrument,unit,period,expected",
     [
-        ("Henry Hub Natural Gas", "lots", "January 2027", "unit 'lots' cannot be used"),
+        ("PJM Western Hub Power", "lots", "January 2027", "unit 'lots' cannot be used"),  # no lot size
         ("Henry Hub Natural Gas", "MW", "January 2027", "unit 'MW' cannot be used"),
-        ("PJM Western Hub Power", "MMBtu", "January 2027", "use MWh, MWh/day or MW"),
+        ("PJM Western Hub Power", "MMBtu", "January 2027", "use MWh, MWh/day, MWh/month or MW"),
         ("PJM Western Hub Power", "", "January 2027", "a unit is needed"),
         ("PJM Western Hub Power", "MW", "next winter", "is not understood"),
         ("PJM Western Hub Power", "MW", "", "Delivery period is required"),
@@ -101,6 +108,33 @@ def test_filled_power_is_multiplied_by_hours_too():
     fill = OrderFill(quantity=1_000.0, price=45.0, at=NOW)
     order = _order(POWER, status=OrderStatus.FILLED, filled_quantity=1_000.0, fills=(fill,))
     assert order_exposure(order, CreditRules(), "USD") == 1_000 * 8_760 * 45
+
+
+# ---------- zero and negative prices ----------
+
+_GAS_REFERENCE = CreditRules(reference_prices=(("Henry Hub Natural Gas", 5.0),), market_order_buffer=0.2)
+
+
+@pytest.mark.parametrize(
+    "price,rules,expected",
+    [
+        (-2.0, CreditRules(), 200.0),
+        (-2.0, _GAS_REFERENCE, 600.0),  # the reference is bigger
+        (-8.0, _GAS_REFERENCE, 800.0),
+        (0.0, _GAS_REFERENCE, 600.0),
+        (2.0, _GAS_REFERENCE, 200.0),  # an ordinary price counts as it is
+    ],
+)
+def test_a_price_of_zero_or_less_still_takes_credit(price, rules, expected):
+    details = replace(GAS, quantity=100.0, price=price)
+    assert order_exposure(_order(details), rules, "USD") == pytest.approx(expected)
+    fill = OrderFill(quantity=100.0, price=price, at=NOW)
+    filled = _order(details, status=OrderStatus.FILLED, filled_quantity=100.0, fills=(fill,))
+    assert order_exposure(filled, rules, "USD") == pytest.approx(expected)
+
+
+def test_a_price_of_zero_cannot_be_valued_without_a_reference_price():
+    assert "price of zero needs a reference price" in _check(replace(GAS, price=0.0))
 
 
 # ---------- the check ----------
@@ -204,7 +238,7 @@ def test_unlisted_instrument_is_refused():
 
 
 def test_existing_order_that_cannot_be_valued_blocks_new_ones_by_name():
-    old = _order(replace(GAS, unit="lots"), "ORD-OLD")
+    old = _order(replace(GAS, unit="tons"), "ORD-OLD")
     assert "Existing order ORD-OLD for ACME cannot be valued" in _check(others=[old])
     assert _check(others=[replace(old, status=OrderStatus.CANCELLED)]) == ""
 

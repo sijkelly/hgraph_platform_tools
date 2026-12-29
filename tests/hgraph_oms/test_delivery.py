@@ -4,9 +4,11 @@ import threading
 from dataclasses import replace
 
 import pytest
+from kafka.errors import KafkaTimeoutError, MessageSizeTooLargeError
 
 from hgraph_oms.booking import PENDING, SENT, TradeBooker
-from hgraph_oms.delivery import TradePublisher, kafka_trade_sender
+from hgraph_oms.delivery import TradePublisher, UnsendableMessageError, _OutboxPublisher, kafka_trade_sender
+from tests.hgraph_oms.test_booking import AMENDED
 from tests.hgraph_oms.test_trades import TICKET
 
 TOPIC = "trades.booked"
@@ -17,12 +19,15 @@ class _Downstream:
 
     def __init__(self):
         self.up = True
+        self.refuses: set[str] = set()
         self.received: list[tuple[str, str, dict]] = []
         self.arrived = threading.Semaphore(0)
 
     def send(self, topic, trade_id, message):
         if not self.up:
             raise ConnectionError("broker unavailable")
+        if trade_id in self.refuses:
+            raise UnsendableMessageError("message too large")
         self.received.append((topic, trade_id, message))
         self.arrived.release()
 
@@ -90,13 +95,49 @@ def test_failed_send_stays_pending_with_the_error_and_is_retried(booker, downstr
     assert booker.get("ORD-1-F1").delivery_attempts == 3
 
 
-def test_missing_trade_file_is_reported_not_skipped(booker, downstream, publisher, tmp_path):
-    booker.book([_ticket(1)])
-    (tmp_path / "booked" / "ORD-1-F1.json").unlink()
+def test_a_trade_that_cannot_be_sent_does_not_hold_up_the_others(booker, downstream, publisher, tmp_path):
+    booker.book([_ticket(1), _ticket(2), _ticket(3), _ticket(4)])
+    missing = tmp_path / "booked" / "ORD-1-F1.json"
+    content = missing.read_text()
+    missing.unlink()
+    downstream.refuses = {"ORD-1-F3"}
 
     assert not publisher.deliver_pending()
-    assert "No such file" in booker.get("ORD-1-F1").delivery_detail
-    assert downstream.received == []
+
+    assert downstream.trade_ids == ["ORD-1-F2", "ORD-1-F4"]
+    first, _, third, _ = booker.bookings()
+    assert first.delivery_status == third.delivery_status == PENDING
+    assert first.delivery_detail.startswith("Cannot be sent: ") and "No such file" in first.delivery_detail
+    assert third.delivery_detail == "Cannot be sent: message too large"
+
+    # Put right, they go on the next round
+    missing.write_text(content)
+    downstream.refuses = set()
+    assert publisher.deliver_pending()
+    assert downstream.trade_ids == ["ORD-1-F2", "ORD-1-F4", "ORD-1-F1", "ORD-1-F3"]
+
+
+def test_later_messages_under_the_same_key_wait_for_one_that_cannot_be_sent():
+    sent, recorded = [], []
+
+    class _Publisher(_OutboxPublisher):
+        def _message_key(self, key):
+            return key[0]
+
+        def _undelivered(self):
+            return [(key, lambda key=key: {"id": key}) for key in ("A1", "A2", "B1")]
+
+        def _record(self, key, *, sent, detail):
+            recorded.append((key, sent))
+
+    def send(_topic, _key, message):
+        if message["id"] == "A1":
+            raise UnsendableMessageError("refused")
+        sent.append(message["id"])
+
+    assert not _Publisher(TOPIC, send).deliver_pending()
+    assert sent == ["B1"]
+    assert recorded == [("A1", False), ("B1", True)]
 
 
 def test_background_thread_delivers_on_notify_and_retries_after_an_outage(booker, downstream, publisher):
@@ -156,3 +197,45 @@ def test_kafka_sender_error_names_the_broker(monkeypatch):
 
     with pytest.raises(ConnectionError, match="Kafka at broker:9092: OSError: connection refused"):
         kafka_trade_sender("broker:9092")(TOPIC, "ORD-1-F1", {})
+
+
+@pytest.mark.parametrize(
+    "error,expected",
+    [
+        (MessageSizeTooLargeError("2000000 bytes"), UnsendableMessageError),
+        (KafkaTimeoutError("no acknowledgement"), ConnectionError),
+    ],
+)
+def test_kafka_sender_tells_a_bad_message_from_a_bad_broker(monkeypatch, error, expected):
+    class _Producer:
+        def __init__(self, **_config):
+            pass
+
+        def send(self, *_args, **_kwargs):
+            raise error
+
+    monkeypatch.setattr("hgraph_trade.hgraph_trade_booker.kafka_sender.KafkaProducer", _Producer)
+
+    with pytest.raises(expected):
+        kafka_trade_sender("broker:9092")(TOPIC, "ORD-1-F1", {})
+
+
+def test_versions_of_a_trade_are_sent_in_order_under_the_trade_id(oms_db, tmp_path):
+    booker = TradeBooker(oms_db, str(tmp_path / "booked"), internal_party="OURCO")
+    downstream = _Downstream()
+    publisher = TradePublisher(booker, TOPIC, downstream.send)
+    booker.book([TICKET, AMENDED, replace(TICKET, trade_id="ORD-1-F2", fill_id="F2")])
+
+    # The correction must not arrive before the trade it corrects, and does not hold up another trade
+    downstream.refuses = {TICKET.trade_id}
+    assert not publisher.deliver_pending()
+    assert [key for _, key, _ in downstream.received] == ["ORD-1-F2"]
+    assert [b.version for b in booker.bookings(undelivered=True)] == [1, 2]
+
+    downstream.refuses = set()
+    assert publisher.deliver_pending()
+    sent = [
+        (key, m["tradeHeader"]["tradeHeader"]["partyTradeIdentifier"]["version"]) for _, key, m in downstream.received
+    ]
+    assert sent[1:] == [("ORD-1-F1", 1), ("ORD-1-F1", 2)]
+    assert [b.delivery_status for b in booker.history("ORD-1-F1")] == [SENT, SENT]
