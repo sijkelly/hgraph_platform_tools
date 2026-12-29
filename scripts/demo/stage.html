@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo: client inbox and ETRM</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: #0f172a; background: #f8fafc; }
+  header { background: #0f172a; color: #e2e8f0; padding: 14px 24px; display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; }
+  header h1 { font-size: 18px; margin: 0; color: #fff; }
+  header a { margin-left: auto; color: #fff; background: #2563eb; padding: 6px 14px; border-radius: 6px; text-decoration: none; }
+  #mode { font-size: 14px; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 24px; padding: 24px; max-width: 1500px; margin: auto; }
+  h2 { font-size: 20px; margin: 0; }
+  .about { color: #475569; font-size: 14px; margin: 2px 0 14px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 14px; }
+  .who { font-weight: 600; }
+  .when { float: right; color: #64748b; font-size: 13px; font-weight: 400; }
+  .said { font-size: 18px; margin: 6px 0 12px; }
+  .agent { border-radius: 6px; padding: 10px 12px; font-size: 15px; }
+  .agent ul { margin: 4px 0 0; padding-left: 20px; }
+  .drafted { background: #dbeafe; } .handed_over { background: #fef3c7; } .failed { background: #fee2e2; } .reading { background: #f1f5f9; }
+  .empty { color: #64748b; border-style: dashed; }
+  button { font: inherit; font-size: 15px; padding: 8px 14px; margin: 0 8px 14px 0; border: 1px solid #2563eb; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; }
+  button.sent { background: #fff; color: #2563eb; }
+  button:disabled { opacity: .5; cursor: default; }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 16px; margin: 8px 0 0; }
+  dt { color: #64748b; } dd { margin: 0; font-weight: 500; }
+  #problem { background: #fee2e2; padding: 10px 24px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Client inbox and ETRM</h1>
+  <span id="mode"></span>
+  <a id="oms" target="oms" href="#">Open the trading platform</a>
+</header>
+<div id="problem" role="alert" hidden></div>
+<main>
+  <section aria-label="Client inbox">
+    <h2>Client inbox</h2>
+    <p class="about">Stands in for the desk's chat, email or transcribed calls. The companies and messages are made up.</p>
+    <div id="buttons"></div>
+    <div id="inbox"></div>
+  </section>
+  <section aria-label="ETRM">
+    <h2>Stand-in for your ETRM</h2>
+    <p class="about">Reads the platform's trade feed over Kafka. No real ETRM is connected. Feed: <span id="feed"></span></p>
+    <div id="trades"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+// The platform's own address is set by the port it is published on
+$("oms").href = `http://${location.hostname}:5180/proposals`;
+
+// Text is always set with textContent: message and trade content is never treated as HTML
+function el(tag, className, ...children) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.append(...children);
+  return node;
+}
+const list = (items) => { const ul = el("ul"); items.forEach((i) => ul.append(el("li", "", i))); return ul; };
+
+function agentNote(entry) {
+  const box = el("div", `agent ${entry.status}`);
+  if (entry.status === "reading") box.append("The AI agent is reading this message...");
+  if (entry.status === "drafted") box.append(`The AI agent drafted an order, ${entry.detail[0]}. A person must confirm it.`);
+  if (entry.status === "handed_over") box.append("The AI agent did not draft an order. It passed this to a person because:", list(entry.detail));
+  if (entry.status === "failed") box.append("The AI agent could not deal with this message:", list(entry.detail));
+  return box;
+}
+
+function inboxCard(entry) {
+  const time = new Date(entry.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return el("article", "card",
+    el("div", "who", `${entry.sender}, ${entry.company}`, el("span", "when", time)),
+    el("div", "said", entry.text), agentNote(entry));
+}
+
+function tradeCard(t) {
+  const terms = el("dl");
+  const add = (name, value) => terms.append(el("dt", "", name), el("dd", "", value));
+  add("Seller", t.seller); add("Buyer", t.buyer); add("Price index", t.index);
+  add("Quantity", `${t.quantity.toLocaleString()} ${t.unit}`);
+  add("Fixed price", `${t.price} ${t.currency}`);
+  add("Delivery", `${t.start} to ${t.end}`);
+  add("Portfolio", t.portfolio); add("Trade date", t.trade_date);
+  return el("article", "card", el("div", "who", `Trade ${t.trade_id}`), terms);
+}
+
+async function send(key) {
+  const sending = fetch(`/send/${key}`, { method: "POST", headers: { "X-Demo": "stage" } });
+  setTimeout(refresh, 50);
+  await sending.catch(() => {});
+  refresh();
+}
+
+let shown = "";
+async function refresh() {
+  let state;
+  try {
+    state = await (await fetch("/state")).json();
+  } catch {
+    $("problem").textContent = "The demo is not running. Start it again and this page will reconnect.";
+    $("problem").hidden = false;
+    return;
+  }
+  $("problem").hidden = true;
+  const latest = JSON.stringify(state);
+  if (latest === shown) return;  // leave the page alone, so buttons and selections survive
+  shown = latest;
+
+  $("mode").textContent = state.live
+    ? "AI reading: live, by the AI model this demo is set up with."
+    : "AI reading: prepared in advance, not live. The rest of the platform is running for real.";
+  $("feed").textContent = state.feed;
+  const busy = state.inbox.some((e) => e.status === "reading");
+  $("buttons").replaceChildren(...state.messages.map((m, i) => {
+    const button = el("button", m.sent ? "sent" : "", `${m.sent ? "Send again" : "Send"}: ${i + 1}. ${m.company}`);
+    button.disabled = busy;
+    button.addEventListener("click", () => send(m.key));
+    return button;
+  }));
+  $("inbox").replaceChildren(...state.inbox.map(inboxCard).reverse());
+  if (!state.inbox.length) $("inbox").append(el("div", "card empty", "No messages yet."));
+  $("trades").replaceChildren(...state.trades.map(tradeCard).reverse());
+  if (!state.trades.length) $("trades").append(el("div", "card empty", "No trades received yet."));
+}
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

@@ -291,6 +291,11 @@ and with it delivery of trades still waiting, starts on the first request that u
 The image is built for `linux/amd64`, because hgraph publishes Linux wheels for x86-64 only; on Apple Silicon
 it runs under emulation. Other commands run the same way, e.g. `docker run --rm hgraph-oms hgraph-tools --help`.
 
+### Demo
+
+`scripts/demo/run.sh --fresh` starts a scripted demo with made-up data: the platform, its front end, a Kafka
+broker, and a page that plays the client inbox and the ETRM. See [scripts/demo/README.md](scripts/demo/README.md).
+
 ## CLI
 
 The project provides a unified CLI via `hgraph-tools`:
