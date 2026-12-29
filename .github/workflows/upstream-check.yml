@@ -3,6 +3,9 @@ name: Upstream check
 # Weekly: bump hgraph (PyPI, released every few days) in uv.lock, run the suite,
 # then either open/refresh an upgrade PR (green) or open/refresh an issue with the
 # failure (red). Tracks *releases* of hgraph, not hhenson/hgraph main.
+# The upgrade respects the pin in pyproject.toml, so the second job looks for
+# releases beyond it, tests the newest and reports them as an issue. It never
+# changes the pin.
 # hg-oap is installed from the sibling ../hg_oap checkout, so it is not pinned in
 # uv.lock; hg-oap-fork-check.yml tracks it.
 
@@ -49,8 +52,9 @@ jobs:
         id: before
         run: uv run --no-project python .github/scripts/locked_versions.py >> "$GITHUB_OUTPUT"
 
+      # hgraph-web is compiled against hgraph, so the two move together
       - name: Upgrade hgraph in uv.lock
-        run: uv lock --upgrade-package hgraph
+        run: uv lock --upgrade-package hgraph --upgrade-package hgraph-web
 
       - name: Record new versions
         id: after
@@ -60,7 +64,8 @@ jobs:
           new_hgraph="$(echo "$versions" | grep '^hgraph=' | cut -d= -f2)"
           # Compare versions, not the file: a newer uv on the runner rewrites the
           # lockfile's `revision` header even when nothing was upgraded.
-          if [[ "$new_hgraph" == "${{ steps.before.outputs.hgraph }}" ]]; then
+          new_web="$(echo "$versions" | grep '^hgraph_web=' | cut -d= -f2)"
+          if [[ "$new_hgraph" == "${{ steps.before.outputs.hgraph }}" && "$new_web" == "${{ steps.before.outputs.hgraph_web }}" ]]; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"
@@ -97,11 +102,12 @@ jobs:
           title: ${{ steps.after.outputs.title }}
           labels: dependencies
           body: |
-            Automated weekly upstream check: `uv lock --upgrade-package hgraph`.
+            Automated weekly upstream check: `uv lock --upgrade-package hgraph --upgrade-package hgraph-web`.
 
             | Package | Before | After |
             |---|---|---|
             | hgraph | ${{ steps.before.outputs.hgraph }} | ${{ steps.after.outputs.hgraph }} |
+            | hgraph-web | ${{ steps.before.outputs.hgraph_web }} | ${{ steps.after.outputs.hgraph_web }} |
 
             The full test suite passed against these versions in
             [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}).
@@ -116,12 +122,13 @@ jobs:
             echo "| Package | Before | After |"
             echo "|---|---|---|"
             echo "| hgraph | ${{ steps.before.outputs.hgraph }} | ${{ steps.after.outputs.hgraph }} |"
+            echo "| hgraph-web | ${{ steps.before.outputs.hgraph_web }} | ${{ steps.after.outputs.hgraph_web }} |"
             echo
             echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
             echo
             echo "Reproduce locally:"
             echo '```bash'
-            echo "uv lock --upgrade-package hgraph && uv sync --extra dev && uv run pytest tests/ -q"
+            echo "uv lock --upgrade-package hgraph --upgrade-package hgraph-web && uv sync --extra dev && uv run pytest tests/ -q"
             echo '```'
             echo
             echo "<details><summary>pytest output (tail)</summary>"
@@ -134,3 +141,90 @@ jobs:
           .github/scripts/upsert-issue.sh upstream-break \
             "Upstream check failing: ${{ steps.after.outputs.title }}" issue.md
           exit 1
+
+  outside-pin:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    defaults:
+      run:
+        working-directory: hgraph_platform_tools
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hgraph_platform_tools
+
+      - uses: actions/checkout@v4
+        with:
+          repository: sijkelly/hg_oap
+          ref: simon/extensions
+          path: hg_oap
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+
+      - name: Look for releases outside the pin
+        id: releases
+        run: |
+          set -o pipefail
+          uv run --no-project --with packaging python .github/scripts/releases_outside_pin.py | tee -a "$GITHUB_OUTPUT"
+
+      - name: Close the issue when nothing is outside the pin
+        if: steps.releases.outputs.count == '0'
+        run: |
+          for n in $(gh issue list --state open --label upstream-outside-pin --json number --jq '.[].number'); do
+            gh issue close "$n" --comment "Resolved: the pin (\`${{ steps.releases.outputs.pin }}\`) allows every hgraph release."
+          done
+
+      # Changes this runner's copy only
+      - name: Install the newest release
+        id: install
+        if: steps.releases.outputs.count != '0'
+        continue-on-error: true
+        run: |
+          sed -i -E 's/"hgraph[><=][^"]*"/"hgraph==${{ steps.releases.outputs.newest }}"/' pyproject.toml
+          uv lock --upgrade-package hgraph --upgrade-package hgraph-web
+          uv sync --frozen --extra dev
+
+      - name: Run tests on it
+        id: tests
+        if: steps.install.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          uv run --no-sync pytest tests/ -q -ra 2>&1 | tee pytest.log
+
+      - name: Open or update issue
+        if: steps.releases.outputs.count != '0'
+        run: |
+          if [[ "${{ steps.install.outcome }}" != "success" ]]; then
+            result="It could not be installed with our other dependencies"
+          elif [[ "${{ steps.tests.outcome }}" == "success" ]]; then
+            result="The full test suite **passes** on it"
+          else
+            result="The test suite **fails** on it"
+          fi
+          {
+            echo "hgraph has ${{ steps.releases.outputs.count }} release(s) outside our pin (\`${{ steps.releases.outputs.pin }}\`). The newest is **${{ steps.releases.outputs.newest }}**."
+            echo
+            echo "$result. The pin has not been changed."
+            echo
+            echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            if [[ "${{ steps.tests.outcome }}" == "failure" ]]; then
+              echo
+              echo "<details><summary>pytest output (tail)</summary>"
+              echo
+              echo '```'
+              tail -c 50000 pytest.log
+              echo '```'
+              echo "</details>"
+            fi
+          } > issue.md
+          cat issue.md >> "$GITHUB_STEP_SUMMARY"
+          .github/scripts/upsert-issue.sh upstream-outside-pin \
+            "hgraph ${{ steps.releases.outputs.newest }} is outside our pin" issue.md
