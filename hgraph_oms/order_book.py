@@ -24,6 +24,7 @@ from hgraph_oms.model import (
     ApproveCredit,
     CreditPosition,
     DeclineCredit,
+    FillOrder,
     NewOrder,
     OrderDetails,
     OrderMessage,
@@ -31,7 +32,13 @@ from hgraph_oms.model import (
     OrderSnapshot,
     OrderStatus,
 )
-from hgraph_oms.pre_trade import EXECUTE_TRADE, check_credit, check_entitlement, check_override_decision
+from hgraph_oms.pre_trade import (
+    check_credit,
+    check_draft_only,
+    check_fill,
+    check_order_permission,
+    check_override_decision,
+)
 from hgraph_oms.state_machine import amended_details, apply_message
 
 __all__ = ("OrderBookOutput", "process_messages", "order_book")
@@ -118,22 +125,24 @@ def process_messages(
     orders: dict[str, OrderSnapshot],
     messages: tuple[OrderMessage, ...],
     credit: Mapping[str, CreditPosition],
-    permissions: Mapping[str, frozenset[str]] | None = None,
+    permissions: Mapping[str, frozenset[str]],
     *,
     at: datetime,
+    enforce_entitlements: bool = False,
+    allow_self_fill: bool = False,
     rules: CreditRules = CreditRules(),
-    override_permissions: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[dict[str, OrderSnapshot], tuple[OrderResponse, ...]]:
     """Check and apply a batch of messages in order.
 
     :param orders: All known orders by ID.  Updated in place.
     :param messages: The messages to process, in arrival order.
     :param credit: Credit position per counterparty symbol.
-    :param permissions: Allowed actions per user, or ``None`` when entitlements are not enforced.
+    :param permissions: Allowed actions per user.  AI agents are refused and credit override decisions
+        are checked against these even when entitlements are not enforced.
     :param at: Processing time stamped on the orders and responses, and the date limits must be valid on.
+    :param enforce_entitlements: Whether every message needs its user to hold the matching action.
+    :param allow_self_fill: Whether whoever entered or amended an order may also fill it.
     :param rules: How orders are valued for the credit check.
-    :param override_permissions: Allowed actions per user, for deciding credit overrides.  These are
-        checked even when ``permissions`` is ``None``: a user not listed cannot decide one.
     :returns: ``(changed, responses)`` — the orders that changed, and one response per message.
     """
     changed: dict[str, OrderSnapshot] = {}
@@ -141,11 +150,16 @@ def process_messages(
 
     for message in messages:
         current = orders.get(message.order_id)
-        if isinstance(message, (ApproveCredit, DeclineCredit)):
+        failure = check_draft_only(message.user_id, permissions)
+        if failure:
+            pass
+        elif isinstance(message, (ApproveCredit, DeclineCredit)):
             approval = message.approval if isinstance(message, ApproveCredit) else None
-            failure = check_override_decision(message.user_id, approval, rules, override_permissions or {})
+            failure = check_override_decision(message.user_id, approval, rules, permissions)
         else:
-            failure = check_entitlement(message.user_id, EXECUTE_TRADE, permissions)
+            failure = check_order_permission(message, current, permissions if enforce_entitlements else None)
+        if not failure and isinstance(message, FillOrder):
+            failure = check_fill(message, current, allow_self_fill=allow_self_fill)
         if not failure:
             message, failure = _credit_checked(message, current, orders, credit, rules, at)
 
@@ -184,6 +198,7 @@ def order_book(
     credit: TSD[str, TS[CreditPosition]],
     permissions: TSD[str, TS[frozenset[str]]],
     enforce_entitlements: bool = False,
+    allow_self_fill: bool = False,
     initial_orders: tuple[OrderSnapshot, ...] = (),
     rules: CreditRules = CreditRules(),
     _state: STATE[_OrderBookState] = None,
@@ -198,7 +213,9 @@ def order_book(
     :param credit: Credit position per counterparty symbol.  A counterparty with no entry is
         unknown and its orders are refused.
     :param permissions: Allowed entitlement actions per user.
-    :param enforce_entitlements: When ``True``, every message's user must hold ``execute_trade``.
+    :param enforce_entitlements: When ``True``, every message's user must hold the action it needs
+        (see :func:`~hgraph_oms.pre_trade.check_order_permission`).
+    :param allow_self_fill: When ``True``, whoever entered or amended an order may also fill it.
     :param initial_orders: Orders to start with, e.g. rebuilt from the event log after a restart.
     :param rules: How orders are valued for the credit check.
     """
@@ -214,9 +231,10 @@ def order_book(
         _state.orders,
         messages.value,
         credit_now,
-        held if enforce_entitlements else None,
+        held,
         at=at,
+        enforce_entitlements=enforce_entitlements,
+        allow_self_fill=allow_self_fill,
         rules=rules,
-        override_permissions=held,
     )
     return {"orders": changed, "responses": responses}

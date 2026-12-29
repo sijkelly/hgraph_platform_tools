@@ -12,6 +12,7 @@ Usage::
     engine = OrderEngine("order_events.db")
     engine.start()
     engine.set_credit(CreditPosition(counterparty="ACME", limit_amount=1_000_000.0))
+    engine.set_permissions("trader1", frozenset({"place_order"}))
     response = engine.submit(NewOrder(order_id="ORD-1", user_id="trader1", details=details))
     engine.stop()
 """
@@ -44,8 +45,9 @@ class OrderEngine:
     """Runs the order book graph in real time and answers submitted messages.
 
     :param db_path: SQLite file path or PostgreSQL URL of the database holding the order event log.
-    :param enforce_entitlements: When ``True``, users must hold ``execute_trade``
-        (see :meth:`set_permissions`) for their messages to be applied.
+    :param enforce_entitlements: When ``True``, users must hold the action a message needs
+        (see :meth:`set_permissions`) for it to be applied.  AI agents are refused either way.
+    :param allow_self_fill: Whether whoever entered or amended an order may also fill it.
     :param credit_rules: How orders are valued for the credit check, and what happens without a limit.
     :param trade_sink: Called on the graph thread with the trade tickets of each batch's fills,
         after the batch is logged and before callers are answered.  On start it is also given
@@ -58,6 +60,7 @@ class OrderEngine:
         db_path: str,
         *,
         enforce_entitlements: bool = False,
+        allow_self_fill: bool = False,
         credit_rules: CreditRules = CreditRules(),
         trade_sink: Callable[[tuple[TradeTicket, ...]], object] | None = None,
         override_sink: Callable[[tuple[AcceptedOverride, ...]], object] | None = None,
@@ -65,6 +68,7 @@ class OrderEngine:
         self.db_path = db_path
         self._db = get_database(db_path)
         self.enforce_entitlements = enforce_entitlements
+        self.allow_self_fill = allow_self_fill
         self.credit_rules = credit_rules
         self._trade_sink = trade_sink
         self._override_sink = override_sink
@@ -271,6 +275,7 @@ class OrderEngine:
             on_ready=self._on_ready,
             on_output=self._on_output,
             enforce_entitlements=self.enforce_entitlements,
+            allow_self_fill=self.allow_self_fill,
             initial_orders=tuple(self._orders.values()),
             rules=self.credit_rules,
         )

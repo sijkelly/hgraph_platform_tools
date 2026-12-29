@@ -32,6 +32,7 @@ def get_current_user(request: Request) -> dict:
         "user_id": user_id,
         "role": role,
         "allowed_actions": sorted(get_allowed_actions(role)) if role else [],
+        "self_fill_allowed": bool(getattr(request.app.state, "allow_self_fill", False)),
         "auth_mode": getattr(request.app.state, "auth_mode", "header"),
         "tenant_id": getattr(request.app.state, "tenant_id", ""),
     }

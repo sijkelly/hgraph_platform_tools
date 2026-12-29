@@ -49,6 +49,7 @@ from hgraph_api.services.order_engine import (
     new_order_id,
     order_db_target,
     sync_credit,
+    sync_permissions,
 )
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.model import NewOrder
@@ -367,6 +368,8 @@ def seed(db_dir: str) -> None:
     update_user_role(conn, "demo", "Trader")
     update_user_role(conn, "admin", "Super User")
     update_user_role(conn, "sales1", "Sales")
+    update_user_role(conn, "ai-agent", "AI Agent")
+    update_user_role(conn, "seed", "Sales")  # enters the sample orders below
     conn.close()
 
     # -----------------------------------------------------------------------
@@ -440,6 +443,7 @@ def seed(db_dir: str) -> None:
     try:
         for o in sample_orders:
             details = details_from_fields(**o)
+            sync_permissions(engine, "seed")
             sync_credit(engine, credit_db, party_db, details.counterparty)
             response = engine.submit(NewOrder(order_id=new_order_id(), user_id="seed", details=details))
             if not response.accepted:
@@ -451,7 +455,8 @@ def seed(db_dir: str) -> None:
     print("  - 5 legal entities, 4 trading relationships")
     print("  - 6 credit limits, 4 credit utilizations")
     print("  - 3 portfolios, 5 books")
-    print("  - 3 users (demo/Trader, admin/Super User, sales1/Sales)")
+    print("  - 4 users (demo/Trader, admin/Super User, sales1/Sales, ai-agent/AI Agent)")
+    print("    Whoever enters an order cannot fill it: enter it as sales1 and fill it as demo")
     print("  - 5 sample orders")
     print(f"\nStart the API:  uv run hgraph-tools serve --db-dir {db_dir}")
 

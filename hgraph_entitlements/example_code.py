@@ -31,18 +31,26 @@ logger = logging.getLogger(__name__)
 
 # Static mapping of roles to allowed actions.
 # This mapping is hard-coded and changes require a release.
+#
+# The order API and engine check these (see hgraph_oms.pre_trade and hgraph_api.middleware.auth):
+#   view_data      read orders, trades, proposals, credit, parties and portfolios
+#   place_order    enter orders and confirm proposals; amend and cancel the orders you entered
+#   execute_trade  accept, reject and fill orders; amend (with place_order) and cancel anyone's
+#   propose_order  draft an order for a person to confirm
+#   draft_only     a restriction, not a right: whoever has it can only read and draft, whatever else they
+#                  have and whether or not entitlements are enforced
 STATIC_ROLES: Dict[str, Set[str]] = {
     "Read_only": {"view_data"},
-    "Trader": {"execute_trade", "place_order"},
-    "Trading Manager": {"execute_trade", "place_order", "approve_trade"},
-    "Ops": {"view_logs"},
-    "Ops Manager": {"view_logs", "manage_ops"},
-    "Middle Office": {"settle_trade"},
-    "Middle Office Manager": {"settle_trade", "approve_settlement"},
-    "FinCon": {"view_financials"},
-    "FinCon Manager": {"view_financials", "approve_financials"},
-    "Sales": {"access_sales_data"},
-    "Sales Manager": {"access_sales_data", "approve_sales"},
+    "Trader": {"view_data", "execute_trade", "place_order"},
+    "Trading Manager": {"view_data", "execute_trade", "place_order", "approve_trade"},
+    "Ops": {"view_data", "view_logs"},
+    "Ops Manager": {"view_data", "view_logs", "manage_ops"},
+    "Middle Office": {"view_data", "settle_trade"},
+    "Middle Office Manager": {"view_data", "settle_trade", "approve_settlement"},
+    "FinCon": {"view_data", "view_financials"},
+    "FinCon Manager": {"view_data", "view_financials", "approve_financials"},
+    "Sales": {"view_data", "place_order", "access_sales_data"},
+    "Sales Manager": {"view_data", "place_order", "access_sales_data", "approve_sales"},
     "Production Support": {"view_system_status"},
     "Production Support Manager": {"view_system_status", "manage_support"},
     "Dev": {"view_dev_logs"},
@@ -51,6 +59,8 @@ STATIC_ROLES: Dict[str, Set[str]] = {
     "Compliance": {"view_data", "approve_override_compliance"},
     "Credit Manager": {"view_data", "approve_override_credit"},
     "Senior Management": {"view_data", "approve_override_senior_management"},
+    # Every AI agent's user ID must have this role: it is how the platform knows it is not a person
+    "AI Agent": {"view_data", "propose_order", "draft_only"},
     "Super User": {"all_permissions"},
 }
 

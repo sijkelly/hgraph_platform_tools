@@ -17,6 +17,8 @@ notification pipelines for commodity and financial trade processing.
 - **Lifecycle state machine** — Pending → Working → Partially Filled → Filled, with reject, amend and cancel;
   invalid transitions are refused with a reason
 - **Pre-trade checks** — Credit (including other open orders and unreported fills) and entitlements
+- **Fill checks** — A fill at a price worse than the order's limit is refused, and so is a fill by whoever
+  entered or amended the order (see "Entitlements")
 - **hgraph order book** — The checks and state machine run as an hgraph node, identically live or in simulation
 - **Event log and replay** — Every message and its outcome is appended to SQLite; orders are rebuilt from the
   log on restart
@@ -87,7 +89,8 @@ a limit that arrives before the order is accepted takes over.
   confirm it.
 - **MCP server** — `hgraph-tools mcp --api-url http://localhost:8000 --user-id ai-agent` gives an AI agent
   tools to read orders, trades, counterparties, credit and products and to draft proposals. There is no tool
-  that submits, amends, fills or cancels an order.
+  that submits, amends, fills or cancels an order. The agent's user needs the `AI Agent` role
+  (`hgraph-tools entitlements update ai-agent "AI Agent"`), and the tools do not work without it.
 
 ### Database
 - **SQLite by default** — With nothing configured, each store is a SQLite file in the API's database
@@ -125,12 +128,13 @@ a limit that arrives before the order is accepted takes over.
   incomplete.
 - **User IDs** — The user ID is the token's `sub` claim, or the claim named by `OIDC_USER_CLAIM` (for example
   `email`). Entitlements must be granted to that same ID. `GET /api/v1/me` shows who the API takes you to be.
-  Set `API_ENFORCE_ENTITLEMENTS=true` as well, or any signed-in user can trade.
+  A signed-in user with no role can do nothing else.
 - **WebSockets** — Send the token in the `Authorization` header, or from a browser as the subprotocol pair
   `new WebSocket(url, ["bearer", token])`.
 - **Agents** — Give the MCP server its own service account: set `OMS_TOKEN_URL`, `OMS_CLIENT_ID` and
   `OMS_CLIENT_SECRET` (client-credentials grant, renewed automatically), or `OMS_API_TOKEN` for a fixed token.
-  Because the agent's identity comes from its token, it cannot confirm its own proposals.
+  Give that account's user ID the `AI Agent` role. Because the agent's identity comes from its token, it
+  cannot pass itself off as a person.
 
 ### hg_oap Adapters (`hgraph_oap_adapter`)
 - **Domain adapters** — Convert `hg_oap` swaps, parties, order lifecycle events and regulatory
@@ -147,7 +151,30 @@ a limit that arrives before the order is accepted takes over.
 - **Kafka integration** — Send messages with configurable retry and exponential backoff
 
 ### Entitlements
-- **Role-based access control** — Static role definitions with action-level permissions
+- **Role-based access control** — Every API request needs a role that allows it. Roles are listed in
+  `hgraph_entitlements/example_code.py` and given with `hgraph-tools entitlements update <user> "<role>"`,
+  which takes effect on the user's next request.
+
+  | Role | Read | Enter orders, confirm proposals | Accept, reject and fill |
+  |---|---|---|---|
+  | Trader, Trading Manager, Super User | Yes | Yes | Yes |
+  | Sales, Sales Manager | Yes | Yes | No |
+  | AI Agent | Yes | No, only draft proposals | No |
+  | Read_only, Ops, Middle Office, FinCon, Compliance, Credit Manager, Senior Management | Yes | No | No |
+  | Dev, Production Support | No | No | No |
+
+  Sales can amend and cancel only the orders they entered; traders can amend and cancel any. Everyone who can
+  read sees all orders and credit limits: there is no restriction by desk or by client.
+- **AI agents** — A user with the `AI Agent` role can only read and draft, whatever the settings below and
+  whatever else the role is given. The role is how the platform knows a user is not a person, so give it to
+  every agent. An agent without it is refused as an unknown user while entitlements are on, but is treated
+  like anyone else if they are off.
+- **Entering and filling** — Whoever entered or amended an order cannot fill it, `Super User` included. A desk
+  too small to split the two can set `ORDER_ALLOW_SELF_FILL=true`.
+- **Fill price** — A fill above a Buy order's limit, or below a Sell order's, is refused. If the desk did agree
+  to it, amend the order's price first; someone else then records the fill.
+- **On by default** — `API_ENFORCE_ENTITLEMENTS=false` switches role checks off for development. The rules for
+  AI agents, for entering and filling, and for fill prices still apply.
 - **Pipeline integration** — Optional pre-check before trade execution
 - **Event-driven** — Forward propagation graph for permission change events
 
@@ -200,6 +227,14 @@ docker compose run --rm api python /app/scripts/seed_demo_data.py --db-dir /data
 docker compose up -d
 ```
 
+Without the demo data nobody has a role yet, so give the first users theirs. At least two people are needed to
+take an order from entry to fill:
+
+```bash
+docker compose exec api hgraph-tools entitlements update alice Sales
+docker compose exec api hgraph-tools entitlements update bob Trader
+```
+
 Settings are read from `.env` if there is one (see `.env.example`), for example `AUTH_MODE=oidc` or
 `TRADE_KAFKA_TOPIC`. Without compose:
 
@@ -248,6 +283,7 @@ hgraph-tools book --input_dir trades/ --output_dir output/ --fail-fast
 hgraph-tools entitlements update trader1 Trader
 hgraph-tools entitlements query trader1
 hgraph-tools entitlements check trader1 execute_trade
+hgraph-tools entitlements update ai-agent "AI Agent"
 
 # Static data
 hgraph-tools static-admin --init-db --db-path static_data.db

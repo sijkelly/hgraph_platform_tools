@@ -92,15 +92,18 @@ jobs:
               db, CreditLimit(counterparty_symbol="ACME", limit_type=CreditLimitType.BILATERAL, limit_amount=1e6)
           )
           PY
+          # Everyone needs a role, and whoever enters an order cannot fill it
+          docker exec oms hgraph-tools entitlements update ci-sales Sales
+          docker exec oms hgraph-tools entitlements update ci-trader Trader
           # An order, accepted and filled, must come out as a booked trade
           api=http://localhost:8000/api/v1
-          order_id=$(curl -fs -X POST "$api/orders" -H 'X-User-Id: ci' -H 'Content-Type: application/json' \
+          order_id=$(curl -fs -X POST "$api/orders" -H 'X-User-Id: ci-sales' -H 'Content-Type: application/json' \
             -d '{"instrument":"Henry Hub Natural Gas","side":"Buy","quantity":"10000","unit":"MMBtu","price":"3.5","counterparty":"ACME","delivery_period":"January 2027","order_type":"Limit"}' \
             | python3 -c 'import json, sys; print(json.load(sys.stdin)["order_id"])')
-          curl -fs -X PATCH "$api/orders/$order_id" -H 'X-User-Id: ci' -H 'Content-Type: application/json' -d '{"status":"Working"}'
-          curl -fs -X POST "$api/orders/$order_id/fills" -H 'X-User-Id: ci' -H 'Content-Type: application/json' -d '{"quantity":"10000","price":"3.5"}'
+          curl -fs -X PATCH "$api/orders/$order_id" -H 'X-User-Id: ci-trader' -H 'Content-Type: application/json' -d '{"status":"Working"}'
+          curl -fs -X POST "$api/orders/$order_id/fills" -H 'X-User-Id: ci-trader' -H 'Content-Type: application/json' -d '{"quantity":"10000","price":"3.5"}'
           sleep 2
-          curl -fs "$api/orders/$order_id/trades" | tee trades.json
+          curl -fs "$api/orders/$order_id/trades" -H 'X-User-Id: ci-trader' | tee trades.json
           python3 -c 'import json; trades = json.load(open("trades.json")); assert [t["status"] for t in trades] == ["Booked"], trades'
           docker stop oms
 

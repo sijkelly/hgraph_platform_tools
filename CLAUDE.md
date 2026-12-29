@@ -27,7 +27,9 @@ The project consumes hgraph as a dependency and follows its coding conventions.
 7. Keep business rules in **pure functions** and hgraph nodes thin. Modules whose signatures use time-series
    types (``TS[...]``, ``TSD[...]``) need a mypy override in ``pyproject.toml``; keep plain Python out of them.
 8. **An AI agent never changes an order.** Agents read and draft proposals (``hgraph_api/mcp_server.py``);
-   a person confirms. Do not add agent tools that submit, amend, fill or cancel.
+   a person confirms. Do not add agent tools that submit, amend, fill or cancel. The API and the engine refuse
+   the ``AI Agent`` role anything else, whatever the settings; a new write endpoint needs an entry in
+   ``_WRITE_RULES`` (``middleware/auth.py``) or it is refused to everyone.
 9. **Black, mypy and pytest must all pass** — CI (``.github/workflows/ci.yml``) runs them on every pull request.
 
 ---
@@ -223,6 +225,7 @@ hgraph-tools book --input_file trade.json --output_dir output/
 hgraph-tools entitlements update trader1 Trader
 hgraph-tools entitlements query trader1
 hgraph-tools entitlements check trader1 execute_trade
+hgraph-tools entitlements update ai-agent "AI Agent"
 
 # Static data
 hgraph-tools static-admin --init-db --db-path static_data.db

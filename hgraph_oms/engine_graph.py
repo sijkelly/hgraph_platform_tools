@@ -78,6 +78,7 @@ def build_engine_graph(
     on_ready: Callable[[Callable[[Envelope], bool]], None],
     on_output: Callable[[dict[str, OrderSnapshot], tuple[OrderResponse, ...], tuple[TradeTicket, ...]], None],
     enforce_entitlements: bool = False,
+    allow_self_fill: bool = False,
     initial_orders: tuple[OrderSnapshot, ...] = (),
     rules: CreditRules = CreditRules(),
 ):
@@ -87,6 +88,7 @@ def build_engine_graph(
     :param on_output: Called on the graph thread for every processed batch with the orders that
         changed, the responses, and the trade tickets of any fills in the batch.
     :param enforce_entitlements: Passed to :func:`~hgraph_oms.order_book.order_book`.
+    :param allow_self_fill: Likewise.
     :param initial_orders: Orders the book starts with.
     :param rules: How orders are valued for the credit check.
     :returns: A graph to pass to ``run_graph`` in real-time mode.
@@ -111,6 +113,7 @@ def build_engine_graph(
             _credit(received),
             _permissions(received),
             enforce_entitlements=enforce_entitlements,
+            allow_self_fill=allow_self_fill,
             initial_orders=initial_orders,
             rules=rules,
         )

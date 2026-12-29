@@ -3,7 +3,9 @@ MCP server that gives an AI agent access to the OMS.
 
 The server is a client of the REST API, so an agent goes through the same
 authentication, entitlement checks and order engine as any other caller, and
-is identified by its own user ID.  It can read orders, trades, credit and
+is identified by its own user ID.  That user must have the ``AI Agent`` role, which is what
+makes the API refuse it anything but reading and drafting; the tools do not work without
+it.  It can read orders, trades, credit and
 reference data, and it can *draft* an order as a proposal.  There is
 deliberately no tool that submits, amends, fills or cancels an order: a person
 confirms a proposal through the API or UI, and that person must not be the
@@ -18,6 +20,7 @@ from typing import Any, Callable
 import httpx
 
 from hgraph_api.client_auth import ClientAuthError
+from hgraph_oms.pre_trade import DRAFT_ONLY
 from hgraph_oms.trades import DEFAULT_PRODUCTS
 
 __all__ = ("TOOL_NAMES", "OmsApiError", "OmsApiTools", "build_server")
@@ -57,8 +60,21 @@ class OmsApiTools:
 
     def __init__(self, http: Any):
         self._http = http
+        self._known_agent = False
 
     def _call(self, method: str, path: str, **kwargs: Any) -> Any:
+        """Call the API, having first made sure that it knows this caller is an agent."""
+        if not self._known_agent:
+            me = self._request("GET", "/api/v1/me")
+            if DRAFT_ONLY not in me["allowed_actions"]:
+                raise OmsApiError(
+                    f"The OMS does not know that '{me['user_id']}' is an AI agent. An administrator must run: "
+                    f"hgraph-tools entitlements update {me['user_id']} \"AI Agent\""
+                )
+            self._known_agent = True
+        return self._request(method, path, **kwargs)
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> Any:
         try:
             response = self._http.request(method, path, **kwargs)
         except ClientAuthError as exc:

@@ -160,7 +160,14 @@ def _refusal_status(reason: str) -> int:
     """Map the engine's refusal reason to an HTTP status."""
     if "lacks permission" in reason or reason == "User ID is required":
         return 403
-    if reason.startswith(("A credit override must be approved by someone", "Each credit override approval must")):
+    if "is an AI agent" in reason or reason.startswith(
+        (
+            "A credit override must be approved by someone",
+            "Each credit override approval must",
+            "An order must be filled by someone",
+            "Only a trader or whoever entered",
+        )
+    ):
         return 403
     if reason.endswith("not found"):
         return 404
@@ -174,8 +181,7 @@ def _refusal_status(reason: str) -> int:
 def _submit(request: Request, engine: OrderEngine, message: OrderMessage) -> EngineResponse:
     """Send a message to the engine and return its response, whether applied or refused."""
     try:
-        deciding_override = isinstance(message, (ApproveCredit, DeclineCredit))
-        sync_permissions(engine, message.user_id, deciding_override=deciding_override)
+        sync_permissions(engine, message.user_id)
     except Exception as exc:
         logger.error("Entitlements lookup failed for %s: %s (denying)", message.user_id, exc)
         raise HTTPException(status_code=503, detail="Entitlements check unavailable — request denied")

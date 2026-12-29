@@ -161,6 +161,7 @@ def _new_order(
         created_by=message.user_id,
         credit_hold="" if reason else message.credit_hold or "",
         credit_hold_by=message.user_id if message.credit_hold and not reason else "",
+        entered_by=(message.user_id,),
         updated_by=message.user_id,
         created_at=at,
         updated_at=at,
@@ -183,6 +184,8 @@ def _amend(
     reason = reason or check_failure
     if reason:
         return current, reason
+    if message.user_id not in current.entered_by:
+        current = replace(current, entered_by=current.entered_by + (message.user_id,))
     if message.credit_hold is None or current.status is not OrderStatus.PENDING:
         return _next(current, message, at, details=details), ""
     # Approvals were for the smaller order, so they do not carry over

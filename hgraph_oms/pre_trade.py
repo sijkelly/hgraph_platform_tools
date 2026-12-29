@@ -10,12 +10,35 @@ from datetime import datetime
 from typing import Iterable, Mapping
 
 from hgraph_oms.exposure import CreditRules, convert, order_exposure
-from hgraph_oms.model import CreditPosition, OrderSnapshot
+from hgraph_oms.model import (
+    AmendOrder,
+    CancelOrder,
+    CreditPosition,
+    FillOrder,
+    NewOrder,
+    OrderMessage,
+    OrderSnapshot,
+    OrderStatus,
+)
 
-__all__ = ("EXECUTE_TRADE", "OVERRIDE_ACTIONS", "check_credit", "check_entitlement", "check_override_decision")
+__all__ = (
+    "PLACE_ORDER",
+    "EXECUTE_TRADE",
+    "DRAFT_ONLY",
+    "OVERRIDE_ACTIONS",
+    "check_credit",
+    "check_draft_only",
+    "check_entitlement",
+    "check_fill",
+    "check_order_permission",
+    "check_override_decision",
+)
 
-# Entitlements action required to create or change an order
+# Entitlements actions: entering an order, and accepting, rejecting or filling one
+PLACE_ORDER = "place_order"
 EXECUTE_TRADE = "execute_trade"
+# Marks an AI agent, which may never change an order
+DRAFT_ONLY = "draft_only"
 # Approvals a credit override can need, and the entitlements action that lets a user give each one
 OVERRIDE_ACTIONS: Mapping[str, str] = {
     "compliance": "approve_override_compliance",
@@ -101,6 +124,68 @@ def check_entitlement(user_id: str, action: str, permissions: Mapping[str, froze
         return "User ID is required"
     if action not in permissions.get(user_id, frozenset()):
         return f"User '{user_id}' lacks permission '{action}'"
+    return ""
+
+
+def check_draft_only(user_id: str, permissions: Mapping[str, frozenset[str]]) -> str:
+    """Refuse an AI agent, which may draft an order but never submit or change one.
+
+    This is never skipped, whether or not entitlements are enforced, and no other permission outweighs it.
+    """
+    if DRAFT_ONLY in permissions.get(user_id, frozenset()):
+        return f"'{user_id}' is an AI agent: it can draft an order for a person to confirm, but not change one"
+    return ""
+
+
+def check_order_permission(
+    message: OrderMessage, current: OrderSnapshot | None, permissions: Mapping[str, frozenset[str]] | None
+) -> str:
+    """Check the user may send this message about this order.
+
+    Entering and amending need ``place_order``; accepting, rejecting and filling need ``execute_trade``.
+    Someone who only has ``place_order`` can amend and cancel the orders they entered, not other people's.
+
+    :param current: The order as it stands, or ``None`` if there is none.
+    :param permissions: Allowed actions per user, or ``None`` when entitlements are not enforced.
+    :returns: A rejection reason, or an empty string.
+    """
+    if permissions is None:
+        return ""
+    if not isinstance(message, (NewOrder, AmendOrder, CancelOrder)):
+        return check_entitlement(message.user_id, EXECUTE_TRADE, permissions)
+
+    executes = not check_entitlement(message.user_id, EXECUTE_TRADE, permissions)
+    if isinstance(message, CancelOrder) and executes:
+        return ""
+    failure = check_entitlement(message.user_id, PLACE_ORDER, permissions)
+    if failure or executes or isinstance(message, NewOrder) or current is None:
+        return failure
+    if message.user_id not in current.entered_by:
+        return f"Only a trader or whoever entered order {current.order_id} can amend or cancel it"
+    return ""
+
+
+def check_fill(message: FillOrder, current: OrderSnapshot | None, *, allow_self_fill: bool) -> str:
+    """Check who is filling the order, and that the price is no worse than its limit.
+
+    An order that cannot be filled at all is left for the state machine to refuse.
+
+    :param allow_self_fill: Whether whoever entered or amended the order may also fill it.
+    :returns: A rejection reason, or an empty string.
+    """
+    if current is None or current.status not in (OrderStatus.WORKING, OrderStatus.PARTIALLY_FILLED):
+        return ""
+    if not allow_self_fill and message.user_id in current.entered_by:
+        return "An order must be filled by someone other than whoever entered or amended it"
+    limit = current.details.price
+    if limit is None:
+        return ""
+    buying = current.details.side == "Buy"
+    if message.price > limit if buying else message.price < limit:
+        return (
+            f"Fill price {message.price:g} is worse than the order's limit: "
+            f"{'at most' if buying else 'at least'} {limit:g} for a {current.details.side} order"
+        )
     return ""
 
 
