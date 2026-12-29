@@ -1,0 +1,44 @@
+# Adds a single Kafka broker and publishes every booked trade to it. For local use and testing only:
+# one broker, no encryption and no sign-in.
+#
+#   docker compose -f compose.yaml -f compose.kafka.yaml up --build
+#
+# Combines with compose.postgres.yaml. The broker is reachable from the other containers only; read the
+# trades with the console consumer inside it (see README, "Docker").
+
+services:
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      # One broker, so nothing can be replicated
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - oms-kafka:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+    restart: unless-stopped
+
+  api:
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TRADE_KAFKA_TOPIC: ${TRADE_KAFKA_TOPIC:-trades.booked}
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+volumes:
+  oms-kafka:

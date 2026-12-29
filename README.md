@@ -176,9 +176,11 @@ as in the setup above.
 # Build and start the API on http://localhost:8000, with its data in a named volume
 docker compose up --build -d
 
-# Optional: load the demo data, then restart so the API picks up the seeded orders
+# Optional: load the demo data with the API stopped, then start it again.
+# Do this once: every run adds another set of sample orders.
+docker compose stop api
 docker compose run --rm api python /app/scripts/seed_demo_data.py --db-dir /data
-docker compose restart api
+docker compose up -d
 ```
 
 Settings are read from `.env` if there is one (see `.env.example`), for example `AUTH_MODE=oidc` or
@@ -194,6 +196,24 @@ To run it with PostgreSQL for all order, reference and entitlement data:
 ```bash
 POSTGRES_PASSWORD=choose-one docker compose -f compose.yaml -f compose.postgres.yaml up --build -d
 ```
+
+To also run a Kafka broker and publish every booked trade to it (topic `trades.booked`, or `TRADE_KAFKA_TOPIC`),
+add `compose.kafka.yaml`. It works with or without the PostgreSQL file. It is a single unsecured broker for
+local use, not a production setup.
+
+```bash
+export POSTGRES_PASSWORD=choose-one
+export COMPOSE_FILE=compose.yaml:compose.postgres.yaml:compose.kafka.yaml   # used by every command below
+docker compose up --build -d
+
+# Watch booked trades arrive (Ctrl-C to stop)
+docker compose exec kafka /opt/kafka/bin/kafka-console-consumer.sh \
+    --bootstrap-server kafka:9092 --topic trades.booked --from-beginning
+```
+
+Pass the same set of compose files to every command (`stop`, `run`, `logs`, `down`), or set `COMPOSE_FILE` as
+above; otherwise compose starts the API without the database or the broker. After a restart the order engine,
+and with it delivery of trades still waiting, starts on the first request that uses orders.
 
 The image is built for `linux/amd64`, because hgraph publishes Linux wheels for x86-64 only; on Apple Silicon
 it runs under emulation. Other commands run the same way, e.g. `docker run --rm hgraph-oms hgraph-tools --help`.
