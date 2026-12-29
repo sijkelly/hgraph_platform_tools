@@ -1,0 +1,105 @@
+# A scripted demo: the platform, its front end, a Kafka broker, and a page that plays the client inbox
+# and the ETRM. Start it with scripts/demo/run.sh; see scripts/demo/README.md.
+#
+# It stands alone: its own containers, data and ports, and nothing from .env, so it cannot touch another
+# local installation or a real system. Needs hg_oap and hgraph_oms_ui checked out next to this repository.
+
+# seed builds the image; api and stage run the same one
+x-platform: &platform
+  image: hgraph-oms:demo
+  platform: linux/amd64
+  pull_policy: never
+
+x-settings: &settings
+  API_DB_DIR: /data
+  ENTITLEMENTS_DB_PATH: /data/hgraph_entitlements.db
+  INTERNAL_PARTY_ID: DEMO-DESK
+
+services:
+  kafka:
+    extends:
+      file: compose.kafka.yaml
+      service: kafka
+    volumes: !override
+      - demo-kafka:/var/lib/kafka/data
+    restart: "no"
+
+  seed:
+    <<: *platform
+    pull_policy: build
+    build:
+      context: .
+      additional_contexts:
+        hg_oap: ../hg_oap
+    working_dir: /app
+    command: ["python", "-m", "scripts.demo.seed", "--db-dir", "/data"]
+    environment: *settings
+    volumes:
+      - demo-data:/data
+
+  api:
+    <<: *platform
+    environment:
+      <<: *settings
+      API_HOST: 0.0.0.0
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TRADE_KAFKA_TOPIC: demo.trades
+      # Whatever the settings file below says, use the demo's own data
+      AUTH_MODE: header
+      DATABASE_URL: ""
+      TENANT_ID: ""
+    # The API's AI model settings, given by run.sh --live. Without them no model is called
+    env_file:
+      - path: ${DEMO_MODEL_SETTINGS:-/dev/null}
+    volumes:
+      - demo-data:/data
+    healthcheck:
+      interval: 5s
+      start_period: 60s
+    depends_on:
+      seed:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+
+  stage:
+    <<: *platform
+    working_dir: /app
+    # DEMO_STAGE_ARGS is empty, or --live when run.sh is given that
+    command: ["sh", "-c", "exec python -m scripts.demo.stage --api-url http://api:8000 --kafka kafka:9092 --host 0.0.0.0 ${DEMO_STAGE_ARGS:-}"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/state', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+    ports:
+      - "127.0.0.1:8090:8090"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  ui:
+    build:
+      context: ../hgraph_oms_ui
+      dockerfile_inline: |
+        FROM node:22-slim
+        WORKDIR /ui
+        COPY package.json package-lock.json ./
+        RUN npm ci --ignore-scripts --no-audit --no-fund
+        COPY index.html vite.config.ts tsconfig*.json ./
+        COPY public ./public
+        COPY src ./src
+        RUN VITE_AUTH_MODE=dev VITE_API_BASE_URL= npx vite build
+        CMD ["npx", "vite", "preview", "--host", "0.0.0.0", "--port", "5180", "--strictPort"]
+    image: hgraph-oms-ui:demo
+    environment:
+      API_PROXY_TARGET: http://api:8000
+    ports:
+      - "127.0.0.1:5180:5180"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  demo-data:
+  demo-kafka:
