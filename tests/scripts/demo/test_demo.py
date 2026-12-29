@@ -89,6 +89,7 @@ def test_live_reading_comes_from_the_parser_and_is_not_labelled_prepared(api, mo
         fields = {**message.reading, "quantity": "40000"}
         return {**{k: {"value": v, "confidence": 0.9} for k, v in fields.items()}, "warnings": [], "raw_text": text}
 
+    monkeypatch.setenv("AI_PROVIDER", "openai-compatible")
     monkeypatch.setattr("hgraph_api.services.nlp_order_parser.parse_order_text", parse)
     status, (proposal,) = _send(_stage(api, live=True), "gas")
     assert status == "drafted"
@@ -101,9 +102,10 @@ def test_failed_live_reading_does_not_fall_back_to_the_prepared_one(api, monkeyp
     def parse(*_, **__):
         raise RuntimeError("Order parsing is unavailable")
 
+    monkeypatch.setenv("AI_PROVIDER", "openai-compatible")
     monkeypatch.setattr("hgraph_api.services.nlp_order_parser.parse_order_text", parse)
-    status, (reason,) = _send(_stage(api, live=True), "gas")
-    assert status == "failed" and "Order parsing is unavailable" in reason
+    status, reasons = _send(_stage(api, live=True), "gas")
+    assert status == "handed_over" and "Read without AI: Order parsing is unavailable" in reasons
     assert api.get("/api/v1/proposals").json() == []
 
 

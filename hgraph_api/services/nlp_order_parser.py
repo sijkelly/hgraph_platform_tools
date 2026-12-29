@@ -260,7 +260,9 @@ def read_order(
     doubts = list(reading.doubts)
     if doubts and os.getenv("AI_PROVIDER", "").strip():
         try:
-            return parse_order_text(text, context, counterparties=counterparties, products=products, today=today)
+            return parse_order_text(
+                text, context=context, counterparties=counterparties, products=products, today=today
+            )
         except RuntimeError as exc:
             logger.warning("The AI model could not read a message: %s", exc)
             doubts.append(f"Read without AI: {exc}")
