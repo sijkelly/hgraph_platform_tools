@@ -225,7 +225,7 @@ git clone https://github.com/sijkelly/hgraph_platform_tools.git
 cd hgraph_platform_tools
 
 # 3. Clone the hg_oap fork next to this repo (pyproject.toml installs it from ../hg_oap)
-git clone -b simon/extensions https://github.com/sijkelly/hg_oap.git ../hg_oap
+git clone -b platform-tools-extensions https://github.com/sijkelly/hg_oap.git ../hg_oap
 
 # 4. Create virtual environment with Python 3.12
 uv venv --python 3.12 .venv
