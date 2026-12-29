@@ -1,0 +1,121 @@
+{
+  "realm": "oms",
+  "enabled": true,
+  "sslRequired": "external",
+  "clients": [
+    {
+      "clientId": "oms-ui",
+      "name": "OMS front end",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://localhost:5173/auth/callback",
+        "http://localhost:5184/auth/callback"
+      ],
+      "webOrigins": [
+        "http://localhost:5173",
+        "http://localhost:5184"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256"
+      },
+      "protocolMappers": [
+        {
+          "name": "oms-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "oms-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "tenant",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "tenant",
+            "claim.value": "acme",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "oms-agent",
+      "name": "AI agent (MCP server)",
+      "publicClient": false,
+      "secret": "agent-secret-for-local-use",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "oms-api audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "oms-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        },
+        {
+          "name": "tenant",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "tenant",
+            "claim.value": "acme",
+            "jsonType.label": "String",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "other-app",
+      "name": "Another application, whose tokens the API must refuse",
+      "publicClient": false,
+      "secret": "other-secret-for-local-use",
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true
+    }
+  ],
+  "users": [
+    {
+      "username": "sam.sales@example.com",
+      "email": "sam.sales@example.com",
+      "emailVerified": true,
+      "firstName": "Sam",
+      "lastName": "Sales",
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "local-only"
+        }
+      ]
+    },
+    {
+      "username": "terry.trader@example.com",
+      "email": "terry.trader@example.com",
+      "emailVerified": true,
+      "firstName": "Terry",
+      "lastName": "Trader",
+      "enabled": true,
+      "credentials": [
+        {
+          "type": "password",
+          "value": "local-only"
+        }
+      ]
+    }
+  ]
+}

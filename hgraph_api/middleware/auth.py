@@ -13,6 +13,7 @@ entitlements system, unless enforcement is switched off.  An AI agent is held to
 reading and drafting whether or not it is.
 """
 
+import asyncio
 import logging
 import re
 
@@ -20,6 +21,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.websockets import WebSocketState
 
 from hgraph_api.services.tokens import HEADER, OIDC, TokenError, TokenServiceError
 from hgraph_oms.pre_trade import DRAFT_ONLY
@@ -29,6 +31,8 @@ __all__ = ("AuthError", "AuthMiddleware", "auth_mode", "authenticate", "accept_w
 logger = logging.getLogger(__name__)
 
 _WS_TOKEN_PROTOCOL = "bearer"
+_WS_CHECK_SECONDS = 30.0  # how often an open WebSocket's token and role are checked again
+_ws_checks: set[asyncio.Task] = set()
 
 # Paths that do not require authentication
 _PUBLIC_PREFIXES = (
@@ -165,7 +169,8 @@ async def accept_websocket(websocket: WebSocket) -> bool:
     In ``oidc`` mode the token comes from the ``Authorization`` header or, for browsers (which
     cannot set headers on a WebSocket), from the subprotocol list ``["bearer", "<token>"]``.
     A caller without a valid token, or whose role may not view data, is refused before the
-    connection is accepted.
+    connection is accepted.  Afterwards the connection is closed once the token expires or the
+    role is taken away; a client with a newer token can connect again.
 
     :returns: ``True`` if the connection was accepted; ``False`` if it was closed.
     """
@@ -178,25 +183,46 @@ async def accept_websocket(websocket: WebSocket) -> bool:
     offered = websocket.scope.get("subprotocols") or []
     if not authorization and len(offered) == 2 and offered[0].lower() == _WS_TOKEN_PROTOCOL:
         authorization, subprotocol = f"Bearer {offered[1]}", offered[0]
+    if refusal := await _websocket_refusal(websocket, authorization):
+        logger.warning("WebSocket connection to %s refused: %s", websocket.url.path, refusal)
+        await websocket.close(code=1008)
+        return False
+    await websocket.accept(subprotocol=subprotocol)
+    check = asyncio.create_task(_close_when_refused(websocket, authorization))
+    _ws_checks.add(check)  # the event loop itself only keeps a weak reference
+    check.add_done_callback(_ws_checks.discard)
+    return True
+
+
+async def _websocket_refusal(websocket: WebSocket, authorization: str | None) -> str:
+    """Return why the caller may not receive data, or an empty string."""
     try:
         user_id = await run_in_threadpool(authenticate, websocket.app, authorization=authorization, user_header=None)
     except AuthError as exc:
-        logger.warning("WebSocket connection to %s refused: %s", websocket.url.path, exc.detail)
-        await websocket.close(code=1008)
-        return False
+        return exc.detail
     if _enforcing(websocket.app):
         try:
             allowed = bool(_VIEW & await run_in_threadpool(_user_actions, user_id or ""))
         except Exception as exc:
-            logger.error("Entitlements lookup failed for %s: %s (denying)", user_id, exc)
-            allowed = False
+            return f"Entitlements lookup failed for {user_id}: {exc}"
         if not allowed:
-            logger.warning("WebSocket connection to %s refused: '%s' may not view data", websocket.url.path, user_id)
-            await websocket.close(code=1008)
-            return False
+            return f"'{user_id}' may not view data"
     websocket.state.user_id = user_id
-    await websocket.accept(subprotocol=subprotocol)
-    return True
+    return ""
+
+
+async def _close_when_refused(websocket: WebSocket, authorization: str | None) -> None:
+    while True:
+        await asyncio.sleep(_WS_CHECK_SECONDS)
+        if WebSocketState.DISCONNECTED in (websocket.client_state, websocket.application_state):
+            return
+        if refusal := await _websocket_refusal(websocket, authorization):
+            logger.info("WebSocket connection to %s closed: %s", websocket.url.path, refusal)
+            try:
+                await websocket.close(code=1008, reason="Sign in again")
+            except RuntimeError:
+                pass  # it closed in the meantime
+            return
 
 
 class AuthMiddleware(BaseHTTPMiddleware):

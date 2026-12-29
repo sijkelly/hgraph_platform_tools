@@ -85,7 +85,8 @@ Run one by hand: ``gh workflow run upstream-check.yml``.
 The order core's stores (``hgraph_oms``) are written against ``hgraph_oms.db.Database`` with ``?`` placeholders.
 The reference-data and entitlement stores open connections with ``hgraph_oms.db.connect``, never
 ``sqlite3.connect``, and keep their SQL to what both SQLite and PostgreSQL accept. Tests that take the ``oms_db`` fixture run on SQLite and, when ``TEST_POSTGRES_URL``
-is set (CI sets it), on PostgreSQL as well.
+is set (CI sets it), on PostgreSQL as well. ``test_keycloak.py`` signs in with a real provider when
+``TEST_KEYCLOAK_URL`` is set (CI sets it).
 
 Tests live in ``tests/`` and mirror the source directory structure:
 
@@ -203,6 +204,7 @@ hgraph_platform_tools/
 ├── hgraph_entitlements/                # Role-based access control
 ├── hgraph_notification/                # Email notifications
 ├── hgraph_static_admin/                # Party, portfolio and credit stores + Kafka subscribers
+├── compose.keycloak.yaml, keycloak/   # Local sign-in provider (docs/sign-in.md)
 ├── monitoring/                         # Example Prometheus settings and alerts
 ├── compose.demo.yaml, scripts/demo/    # Scripted demo (scripts/demo/run.sh; see its README)
 ├── scripts/seed_demo_data.py           # Demo data for the API

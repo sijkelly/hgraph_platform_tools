@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import threading
+import time
 import urllib.request
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -44,6 +45,13 @@ ALGORITHMS = ("RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES
 
 _DISCOVERY_PATH = "/.well-known/openid-configuration"
 _HTTP_TIMEOUT = 10
+# How long the provider's keys are used before asking for them again, so one it withdraws stops working
+_KEY_LIFESPAN = 300.0
+# How soon an unknown key makes us ask again: soon after a rotation, but not on every made-up token
+_UNKNOWN_KEY_COOLDOWN = 5.0
+# If the provider cannot be reached, how long keys it published before stay good, and how often to try it
+_OUTAGE_GRACE = 3600.0
+_OUTAGE_RETRY = 30.0
 
 
 class TokenError(Exception):
@@ -103,6 +111,8 @@ class TokenVerifier:
         self._jwks_url = jwks_url
         self._key_resolver = key_resolver
         self._jwks_client: Any = None
+        self._seen_keys: dict[str, tuple[Any, float]] = {}  # key ID -> the key, and when the provider last had it
+        self._retry_at = 0.0
         self._lock = threading.Lock()
 
     def verify(self, token: str) -> str:
@@ -139,6 +149,10 @@ class TokenVerifier:
         if self.tenant_claim and claims.get(self.tenant_claim) != self.tenant:
             raise TokenError("the token belongs to a different organisation")
 
+        # Many providers let people type in their own address, so an unconfirmed one could be somebody else's
+        if self.user_claim == "email" and claims.get("email_verified") is False:
+            raise TokenError("the email address has not been verified")
+
         user_id = claims.get(self.user_claim)
         if not isinstance(user_id, str) or not user_id.strip():
             raise TokenError(f"the token has no '{self.user_claim}' claim")
@@ -147,13 +161,33 @@ class TokenVerifier:
     def _signing_key(self, token: str) -> Any:
         import jwt
 
+        key_id = str(jwt.get_unverified_header(token).get("kid"))
+        if time.monotonic() < self._retry_at:
+            return self._key_during_outage(key_id)
         with self._lock:
             if self._jwks_client is None:
                 self._jwks_client = jwt.PyJWKClient(
-                    self._jwks_url or self._discover_jwks_url(), cache_keys=True, timeout=_HTTP_TIMEOUT
+                    self._jwks_url or self._discover_jwks_url(),
+                    lifespan=_KEY_LIFESPAN,
+                    cooldown_duration=_UNKNOWN_KEY_COOLDOWN,
+                    timeout=_HTTP_TIMEOUT,
                 )
             client = self._jwks_client
-        return client.get_signing_key_from_jwt(token).key
+        try:
+            key = client.get_signing_key(key_id).key
+        except jwt.PyJWKClientConnectionError as exc:
+            logger.error("The identity provider's keys could not be fetched: %s", exc)
+            self._retry_at = time.monotonic() + _OUTAGE_RETRY
+            return self._key_during_outage(key_id)
+        self._seen_keys[key_id] = (key, time.monotonic())
+        return key
+
+    def _key_during_outage(self, key_id: str) -> Any:
+        """Return a key the provider published recently, so that people already signed in can carry on."""
+        key, seen_at = self._seen_keys.get(key_id, (None, 0.0))
+        if key is None or time.monotonic() - seen_at > _OUTAGE_GRACE:
+            raise TokenServiceError("The identity provider cannot be reached")
+        return key
 
     def _discover_jwks_url(self) -> str:
         url = self.issuer.rstrip("/") + _DISCOVERY_PATH
