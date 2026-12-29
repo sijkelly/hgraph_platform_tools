@@ -1,23 +1,27 @@
 """Tests for the order book graph node, run in simulation with ``eval_node``."""
 
 from dataclasses import replace
+from datetime import datetime, timezone
 
 from hgraph import TS, TSB, TSD, graph
 from hgraph.test import eval_node
 
+from hgraph_oms.exposure import CreditRules
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
     CancelOrder,
     CreditPosition,
+    ExtensionTerms,
     FillOrder,
     NewOrder,
     OrderDetails,
     OrderMessage,
     OrderSnapshot,
     OrderStatus,
+    RequestCreditExtension,
 )
-from hgraph_oms.order_book import OrderBookOutput, order_book
+from hgraph_oms.order_book import OrderBookOutput, order_book, process_messages
 
 
 @graph
@@ -257,3 +261,19 @@ def test_a_sender_cannot_set_what_the_order_book_decides():
     ticks = _run(_book, messages)
     assert ticks[0]["orders"]["O1"].credit_hold == ""
     assert not ticks[1]["orders"]["O1"].credit_override
+
+
+def test_a_sender_cannot_set_the_terms_of_a_limit_extension():
+    forged = ExtensionTerms(requested_limit=1.0, current_limit=None, currency="USD", order_value=1.0)
+    messages = (_new("O1"), RequestCreditExtension(order_id="O1", user_id="trader1", reason="Why", terms=forged))
+    orders, responses = process_messages(
+        {},
+        messages,
+        {"ACME": CreditPosition(counterparty="ACME", limit_amount=1.0)},
+        {},
+        at=datetime(2027, 1, 4, tzinfo=timezone.utc),
+        rules=CreditRules(limit_extensions=True),
+    )
+    assert [r.reason for r in responses] == ["", ""]
+    terms = orders["O1"].credit_extension.terms
+    assert (terms.current_limit, terms.requested_limit) == (1.0, terms.order_value) and terms.order_value > 1.0

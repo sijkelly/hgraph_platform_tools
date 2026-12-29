@@ -63,8 +63,9 @@ _WRITE_RULES = tuple(
         ("POST", r"/api/v1/orders/[^/]+/cancel", _ENTER_OR_EXECUTE),
         ("POST", r"/api/v1/proposals/?", _DRAFT),
         ("POST", r"/api/v1/proposals/[^/]+/(confirm|dismiss)", _ENTER),
+        ("POST", r"/api/v1/overrides/[^/]+/request-extension", _ENTER),
         # The engine always checks these, against the approvals this deployment needs
-        ("POST", r"/api/v1/overrides/[^/]+/(approve|decline)", _NOTHING),
+        ("POST", r"/api/v1/overrides/[^/]+/(approve|decline)(-extension)?", _NOTHING),
     )
 )
 

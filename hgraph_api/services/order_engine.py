@@ -12,7 +12,7 @@ import math
 import os
 import threading
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import date, datetime, timezone
 from typing import Any, Iterable
 
@@ -21,13 +21,15 @@ from fastapi import FastAPI
 from hg_oap.credit.credit_limit import CreditLimit, CreditLimitType, CreditStatus
 
 from hgraph_api.config import api_config
+from hgraph_api.services.credit_email import credit_email_sender, email_settings
 from hgraph_api.services.credit_rules import credit_rules_from_settings
 from hgraph_oms.booking import BOOKED, PENDING, TradeBooker, TradeBooking
-from hgraph_oms.credit_overrides import OverrideReportStore
-from hgraph_oms.delivery import OverridePublisher, TradePublisher, TradeSender, kafka_trade_sender
+from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM, CreditMessageStore
+from hgraph_oms.delivery import CreditMessagePublisher, TradePublisher, TradeSender, kafka_trade_sender
 from hgraph_oms.engine import OrderEngine
+from hgraph_oms.exposure import CreditRules
 from hgraph_oms.settings import database_target
-from hgraph_oms.model import CreditPosition, OrderDetails, OrderSnapshot
+from hgraph_oms.model import CreditExtension, CreditPosition, OrderDetails, OrderSnapshot
 
 __all__ = (
     "ORDER_EVENTS_DB",
@@ -35,7 +37,7 @@ __all__ = (
     "order_db_target",
     "get_order_engine",
     "get_trade_booker",
-    "override_topic",
+    "check_credit_message_settings",
     "stop_order_engine",
     "new_order_id",
     "parse_number",
@@ -52,7 +54,7 @@ logger = logging.getLogger(__name__)
 
 ORDER_EVENTS_DB = "order_events.db"
 TRADE_BOOKINGS_DB = "trade_bookings.db"
-CREDIT_OVERRIDES_DB = "credit_overrides.db"
+CREDIT_MESSAGES_DB = "credit_messages.db"
 
 _engine_lock = threading.Lock()
 
@@ -96,31 +98,43 @@ def _trade_publisher(app: FastAPI, booker: TradeBooker) -> TradePublisher | None
     return TradePublisher(booker, topic, sender)
 
 
-def override_topic(*, required: bool = True) -> str:
-    """Return the topic credit overrides are reported to.
+def check_credit_message_settings(rules: CreditRules) -> None:
+    """Check that messages about credit have somewhere to go.
 
-    :raises RuntimeError: If it is required and not configured.
+    :raises RuntimeError: If overrides or extensions are on with no topic for the credit system, or the
+        credit officer's address is set without a mail server.
     """
-    topic = _setting("CREDIT_OVERRIDE_KAFKA_TOPIC")
-    if required and not topic:
+    if (rules.override_approvals or rules.limit_extensions) and not _setting("CREDIT_SYSTEM_KAFKA_TOPIC"):
         raise RuntimeError(
-            "CREDIT_OVERRIDE_APPROVALS needs CREDIT_OVERRIDE_KAFKA_TOPIC: every override is reported to the credit system"
+            "CREDIT_OVERRIDE_APPROVALS and CREDIT_LIMIT_EXTENSIONS need CREDIT_SYSTEM_KAFKA_TOPIC: "
+            "the credit system is told of every override and extension"
         )
-    return topic
+    if _setting("CREDIT_OFFICER_EMAIL"):
+        email_settings()
 
 
-def _override_publisher(app: FastAPI, store: OverrideReportStore, *, required: bool) -> OverridePublisher | None:
-    """Build the publisher that reports overrides. ``app.state.override_sender`` replaces the Kafka sender.
+def _credit_publishers(app: FastAPI, store: CreditMessageStore) -> list[CreditMessagePublisher]:
+    """Build the publishers for the credit system and the credit officer, for those that are configured.
 
-    It runs whenever there is a topic, so reports still waiting go out after overrides are switched off.
+    They run even when overrides and extensions are off, so that messages still waiting go out.
+    ``app.state.credit_sender`` and ``app.state.credit_email_sender`` replace Kafka and SMTP.
     """
-    topic = override_topic(required=required)
-    if not topic:
-        return None
-    sender: TradeSender = getattr(app.state, "override_sender", None) or kafka_trade_sender(
-        _setting("KAFKA_BOOTSTRAP_SERVERS") or None
-    )
-    return OverridePublisher(store, topic, sender)
+    publishers = []
+    if topic := _setting("CREDIT_SYSTEM_KAFKA_TOPIC"):
+        sender: TradeSender = getattr(app.state, "credit_sender", None) or kafka_trade_sender(
+            _setting("KAFKA_BOOTSTRAP_SERVERS") or None
+        )
+        publishers.append(CreditMessagePublisher(store, CREDIT_SYSTEM, topic, sender))
+    if addresses := _setting("CREDIT_OFFICER_EMAIL"):
+        email: TradeSender = getattr(app.state, "credit_email_sender", None) or credit_email_sender(email_settings())
+        publishers.append(CreditMessagePublisher(store, CREDIT_OFFICER, addresses, email))
+    return publishers
+
+
+def _publishers(app: FastAPI) -> list[TradePublisher | CreditMessagePublisher]:
+    """Every publisher started with the app's order engine."""
+    trades: TradePublisher | None = getattr(app.state, "trade_publisher", None)
+    return ([trades] if trades is not None else []) + getattr(app.state, "credit_publishers", [])
 
 
 def get_order_engine(app: FastAPI) -> OrderEngine:
@@ -136,10 +150,8 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         if engine is not None:
             logger.error("Order engine was not running; restarting it")
             engine.stop()
-            for name in ("trade_publisher", "override_publisher"):
-                old_publisher = getattr(app.state, name, None)
-                if old_publisher is not None:
-                    old_publisher.stop()
+            for old_publisher in _publishers(app):
+                old_publisher.stop()
 
         db_dir = getattr(app.state, "db_dir", ".")
         # Every fill is booked as a trade; TRADE_OUTPUT_DIR overrides where the trade files go
@@ -157,13 +169,18 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
                 publisher.notify()
 
         rules = getattr(app.state, "credit_rules", None) or credit_rules_from_settings()
-        overrides = OverrideReportStore(order_db_target(app, db_dir, CREDIT_OVERRIDES_DB), rules)
-        override_publisher = _override_publisher(app, overrides, required=bool(rules.override_approvals))
+        check_credit_message_settings(rules)
+        credit_messages = CreditMessageStore(
+            order_db_target(app, db_dir, CREDIT_MESSAGES_DB),
+            rules,
+            email_officer=bool(_setting("CREDIT_OFFICER_EMAIL")),
+        )
+        credit_publishers = _credit_publishers(app, credit_messages)
 
-        def override_sink(accepted) -> None:
-            overrides.add(accepted)
-            if override_publisher is not None:
-                override_publisher.notify()
+        def credit_sink(notices) -> None:
+            credit_messages.add(notices)
+            for credit_publisher in credit_publishers:
+                credit_publisher.notify()
 
         engine = OrderEngine(
             order_db_target(app, db_dir, ORDER_EVENTS_DB),
@@ -171,15 +188,15 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
             allow_self_fill=bool(getattr(app.state, "allow_self_fill", False)),
             credit_rules=rules,
             trade_sink=trade_sink,
-            override_sink=override_sink,
+            credit_sink=credit_sink,
         )
         engine.start()
         if publisher is not None:
             publisher.start()
-        if override_publisher is not None:
-            override_publisher.start()
-        app.state.override_reports = overrides
-        app.state.override_publisher = override_publisher
+        for credit_publisher in credit_publishers:
+            credit_publisher.start()
+        app.state.credit_messages = credit_messages
+        app.state.credit_publishers = credit_publishers
         app.state.order_engine = engine
         app.state.trade_booker = booker
         app.state.trade_publisher = publisher
@@ -196,17 +213,14 @@ def stop_order_engine(app: FastAPI) -> None:
     """Stop the app's order engine if it was started."""
     with _engine_lock:
         engine: OrderEngine | None = getattr(app.state, "order_engine", None)
-        publisher: TradePublisher | None = getattr(app.state, "trade_publisher", None)
+        publishers = _publishers(app)
         app.state.order_engine = None
-        override_publisher: OverridePublisher | None = getattr(app.state, "override_publisher", None)
         app.state.trade_publisher = None
-        app.state.override_publisher = None
+        app.state.credit_publishers = []
     if engine is not None:
         engine.stop()
-    if publisher is not None:
+    for publisher in publishers:
         publisher.stop()
-    if override_publisher is not None:
-        override_publisher.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +296,21 @@ def details_from_fields(
     )
 
 
+def _extension_to_dict(extension: CreditExtension | None) -> dict[str, Any] | None:
+    if extension is None:
+        return None
+    return {
+        **asdict(extension.terms),
+        "status": extension.status.value,
+        "requested_by": extension.requested_by,
+        "reason": extension.reason,
+        "requested_at": extension.requested_at.isoformat() if extension.requested_at else "",
+        "decided_by": extension.decided_by,
+        "decision_reason": extension.decision_reason,
+        "decided_at": extension.decided_at.isoformat() if extension.decided_at else "",
+    }
+
+
 def order_to_dict(order: OrderSnapshot) -> dict[str, Any]:
     """Convert an order snapshot to the API's order representation."""
     details = order.details
@@ -312,6 +341,7 @@ def order_to_dict(order: OrderSnapshot) -> dict[str, Any]:
             for a in order.credit_approvals
         ],
         "credit_override": order.credit_override,
+        "credit_extension": _extension_to_dict(order.credit_extension),
         "version": order.version,
         "created_by": order.created_by,
         "entered_by": list(order.entered_by),
@@ -451,7 +481,7 @@ def sync_permissions(engine: OrderEngine, user_id: str) -> None:
     """Publish the user's current entitlement actions to the engine.
 
     This happens whether or not entitlements are enforced: the engine always needs to know whether the
-    user is an AI agent, and whether they may decide a credit override.
+    user is an AI agent, and whether they may decide a credit override or limit extension.
 
     :raises Exception: Whatever the entitlements store raises; the caller must fail closed.
     """

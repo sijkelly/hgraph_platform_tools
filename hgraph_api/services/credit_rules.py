@@ -1,7 +1,7 @@
 """
 The deployment's credit rules, read from its settings.
 
-``CREDIT_OVERRIDE_APPROVALS``, ``CREDIT_REFERENCE_PRICES``, ``CREDIT_MARKET_ORDER_BUFFER`` and
+``CREDIT_OVERRIDE_APPROVALS``, ``CREDIT_LIMIT_EXTENSIONS``, ``CREDIT_REFERENCE_PRICES``, ``CREDIT_MARKET_ORDER_BUFFER`` and
 ``CREDIT_FX_RATES`` are described in ``.env.example``.  Reference prices and exchange rates are
 fixed values that someone must keep up to date; there is no market data feed behind them.
 """
@@ -53,6 +53,10 @@ def credit_rules_from_settings() -> CreditRules:
             f"got '{', '.join(approvals)}'"
         )
 
+    extensions = os.getenv("CREDIT_LIMIT_EXTENSIONS", "").strip().lower()
+    if extensions not in ("", "true", "false"):
+        raise RuntimeError(f"CREDIT_LIMIT_EXTENSIONS must be true or false, got '{extensions}'")
+
     prices = _pairs("CREDIT_REFERENCE_PRICES")
     for instrument, _price in prices:
         try:
@@ -71,6 +75,7 @@ def credit_rules_from_settings() -> CreditRules:
     defaults = CreditRules()
     return CreditRules(
         override_approvals=approvals,
+        limit_extensions=extensions == "true",
         reference_prices=prices,
         market_order_buffer=(
             _number("CREDIT_MARKET_ORDER_BUFFER", buffer, allow_zero=True) if buffer else defaults.market_order_buffer

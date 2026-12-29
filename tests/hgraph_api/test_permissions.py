@@ -100,6 +100,9 @@ def test_an_agent_can_only_read_and_draft_whatever_the_settings(start, enforce):
             api.post(f"/api/v1/proposals/{proposal}/dismiss", headers=_as("agent2")),
             api.post(f"/api/v1/overrides/{pending}/approve", json={}, headers=_as("ai-agent")),
             api.post(f"/api/v1/overrides/{pending}/decline", json={}, headers=_as("ai-agent")),
+            api.post(f"/api/v1/overrides/{pending}/request-extension", json={}, headers=_as("ai-agent")),
+            api.post(f"/api/v1/overrides/{pending}/approve-extension", json={}, headers=_as("ai-agent")),
+            api.post(f"/api/v1/overrides/{pending}/decline-extension", json={}, headers=_as("ai-agent")),
         ]
         for response in attempts:
             _refused(response, "is an AI agent")

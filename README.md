@@ -58,7 +58,7 @@ refused with the reason, and recorded as `Rejected`.
 - **Currencies** — Converted to the limit's currency at `CREDIT_FX_RATES`, and refused if there is no rate.
 
 **Credit overrides** are off by default. To switch them on, set `CREDIT_OVERRIDE_APPROVALS` to the approvals
-an override needs, normally `compliance,credit,senior_management`, and `CREDIT_OVERRIDE_KAFKA_TOPIC` to where
+an override needs, normally `compliance,credit,senior_management`, and `CREDIT_SYSTEM_KAFKA_TOPIC` to where
 the credit system hears about them. The API does not start with the first and not the second. Then:
 
 1. An order whose counterparty has no limit is entered but held: it stays `Pending`, with the reason in
@@ -69,11 +69,32 @@ the credit system hears about them. The API does not start with the first and no
    whoever entered the order. Any approver can reject the order with `.../decline`.
 3. With every approval given, the order can be accepted. Making it bigger first clears the approvals.
 4. The override is published to the topic as a `credit.override` message, with the order, its value, who
-   approved it and why. It is retried until acknowledged and may be sent twice, so the credit system must
-   ignore an `order_id` it already has. `GET /api/v1/overrides` shows what is still waiting to be sent.
+   approved it and why. `GET /api/v1/overrides` shows
+   what is still waiting to be sent.
 
 An override only stands in for a missing limit. It never lifts one that is exceeded, expired or suspended, and
 a limit that arrives before the order is accepted takes over.
+
+**Limit extensions** ask credit to raise the limit instead. They are also off by default; set
+`CREDIT_LIMIT_EXTENSIONS=true` and `CREDIT_SYSTEM_KAFKA_TOPIC`. They work with or without overrides:
+
+1. An order the limit has no room for, or with no limit at all, is entered but held rather than refused.
+2. The desk calls `POST /api/v1/overrides/{order_id}/request-extension` with a `reason`. The limit needed is
+   worked out from what is already committed, including held orders that have asked for an extension.
+3. The credit system is sent `credit.extension_requested`, and the addresses in `CREDIT_OFFICER_EMAIL` are
+   emailed (with the `SMTP_*` settings; the server must support STARTTLS).
+4. A `Credit Manager` who did not enter or request it calls `.../approve-extension` or `.../decline-extension`.
+   The credit system is sent `credit.extension_approved` or `credit.extension_declined`. Declining rejects
+   the order.
+5. Approving does not release the order. The credit system raises the limit and publishes it on the usual
+   limits topic, and the order can then be accepted if it fits.
+
+Making the order bigger clears the extension, and a new request replaces the earlier one. If the order is
+cancelled or rejected while held, `credit.extension_withdrawn` is sent. An extension cannot be asked for a
+limit that is expired or suspended, or for an order already accepted. Held orders do not use up credit.
+
+Messages to the credit system are retried until acknowledged and may be sent twice: ignore a `message_id`
+already seen.
 
 ### AI Layer
 - **Order parsing** — `POST /api/v1/orders/parse-nlp` turns free text or a pasted client message into order

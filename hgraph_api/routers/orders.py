@@ -41,6 +41,7 @@ from hgraph_oms.model import (
     AmendOrder,
     ApproveCredit,
     CancelOrder,
+    DecideCreditExtension,
     DeclineCredit,
     FillOrder,
     NewOrder,
@@ -49,11 +50,12 @@ from hgraph_oms.model import (
     OrderSnapshot,
     OrderStatus,
     RejectOrder,
+    RequestCreditExtension,
 )
 from hgraph_oms.model import OrderResponse as EngineResponse
 from hgraph_oms.state_machine import validate_details
 
-__all__ = ("router", "trades_router", "order_details_from_request", "submit_new_order", "decide_override")
+__all__ = ("router", "trades_router", "order_details_from_request", "submit_new_order", "apply_credit_message")
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +165,8 @@ def _refusal_status(reason: str) -> int:
     if "is an AI agent" in reason or reason.startswith(
         (
             "A credit override must be approved by someone",
-            "Each credit override approval must",
+            "A limit extension must be decided",
+            "Each credit override",
             "An order must be filled by someone",
             "Only a trader or whoever entered",
         )
@@ -171,9 +174,9 @@ def _refusal_status(reason: str) -> int:
         return 403
     if reason.endswith("not found"):
         return 404
-    if reason.startswith(("Cannot ", "Credit overrides are switched off")) or reason.endswith(
-        ("already exists", "already applied")
-    ):
+    if reason.startswith(
+        ("Cannot ", "Credit overrides are switched off", "Credit limit extensions are")
+    ) or reason.endswith(("already exists", "already applied")):
         return 409  # wrong lifecycle state, or a duplicate
     return 422
 
@@ -257,7 +260,8 @@ def create_order(request_body: CreateOrderRequest, request: Request) -> OrderRes
 
     A malformed order is refused with 400 and nothing is recorded.  A well-formed order that
     fails the credit check is recorded as ``Rejected`` and refused with 422.  If credit overrides are
-    switched on, one that only lacks a credit limit is created on hold instead (``credit_hold``).
+    switched on, one that only lacks a credit limit is created on hold instead (``credit_hold``).  If limit
+    extensions are, so is one that the limit has no room for.
     """
     return submit_new_order(request, order_details_from_request(request_body))
 
@@ -351,8 +355,10 @@ def fill_order_endpoint(order_id: str, request_body: FillRequest, request: Reque
     return _apply(request, engine, message)
 
 
-def decide_override(request: Request, message: ApproveCredit | DeclineCredit) -> OrderResponse:
-    """Send an approver's decision on a credit override and return the order."""
+def apply_credit_message(
+    request: Request, message: ApproveCredit | DeclineCredit | RequestCreditExtension | DecideCreditExtension
+) -> OrderResponse:
+    """Send a message about an order's credit override or limit extension and return the order."""
     engine = _engine(request)
     order = _existing(engine, message.order_id)
     _refresh_credit(request, engine, order.details.counterparty)

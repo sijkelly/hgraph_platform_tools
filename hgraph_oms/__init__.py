@@ -9,8 +9,8 @@ hgraph_oms — the order management core.
 * :mod:`hgraph_oms.event_log` — append-only SQLite log and replay
 * :mod:`hgraph_oms.trades` — fills as trade tickets and booking-pipeline input (pure)
 * :mod:`hgraph_oms.booking` — books tickets through the trade booking pipeline
-* :mod:`hgraph_oms.credit_overrides` — reports of credit overrides, for the credit system
-* :mod:`hgraph_oms.delivery` — delivers booked trades and override reports, at least once
+* :mod:`hgraph_oms.credit_messages` — messages for the credit system and the credit officer
+* :mod:`hgraph_oms.delivery` — delivers booked trades and credit messages, at least once
 * :mod:`hgraph_oms.proposals` — orders drafted by an agent for a person to confirm
 * :mod:`hgraph_oms.engine_graph` — hgraph wiring for the real-time engine
 * :mod:`hgraph_oms.engine` — runs the graph on a thread for synchronous callers

@@ -26,7 +26,7 @@ from typing import Callable
 
 from hgraph import EvaluationMode, run_graph
 
-from hgraph_oms.credit_overrides import AcceptedOverride, overrides_from_events, overrides_from_responses
+from hgraph_oms.credit_messages import CreditNotice, notices_from_events, notices_from_responses
 from hgraph_oms.engine_graph import Envelope, PermissionUpdate, Stop, build_engine_graph
 from hgraph_oms.db import get_database
 from hgraph_oms.exposure import CreditRules
@@ -52,7 +52,7 @@ class OrderEngine:
     :param trade_sink: Called on the graph thread with the trade tickets of each batch's fills,
         after the batch is logged and before callers are answered.  On start it is also given
         the ticket of every fill in the event log, so it must skip trades it has already handled.
-    :param override_sink: The same, for orders accepted on a credit override.
+    :param credit_sink: The same, for what credit must hear about: overrides and limit extensions.
     """
 
     def __init__(
@@ -63,7 +63,7 @@ class OrderEngine:
         allow_self_fill: bool = False,
         credit_rules: CreditRules = CreditRules(),
         trade_sink: Callable[[tuple[TradeTicket, ...]], object] | None = None,
-        override_sink: Callable[[tuple[AcceptedOverride, ...]], object] | None = None,
+        credit_sink: Callable[[tuple[CreditNotice, ...]], object] | None = None,
     ):
         self.db_path = db_path
         self._db = get_database(db_path)
@@ -71,7 +71,7 @@ class OrderEngine:
         self.allow_self_fill = allow_self_fill
         self.credit_rules = credit_rules
         self._trade_sink = trade_sink
-        self._override_sink = override_sink
+        self._credit_sink = credit_sink
         self._orders: dict[str, OrderSnapshot] = {}
         self._pending: dict[str, Future] = {}
         self._listeners: list[Callable[[tuple[OrderSnapshot, ...]], object]] = []
@@ -103,7 +103,7 @@ class OrderEngine:
             logger.info("Order engine recovered %d order(s) from %s", len(self._orders), self._db.description)
             # Re-offer every logged fill so a trade logged but not handed on before a crash is not lost
             self._send_trades(tickets_from_events(events))
-            self._send_overrides(overrides_from_events(events))
+            self._send_notices(notices_from_events(events))
 
             self._thread = threading.Thread(target=self._run, name="order-engine", daemon=True)
             self._thread.start()
@@ -234,14 +234,14 @@ class OrderEngine:
             # The fills are in the event log and will be re-offered on the next start
             logger.exception("Trade sink failed for %d ticket(s)", len(tickets))
 
-    def _send_overrides(self, overrides: tuple[AcceptedOverride, ...]) -> None:
-        if not overrides or self._override_sink is None:
+    def _send_notices(self, notices: tuple[CreditNotice, ...]) -> None:
+        if not notices or self._credit_sink is None:
             return
         try:
-            self._override_sink(overrides)
+            self._credit_sink(notices)
         except Exception:
             # As for trades: they are in the event log and will be re-offered on the next start
-            logger.exception("Override sink failed for %d override(s)", len(overrides))
+            logger.exception("Credit sink failed for %d notice(s)", len(notices))
 
     def _on_output(
         self,
@@ -252,7 +252,7 @@ class OrderEngine:
         """Runs on the graph thread for every batch: log, hand on trades, publish, notify, answer callers."""
         append_events(self._db, responses)
         self._send_trades(tickets)
-        self._send_overrides(overrides_from_responses(responses))
+        self._send_notices(notices_from_responses(responses))
         with self._lock:
             self._orders.update(changed)
             futures = [(self._pending.get(r.message.request_id), r) for r in responses]

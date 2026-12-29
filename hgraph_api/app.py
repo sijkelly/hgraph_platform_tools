@@ -16,7 +16,7 @@ from hgraph_api.config import api_config
 from hgraph_api.routers import credit, orders, parties, portfolios, proposals, entitlements, health, overrides
 from hgraph_api.middleware.auth import AuthMiddleware
 from hgraph_api.services.credit_rules import credit_rules_from_settings
-from hgraph_api.services.order_engine import override_topic, stop_order_engine
+from hgraph_api.services.order_engine import check_credit_message_settings, stop_order_engine
 from hgraph_api.services.tenancy import tenant_id
 from hgraph_api.services.tokens import HEADER, auth_settings
 from hgraph_api.websockets import credit_ws, orders_ws
@@ -96,8 +96,8 @@ def create_app() -> FastAPI:
 
     # How orders are valued for the credit check; a setting that makes no sense stops the start
     app.state.credit_rules = credit_rules_from_settings()
+    check_credit_message_settings(app.state.credit_rules)  # refuse to start if credit would not hear of them
     if app.state.credit_rules.override_approvals:
-        override_topic()  # overrides must be reported, so refuse to start without somewhere to report them
         logger.warning(
             "Credit overrides are on: an order with no credit limit can be accepted with approval from %s",
             ", ".join(app.state.credit_rules.override_approvals),

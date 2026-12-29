@@ -25,6 +25,11 @@ __all__ = (
     "FillOrder",
     "ApproveCredit",
     "DeclineCredit",
+    "RequestCreditExtension",
+    "DecideCreditExtension",
+    "ExtensionTerms",
+    "CreditExtension",
+    "ExtensionStatus",
     "CreditApproval",
     "CreditPosition",
     "CreditRemoved",
@@ -170,6 +175,53 @@ class DeclineCredit(OrderMessage):
     reason: str
 
 
+class ExtensionStatus(Enum):
+    """Where a request for a limit extension stands."""
+
+    REQUESTED = "Requested"
+    APPROVED = "Approved"
+    DECLINED = "Declined"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExtensionTerms:
+    """What a limit extension asks for.
+
+    :param requested_limit: The limit the counterparty needs for the order to fit.
+    :param current_limit: The limit it has now, or ``None`` if it has none.
+    :param order_value: What the order itself takes from the limit.
+    """
+
+    requested_limit: float
+    current_limit: float | None
+    currency: str
+    order_value: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestCreditExtension(OrderMessage):
+    """The desk asks credit to raise the counterparty's limit so that a ``Pending`` order fits.
+
+    :param terms: Set by the order book, whatever the sender puts here.
+    :param credit_hold: As for :class:`NewOrder`.
+    """
+
+    reason: str
+    terms: ExtensionTerms | None = None
+    credit_hold: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DecideCreditExtension(OrderMessage):
+    """Credit approves or declines a requested extension. Declining makes the order ``Rejected``.
+
+    Approving does not release the order: that takes the raised limit arriving from the credit system.
+    """
+
+    approved: bool
+    reason: str
+
+
 @dataclass(frozen=True, kw_only=True)
 class CreditPosition(OmsInput):
     """A known counterparty's credit limit and the amount already utilised by booked trades.
@@ -220,16 +272,32 @@ class CreditApproval:
 
 
 @dataclass(frozen=True, kw_only=True)
+class CreditExtension:
+    """A request for a limit extension and what credit decided."""
+
+    terms: ExtensionTerms
+    status: ExtensionStatus
+    requested_by: str
+    reason: str
+    requested_at: datetime | None = None
+    decided_by: str = ""
+    decision_reason: str = ""
+    decided_at: datetime | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class OrderSnapshot:
     """The full state of an order after its latest change.
 
     :param version: Starts at 0 and increases by one with every applied message.
     :param reason: Why the order was rejected or cancelled; empty otherwise.
-    :param credit_hold: Why the order cannot be accepted until a credit override is approved; empty if it can.
+    :param credit_hold: Why the order cannot be accepted until a credit override is approved or the limit is
+        raised; empty if it can.
     :param credit_hold_by: Who entered or enlarged the order that is on hold.
     :param credit_approvals: The override approvals given so far.
     :param credit_override: The order was accepted on those approvals, with no credit limit behind it.
     :param entered_by: Everyone who set its terms: who entered it, then anyone who amended it.
+    :param credit_extension: The latest request to raise the limit for this order, if any.
     :param created_at: When the order was first processed (UTC), if the caller supplied a time.
     :param updated_at: When the latest applied message was processed (UTC).
     """
@@ -250,6 +318,7 @@ class OrderSnapshot:
     credit_approvals: tuple[CreditApproval, ...] = ()
     credit_override: bool = False
     entered_by: tuple[str, ...] = ()
+    credit_extension: CreditExtension | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
