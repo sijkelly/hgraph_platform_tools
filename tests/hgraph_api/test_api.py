@@ -995,6 +995,16 @@ def test_create_order_malformed_is_refused_and_not_recorded(client, overrides, e
     assert client.get("/api/v1/orders").json() == []
 
 
+def test_a_negative_price_goes_from_order_to_booked_trade(client):
+    order_id = _working_order(client, counterparty="ACME", side="Sell", price="-1.25")
+    worse = client.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "100", "price": "-1.30"})
+    assert worse.status_code == 422 and "at least -1.25" in worse.json()["detail"]
+    better = client.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "100", "price": "-1.20"})
+    assert better.json()["average_price"] == "-1.2"
+    (trade,) = client.get("/api/v1/trades").json()
+    assert (trade["price"], trade["status"]) == ("-1.2", "Booked")
+
+
 def test_create_market_order(client):
     r = client.post("/api/v1/orders", json=_create_order_payload(order_type="Market", price=""))
     assert r.status_code == 201

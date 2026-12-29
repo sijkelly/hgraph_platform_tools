@@ -53,6 +53,7 @@ def trade_summary(message: dict[str, Any]) -> dict[str, Any]:
         "start": swap["effectiveDate"]["adjustableDate"]["unadjustedDate"],
         "end": swap["terminationDate"]["adjustableDate"]["unadjustedDate"],
         "portfolio": header["portfolio"]["internalPortfolio"],
+        "book": header["book"]["internalBook"],
     }
 
 

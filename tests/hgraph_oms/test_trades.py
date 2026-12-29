@@ -160,6 +160,7 @@ def test_buyer_pays_fixed_and_receives_floating(side, fixed_payer, fixed_receive
         ({"instrument": "Unobtainium"}, "not in the product reference data"),
         ({"delivery_period": "soon"}, "not understood"),
         ({"delivery_period": ""}, "Delivery period is required"),
+        ({"unit": "lots"}, "unit 'lots' cannot be used"),
         ({"counterparty": ""}, "counterparty is required"),
         ({"trade_id": "../../etc/passwd"}, "may only contain"),
     ],
@@ -185,3 +186,40 @@ def test_trade_data_maps_to_a_swap_with_its_economics_filled_in():
     assert swap["fixedLeg"]["notionalQuantity"]["quantity"] == 20_000.0
     assert swap["floatingLeg"]["commodity"]["instrumentId"] == "NATURAL GAS-HENRY HUB-NYMEX"
     assert swap["floatingLeg"]["payerPartyReference"] == {"href": "ACME"}
+    assert header["portfolio"]["internalPortfolio"] == "GAS-TRADING"
+    assert header["book"] == {"internalBook": "GAS-BOOK-1", "externalBook": ""}
+
+
+@pytest.mark.parametrize(
+    "changes,notional,total,price_unit",
+    [
+        (
+            {"instrument": "PJM Western Hub Power", "unit": "MW", "quantity": 50.0, "delivery_period": "Cal 2029"},
+            {"quantityUnit": "MW", "quantityFrequency": "PerHour", "quantity": 50.0},
+            438_000.0,
+            "MWh",
+        ),
+        (
+            {"unit": "mmbtu/day", "quantity": 10_000.0},
+            {"quantityUnit": "MMBtu", "quantityFrequency": "PerCalendarDay", "quantity": 10_000.0},
+            310_000.0,
+            "MMBtu",
+        ),
+        (
+            {"price": -1.25},
+            {"quantityUnit": "MMBtu", "quantityFrequency": "Term", "quantity": 20_000.0},
+            20_000.0,
+            "MMBtu",
+        ),
+    ],
+)
+def test_message_says_how_much_is_delivered_in_all(changes, notional, total, price_unit):
+    ticket = replace(TICKET, **changes)
+    (message,) = map_trade_to_model(ticket_to_trade_data(ticket, internal_party="OURCO"), fail_fast=True)
+
+    swap = message["tradeEconomics"]["commoditySwap"]
+    for leg in (swap["fixedLeg"], swap["floatingLeg"]):
+        assert leg["notionalQuantity"] == notional
+        assert (leg["totalNotionalQuantity"], leg["totalNotionalQuantityUnit"]) == (total, price_unit)
+    assert swap["fixedLeg"]["fixedPrice"]["priceUnit"] == price_unit
+    assert swap["fixedLeg"]["fixedPrice"]["price"] == ticket.price

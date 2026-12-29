@@ -20,6 +20,7 @@ Allowed transitions::
     any open status   --CancelOrder--> Cancelled
 """
 
+import math
 from dataclasses import replace
 from datetime import datetime
 
@@ -61,8 +62,8 @@ def validate_details(details: OrderDetails) -> str:
         return "Side must be 'Buy' or 'Sell'"
     if not details.quantity > 0:
         return "Quantity must be greater than zero"
-    if details.price is not None and not details.price > 0:
-        return "Price must be greater than zero"
+    if details.price is not None and not math.isfinite(details.price):  # power and gas can trade below zero
+        return "Price must be a number"
     return ""
 
 
@@ -311,8 +312,10 @@ def _fill(current: OrderSnapshot, message: FillOrder, at: datetime | None) -> tu
         return current, "Fill ID must not be empty"
     if message.fill_id in current.fill_ids:
         return current, f"Fill {message.fill_id} already applied"
-    if not message.quantity > 0 or not message.price > 0:
-        return current, "Fill quantity and price must be greater than zero"
+    if not message.quantity > 0:
+        return current, "Fill quantity must be greater than zero"
+    if not math.isfinite(message.price):
+        return current, "Fill price must be a number"
     if message.quantity > current.remaining_quantity + _QTY_EPSILON:
         return current, f"Fill of {message.quantity:g} exceeds remaining quantity {current.remaining_quantity:g}"
 
