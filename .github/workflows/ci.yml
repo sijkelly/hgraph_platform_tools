@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch: # upstream-check.yml starts it on the upgrade PR
 
 jobs:
   checks:

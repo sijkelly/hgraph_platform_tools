@@ -1,20 +1,27 @@
 name: hg_oap fork check
 
-# Weekly: try rebasing sijkelly/hg_oap@platform-tools-extensions onto hhenson/hg_oap main,
+# Daily: try rebasing sijkelly/hg_oap@platform-tools-extensions onto hhenson/hg_oap main,
 # then run hg_oap's own tests and this repo's tests against the rebased code.
 #
-# This job never pushes to the fork. It reports the outcome as an issue in this
-# repo (label: hg-oap-fork) so the force-push stays a deliberate, local step.
+# This job never pushes to the fork. A conflict or a failing test is reported at once
+# as an issue in this repo (label: hg-oap-fork), which then stays quiet until the
+# problem changes. New upstream commits that rebase cleanly are reported on Mondays
+# only (label: hg-oap-fork-ready), so the force-push stays a deliberate, local step.
 # It lives here rather than in the fork so the fork's main stays a clean mirror
 # of upstream and every upstream alert lands in one place.
 
 on:
   schedule:
-    - cron: "0 7 * * 1" # Mondays 07:00 UTC, after upstream-check
+    - cron: "47 6 * * *" # Daily 06:47 UTC, after upstream-check
   workflow_dispatch:
+  # A pull request that changes the checks runs them without reporting anything
+  pull_request:
+    paths:
+      - .github/scripts/**
+      - .github/workflows/hg-oap-fork-check.yml
 
 concurrency:
-  group: hg-oap-fork-check
+  group: hg-oap-fork-check-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: false
 
 permissions:
@@ -30,7 +37,22 @@ env:
 jobs:
   rebase:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
+      TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/postgres
+      REPORT: ${{ github.event_name != 'pull_request' }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
@@ -116,16 +138,23 @@ jobs:
           behind="${{ steps.rebase.outputs.behind }}"
           tail_log() { echo '```'; tail -c 25000 "$1" 2>/dev/null || echo "(no output)"; echo '```'; }
 
-          if [[ "$result" == "up-to-date" && "$oap" == "success" && "$plat" == "success" ]]; then
+          scripts=platform/.github/scripts
+          passed=false
+          [[ "$result" != "conflict" && "$oap" == "success" && "$plat" == "success" ]] && passed=true
+
+          if [[ "$REPORT" == "true" && "$passed" == "true" ]]; then
+            $scripts/close-issues.sh hg-oap-fork "Resolved: \`${FORK_BRANCH}\` works on top of upstream and tests pass."
+          fi
+          if [[ "$result" == "up-to-date" && "$passed" == "true" ]]; then
             echo "### ${FORK_BRANCH} is up to date with ${UPSTREAM_REPO}@${UPSTREAM_BRANCH}; tests pass" >> "$GITHUB_STEP_SUMMARY"
-            for n in $(gh issue list --state open --label hg-oap-fork --json number --jq '.[].number'); do
-              gh issue close "$n" --comment "Resolved: \`${FORK_BRANCH}\` is now on top of upstream and tests pass."
-            done
+            if [[ "$REPORT" == "true" ]]; then
+              $scripts/close-issues.sh hg-oap-fork-ready "Done: \`${FORK_BRANCH}\` is on top of upstream."
+            fi
             exit 0
           fi
 
           {
-            echo "Weekly check of \`${FORK_REPO}@${FORK_BRANCH}\` (${{ steps.rebase.outputs.fork_sha }}, ${{ steps.rebase.outputs.ahead }} commits ahead) against \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` (${{ steps.rebase.outputs.upstream_sha }}, ${behind} new commits)."
+            echo "Check of \`${FORK_REPO}@${FORK_BRANCH}\` (${{ steps.rebase.outputs.fork_sha }}, ${{ steps.rebase.outputs.ahead }} commits ahead) against \`${UPSTREAM_REPO}@${UPSTREAM_BRANCH}\` (${{ steps.rebase.outputs.upstream_sha }}, ${behind} new commits)."
             echo
             echo "- Rebase: **${result}**"
             echo "- hg_oap tests: **${oap:-skipped}**"
@@ -157,14 +186,22 @@ jobs:
           } > issue.md
           cat issue.md >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "$result" == "clean" && "$oap" == "success" && "$plat" == "success" ]]; then
-            title="hg_oap fork: ${FORK_BRANCH} rebases cleanly onto upstream (${behind} commits) — ready to push"
-          elif [[ "$result" == "conflict" ]]; then
+          if [[ "$passed" == "true" ]]; then
+            if [[ "$REPORT" == "true" && ( "$(date -u +%u)" == "1" || "$GITHUB_EVENT_NAME" == "workflow_dispatch" ) ]]; then
+              $scripts/upsert-issue.sh hg-oap-fork-ready \
+                "hg_oap fork: ${behind} new upstream commits are ready to take" issue.md
+            fi
+            exit 0
+          fi
+
+          # No counts or commits in these titles: a changed title notifies again
+          if [[ "$result" == "conflict" ]]; then
             title="hg_oap fork: ${FORK_BRANCH} has rebase conflicts with upstream"
           else
-            title="hg_oap fork: tests fail on ${FORK_BRANCH} (rebase: ${result})"
+            title="hg_oap fork: tests fail on ${FORK_BRANCH} (hg_oap: ${oap}, platform: ${plat})"
           fi
-          platform/.github/scripts/upsert-issue.sh hg-oap-fork "$title" issue.md
-
-          # Red run only when something needs fixing, not when a clean rebase is merely pending.
-          [[ "$result" != "conflict" && "$oap" == "success" && "$plat" == "success" ]]
+          echo "::warning::$title"
+          [[ "$REPORT" == "true" ]] || exit 1
+          $scripts/upsert-issue.sh hg-oap-fork "$title" issue.md
+          # A red run sends an email, so a problem already reported does not turn the run red again
+          grep -qx "news=false" "$GITHUB_OUTPUT"
