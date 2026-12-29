@@ -184,8 +184,8 @@ already seen.
   | Read_only, Ops, Middle Office, FinCon, Compliance, Credit Manager, Senior Management | Yes | No | No |
   | Dev, Production Support | No | No | No |
 
-  Sales can amend and cancel only the orders they entered; traders can amend and cancel any. Everyone who can
-  read sees all orders and credit limits: there is no restriction by desk or by client.
+  Sales can amend, cancel and ask for a limit extension only on orders they entered; traders on any. Everyone
+  who can read sees all orders and credit limits: there is no restriction by desk or by client.
 - **AI agents** — A user with the `AI Agent` role can only read and draft, whatever the settings below and
   whatever else the role is given. The role is how the platform knows a user is not a person, so give it to
   every agent. An agent without it is refused as an unknown user while entitlements are on, but is treated
