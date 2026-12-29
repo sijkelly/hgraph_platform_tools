@@ -97,6 +97,7 @@ Tests live in ``tests/`` and mirror the source directory structure:
 | ``hgraph_entitlements/`` | ``tests/hgraph_entitlements/`` |
 | ``hgraph_api/`` | ``tests/hgraph_api/`` |
 | ``hgraph_oms/`` | ``tests/hgraph_oms/`` |
+| ``hgraph_admin/`` | ``tests/hgraph_admin/`` |
 | ``hgraph_oap_adapter/`` | ``tests/hgraph_oap_adapter/`` |
 | ``hgraph_static_admin/`` | ``tests/hgraph_static_admin/`` |
 | ``scripts/demo/`` | ``tests/scripts/demo/`` |
@@ -188,8 +189,14 @@ hgraph_platform_tools/
 │   ├── booking.py                      # TradeBooker: books tickets, records the outcome
 │   ├── credit_messages.py              # Overrides and limit extensions, as messages for credit
 │   ├── delivery.py                     # Sends booked trades and credit messages, with retry
+│   ├── market_rates.py                 # Reference prices and FX rates set while running
 │   ├── engine_graph.py                 # hgraph wiring for the real-time engine
 │   └── engine.py                       # OrderEngine: runs the graph on a thread
+├── hgraph_admin/                       # Setting up and looking after a deployment (docs/new-customer.md)
+│   ├── customer_file.py                # Checks the file describing a customer (pure)
+│   ├── customer_setup.py               # Compares it with the stores and applies the differences
+│   ├── readiness.py                    # What would stop a deployment from trading (pure)
+│   └── commands.py                     # hgraph-tools customer / prices
 ├── hgraph_oap_adapter/                 # hg_oap domain objects <-> pipeline dicts and stores
 ├── hgraph_entitlements/                # Role-based access control
 ├── hgraph_notification/                # Email notifications
@@ -235,6 +242,12 @@ hgraph-tools entitlements update trader1 Trader
 hgraph-tools entitlements query trader1
 hgraph-tools entitlements check trader1 execute_trade
 hgraph-tools entitlements update ai-agent "AI Agent"
+hgraph-tools entitlements list
+
+# Setting up a customer
+hgraph-tools customer setup --file customer.json
+hgraph-tools customer status
+hgraph-tools prices set "Henry Hub" 4.05
 
 # Static data
 hgraph-tools static-admin --init-db --db-path static_data.db

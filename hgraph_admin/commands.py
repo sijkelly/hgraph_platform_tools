@@ -1,0 +1,210 @@
+"""
+The ``hgraph-tools customer`` and ``hgraph-tools prices`` commands.
+
+Imports happen inside the commands, so that ``hgraph-tools`` works without the API's
+optional dependencies when these are not used.
+"""
+
+import argparse
+import getpass
+import json
+import logging
+import os
+import sys
+
+__all__ = ("add_admin_parsers",)
+
+
+def _add_db_dir(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--db-dir", type=str, default=None, help="The API's database directory (default: API_DB_DIR); SQLite only"
+    )
+
+
+def _add_by(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--by", type=str, default=None, help="Your name, recorded with prices (default: login name)")
+
+
+def add_admin_parsers(subparsers: argparse._SubParsersAction) -> None:
+    """Add the administration commands to ``hgraph-tools``."""
+    customer = subparsers.add_parser("customer", help="Set up a customer and check a deployment is ready")
+    commands = customer.add_subparsers(dest="customer_command", required=True)
+
+    example = commands.add_parser("example", help="Print a customer file to start from")
+    example.set_defaults(func=_run_example)
+
+    setup = commands.add_parser("setup", help="Check a customer file and store what is in it")
+    setup.add_argument("--file", type=str, required=True, help="The customer file (JSON), or - for standard input")
+    setup.add_argument("--check", action="store_true", help="Say what would change, and change nothing")
+    _add_db_dir(setup)
+    _add_by(setup)
+    setup.set_defaults(func=_run_setup)
+
+    status = commands.add_parser("status", help="Say what would stop this deployment from trading")
+    _add_db_dir(status)
+    status.set_defaults(func=_run_status)
+
+    prices = subparsers.add_parser("prices", help="Reference prices and exchange rates for the credit check")
+    price_commands = prices.add_subparsers(dest="prices_command", required=True)
+    listing = price_commands.add_parser("list", help="List them, with who set each and when")
+    _add_db_dir(listing)
+    listing.set_defaults(func=_run_prices_list)
+    setting = price_commands.add_parser("set", help="Set one; it applies from the next order")
+    setting.add_argument("name", help="A product, or a currency pair such as EUR/USD")
+    setting.add_argument("value", type=float, help="The price in the product's own unit and currency, or the rate")
+    _add_db_dir(setting)
+    _add_by(setting)
+    setting.set_defaults(func=_run_prices_set)
+    removing = price_commands.add_parser("remove", help="Remove one, so that the settings apply again")
+    removing.add_argument("name", help="A product, or a currency pair such as EUR/USD")
+    _add_db_dir(removing)
+    removing.set_defaults(func=_run_prices_remove)
+
+
+def _db_dir(args: argparse.Namespace) -> str:
+    from hgraph_api.config import api_config
+
+    if not args.verbose:  # that each store was opened is noise around what these commands print
+        logging.getLogger("hgraph_static_admin").setLevel(logging.WARNING)
+    return args.db_dir or os.getenv("API_DB_DIR") or api_config["API_DB_DIR"]
+
+
+def _by(args: argparse.Namespace) -> str:
+    if args.by:
+        return args.by
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):  # a container user with no login name
+        return "unknown"
+
+
+def _fail(problems: object) -> int:
+    print(problems, file=sys.stderr)
+    return 1
+
+
+# ---------------------------------------------------------------------------
+# customer
+# ---------------------------------------------------------------------------
+
+
+def _run_example(_args: argparse.Namespace) -> int:
+    from hgraph_admin.customer_file import EXAMPLE
+
+    print(json.dumps(EXAMPLE, indent=2))
+    return 0
+
+
+def _run_setup(args: argparse.Namespace) -> int:
+    from hgraph_admin.customer_file import read_customer_file
+    from hgraph_admin.customer_setup import Stores, plan_changes, read_customer
+
+    try:
+        data = read_customer_file(args.file)
+        stores = Stores(_db_dir(args))
+        changes = plan_changes(read_customer(data, stores), stores, set_by=_by(args))
+    except (ValueError, RuntimeError) as exc:
+        return _fail(f"{exc}\n\nNothing was changed.")
+    for change in changes:
+        if not args.check:
+            change.apply()
+        print(f"  {change.description}")
+    if not changes:
+        print("Nothing to change: everything in the file is already stored.")
+    elif args.check:
+        print(f"\n{len(changes)} change(s) to make. Nothing was changed: run it again without --check.")
+        return 0
+    else:
+        print(f"\n{len(changes)} change(s) made.")
+    print()
+    return _print_readiness(stores)
+
+
+def _run_status(args: argparse.Namespace) -> int:
+    from hgraph_admin.customer_setup import Stores
+
+    try:
+        stores = Stores(_db_dir(args))
+    except (ValueError, RuntimeError) as exc:
+        return _fail(exc)
+    return _print_readiness(stores)
+
+
+def _print_readiness(stores) -> int:
+    from hgraph_admin.customer_setup import readiness
+
+    try:
+        result = readiness(stores)
+    except (ValueError, RuntimeError) as exc:
+        return _fail(f"Not ready: the API will not start. {exc}")
+    print("Not ready to trade:" if result.blockers else "Ready to trade.")
+    for blocker in result.blockers:
+        print(f"  - {blocker}")
+    if result.warnings:
+        print("\nWorth checking:")
+        for warning in result.warnings:
+            print(f"  - {warning}")
+    return 1 if result.blockers else 0
+
+
+# ---------------------------------------------------------------------------
+# prices
+# ---------------------------------------------------------------------------
+
+
+def _price_name(text: str) -> tuple[str, str]:
+    """Return the kind of rate a name is for, and the name it is stored under."""
+    from hgraph_oms.market_rates import FX, PRICE, currency_pair
+    from hgraph_oms.products import find_product, products_from_settings
+
+    if pair := currency_pair(text):
+        return FX, pair
+    return PRICE, find_product(text, products_from_settings()).name
+
+
+def _run_prices_list(args: argparse.Namespace) -> int:
+    from hgraph_admin.customer_setup import Stores
+    from hgraph_api.services.credit_rules import credit_rules_from_settings
+
+    try:
+        stored = Stores(_db_dir(args)).rates.all()
+        settings = credit_rules_from_settings()
+    except (ValueError, RuntimeError) as exc:
+        return _fail(exc)
+    for rate in stored:
+        print(f"{rate.name}\t{rate.value:g}\tset by {rate.set_by} at {rate.updated_at}")
+    names = {rate.name for rate in stored}
+    for name, value in (*settings.reference_prices, *settings.fx_rates):
+        kind_name = _price_name(name)[1]
+        base, _, quote = kind_name.partition("/")
+        if kind_name not in names and f"{quote}/{base}" not in names:
+            print(f"{kind_name}\t{value:g}\tfrom the settings")
+    return 0
+
+
+def _run_prices_set(args: argparse.Namespace) -> int:
+    from hgraph_admin.customer_setup import Stores
+
+    try:
+        store = Stores(_db_dir(args)).rates
+        kind, name = _price_name(args.name)
+        before = next((rate.value for rate in store.all() if (rate.kind, rate.name) == (kind, name)), None)
+        store.set(kind, name, args.value, set_by=_by(args))
+    except (ValueError, RuntimeError) as exc:
+        return _fail(exc)
+    print(f"{name} is now {args.value:g}" + (f" (was {before:g})" if before is not None else ""))
+    return 0
+
+
+def _run_prices_remove(args: argparse.Namespace) -> int:
+    from hgraph_admin.customer_setup import Stores
+
+    try:
+        store = Stores(_db_dir(args)).rates
+        kind, name = _price_name(args.name)
+    except (ValueError, RuntimeError) as exc:
+        return _fail(exc)
+    if not store.remove(kind, name):
+        return _fail(f"No value is stored for {name}")
+    print(f"Removed {name}: the settings apply again")
+    return 0

@@ -13,7 +13,15 @@ from typing import Callable
 from hgraph import REMOVE_IF_EXISTS, TS, TSB, TSD, compute_node, graph, push_queue, sink_node, stop_engine
 
 from hgraph_oms.exposure import CreditRules
-from hgraph_oms.model import CreditPosition, CreditRemoved, OmsInput, OrderMessage, OrderResponse, OrderSnapshot
+from hgraph_oms.model import (
+    CreditPosition,
+    CreditRemoved,
+    MarketRates,
+    OmsInput,
+    OrderMessage,
+    OrderResponse,
+    OrderSnapshot,
+)
 from hgraph_oms.order_book import OrderBookOutput, order_book
 from hgraph_oms.trades import TradeTicket, tickets_from_responses
 
@@ -59,6 +67,12 @@ def _credit(inputs: TS[tuple[Envelope, ...]]) -> TSD[str, TS[CreditPosition]]:
 def _permissions(inputs: TS[tuple[Envelope, ...]]) -> TSD[str, TS[frozenset[str]]]:
     found = {e.payload.user_id: e.payload.actions for e in inputs.value if isinstance(e.payload, PermissionUpdate)}
     return found if found else None
+
+
+@compute_node
+def _rates(inputs: TS[tuple[Envelope, ...]]) -> TS[MarketRates]:
+    found = [e.payload for e in inputs.value if isinstance(e.payload, MarketRates)]
+    return found[-1] if found else None
 
 
 @compute_node
@@ -112,6 +126,7 @@ def build_engine_graph(
             _messages(received),
             _credit(received),
             _permissions(received),
+            _rates(received),
             enforce_entitlements=enforce_entitlements,
             allow_self_fill=allow_self_fill,
             initial_orders=initial_orders,

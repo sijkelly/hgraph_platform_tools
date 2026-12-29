@@ -32,7 +32,15 @@ from hgraph_oms.db import get_database
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.event_log import append_events, init_event_log, read_events, replay
 from hgraph_oms.trades import TradeTicket, tickets_from_events
-from hgraph_oms.model import CreditPosition, CreditRemoved, OmsInput, OrderMessage, OrderResponse, OrderSnapshot
+from hgraph_oms.model import (
+    CreditPosition,
+    CreditRemoved,
+    MarketRates,
+    OmsInput,
+    OrderMessage,
+    OrderResponse,
+    OrderSnapshot,
+)
 
 __all__ = ("OrderEngine",)
 
@@ -169,6 +177,10 @@ class OrderEngine:
     def set_permissions(self, user_id: str, actions: frozenset[str]) -> None:
         """Publish the entitlement actions a user holds."""
         self._push(PermissionUpdate(user_id=user_id, actions=frozenset(actions)))
+
+    def set_market_rates(self, rates: MarketRates) -> None:
+        """Publish reference prices and exchange rates to use ahead of those in the credit rules."""
+        self._push(rates)
 
     # ------------------------------------------------------------------
     # Queries

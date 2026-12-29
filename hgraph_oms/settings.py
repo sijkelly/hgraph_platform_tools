@@ -15,13 +15,28 @@ import re
 from hgraph_oms.db import with_schema
 from secure_config import config
 
-__all__ = ("tenant_id", "database_schema", "database_target")
+__all__ = ("switch", "tenant_id", "database_schema", "database_target")
 
 _TENANT_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 
 
 def _setting(name: str) -> str:
     return (os.getenv(name) or config.get(name) or "").strip()
+
+
+def switch(name: str, *, default: bool) -> bool:
+    """Read an on/off setting. A value that is neither is refused, rather than being guessed at.
+
+    :raises RuntimeError: If the value is not recognised.
+    """
+    value = os.getenv(name, "").strip().lower()
+    if not value:
+        return default
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise RuntimeError(f"{name} must be true or false, not {value!r}")
 
 
 def tenant_id() -> str:

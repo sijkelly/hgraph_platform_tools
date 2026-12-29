@@ -22,6 +22,8 @@ __all__ = (
     "initialize_db",
     "get_user_role",
     "update_user_role",
+    "list_user_roles",
+    "remove_user",
     "permission_event_handler",
     "setup_cli",
     "main",
@@ -162,6 +164,30 @@ def update_user_role(conn: Any, user_id: str, role: str) -> None:
     conn.commit()
     # Dispatch an event that the user's role has been updated.
     dispatch_event("user_role_updated", {"user_id": user_id, "role": role})
+
+
+def list_user_roles(conn: Any) -> Dict[str, str]:
+    """Return every user's role, by user ID.
+
+    :param conn: The database connection.
+    """
+    cursor = conn.cursor()
+    cursor.execute("SELECT user_id, role FROM user_entitlements ORDER BY user_id")
+    return {row[0]: row[1] for row in cursor.fetchall()}
+
+
+def remove_user(conn: Any, user_id: str) -> bool:
+    """Take a user's role away, so that every request they make is refused.
+
+    :param conn: The database connection.
+    :param user_id: The unique identifier of the user.
+    :returns: Whether they had a role.
+    """
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM user_entitlements WHERE user_id = ?", (user_id,))
+    removed = cursor.rowcount > 0
+    conn.commit()
+    return removed
 
 
 def permission_event_handler(payload: Dict[str, Any]) -> None:
