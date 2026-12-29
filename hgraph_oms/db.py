@@ -88,6 +88,16 @@ class Transaction:
         cursor = self._connection.execute(self._database.sql(sql), tuple(params))
         return [dict(row) for row in cursor.fetchall()]
 
+    def stream(self, sql: str) -> Iterator[dict[str, Any]]:
+        """Run a ``SELECT`` and yield its rows one at a time, for tables too big to hold in memory."""
+        if self._database.dialect == POSTGRES:
+            with self._connection.cursor(name="stream") as cursor:  # a named cursor fetches in batches
+                cursor.execute(self._database.sql(sql))
+                yield from cursor
+        else:
+            for row in self._connection.execute(sql):
+                yield dict(row)
+
 
 class Database:
     """One database, opened on a SQLite path or a ``postgresql://`` URL.
@@ -187,6 +197,27 @@ class Database:
             raise
         finally:
             self._release(connection, healthy)
+
+    @contextmanager
+    def snapshot(self) -> Iterator[Transaction]:
+        """Read the database as it is at one moment, however long that takes and whatever else is writing."""
+        with self.transaction() as tx:
+            if self.dialect == SQLITE:
+                tx.execute("BEGIN")
+            else:
+                tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            yield tx
+
+    def tables(self) -> list[str]:
+        """Return the names of the tables in the database (on PostgreSQL, in its schema)."""
+        if self.dialect == POSTGRES:
+            rows = self.query(
+                "SELECT tablename AS name FROM pg_tables WHERE schemaname = COALESCE(?::text, current_schema())",
+                (self.schema or None,),
+            )
+        else:
+            rows = self.query("SELECT name FROM sqlite_master WHERE type = 'table' AND substr(name, 1, 7) != 'sqlite_'")
+        return sorted(row["name"] for row in rows)
 
     def execute(self, sql: str, params: Sequence[Any] = ()) -> int:
         """Run one statement in its own transaction and return the number of rows it changed."""

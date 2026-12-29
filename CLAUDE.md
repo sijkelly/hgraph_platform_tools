@@ -195,8 +195,9 @@ hgraph_platform_tools/
 ├── hgraph_admin/                       # Setting up and looking after a deployment (docs/new-customer.md)
 │   ├── customer_file.py                # Checks the file describing a customer (pure)
 │   ├── customer_setup.py               # Compares it with the stores and applies the differences
+│   ├── backup.py                       # One-file backup and restore; a new table must be added to its _STORES
 │   ├── readiness.py                    # What would stop a deployment from trading (pure)
-│   └── commands.py                     # hgraph-tools customer / prices
+│   └── commands.py                     # hgraph-tools customer / prices / backup
 ├── hgraph_oap_adapter/                 # hg_oap domain objects <-> pipeline dicts and stores
 ├── hgraph_entitlements/                # Role-based access control
 ├── hgraph_notification/                # Email notifications
@@ -248,6 +249,9 @@ hgraph-tools entitlements list
 hgraph-tools customer setup --file customer.json
 hgraph-tools customer status
 hgraph-tools prices set "Henry Hub" 4.05
+
+# Backing a deployment up (docs/backup.md)
+hgraph-tools backup create --to backups/ --keep 30
 
 # Static data
 hgraph-tools static-admin --init-db --db-path static_data.db

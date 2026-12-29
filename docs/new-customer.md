@@ -65,6 +65,8 @@ docker compose exec api hgraph-tools customer status
 This lists what would stop the desk from trading, then what is unsafe or would be refused. It exits with an
 error if anything stops trading.
 
+Then schedule backups and rehearse a restore: see [Backing up](backup.md).
+
 ## Day to day
 
 ```bash

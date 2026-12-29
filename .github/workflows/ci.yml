@@ -95,8 +95,21 @@ jobs:
           sleep 2
           curl -fs "$api/orders/$order_id/trades" -H 'X-User-Id: terry.trader@example.com' | tee trades.json
           python3 -c 'import json; trades = json.load(open("trades.json")); assert [t["status"] for t in trades] == ["Booked"], trades'
+          # Backed up while running, then restored to an empty deployment, it must show the same trade
+          mkdir backups && sudo chown 10001 backups
+          docker run --rm --volumes-from oms -v "$PWD/backups:/backups" hgraph-oms:ci hgraph-tools backup create --to /backups
           docker stop oms
+          docker volume create restored
+          docker run --rm -v restored:/data -v "$PWD/backups:/backups" hgraph-oms:ci \
+            sh -c 'hgraph-tools backup restore /backups/oms-*.tar.gz'
+          docker run -d --name restored -p 8000:8000 -v restored:/data hgraph-oms:ci
+          for attempt in $(seq 1 30); do
+            curl -fs http://localhost:8000/api/v1/health && break
+            sleep 2
+          done
+          curl -fs "$api/orders/$order_id/trades" -H 'X-User-Id: terry.trader@example.com' | cmp - trades.json
+          docker stop restored
 
       - name: Container logs
         if: always()
-        run: docker logs oms || true
+        run: docker logs oms || true; docker logs restored || true
