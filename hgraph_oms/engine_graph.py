@@ -12,6 +12,7 @@ from typing import Callable
 
 from hgraph import REMOVE_IF_EXISTS, TS, TSB, TSD, compute_node, graph, push_queue, sink_node, stop_engine
 
+from hgraph_oms.exposure import CreditRules
 from hgraph_oms.model import CreditPosition, CreditRemoved, OmsInput, OrderMessage, OrderResponse, OrderSnapshot
 from hgraph_oms.order_book import OrderBookOutput, order_book
 from hgraph_oms.trades import TradeTicket, tickets_from_responses
@@ -78,6 +79,7 @@ def build_engine_graph(
     on_output: Callable[[dict[str, OrderSnapshot], tuple[OrderResponse, ...], tuple[TradeTicket, ...]], None],
     enforce_entitlements: bool = False,
     initial_orders: tuple[OrderSnapshot, ...] = (),
+    rules: CreditRules = CreditRules(),
 ):
     """Build the engine graph.
 
@@ -86,6 +88,7 @@ def build_engine_graph(
         changed, the responses, and the trade tickets of any fills in the batch.
     :param enforce_entitlements: Passed to :func:`~hgraph_oms.order_book.order_book`.
     :param initial_orders: Orders the book starts with.
+    :param rules: How orders are valued for the credit check.
     :returns: A graph to pass to ``run_graph`` in real-time mode.
     """
 
@@ -109,6 +112,7 @@ def build_engine_graph(
             _permissions(received),
             enforce_entitlements=enforce_entitlements,
             initial_orders=initial_orders,
+            rules=rules,
         )
         publish(book, _fill_tickets(book.responses))
         stop_engine(_stop_requested(received))

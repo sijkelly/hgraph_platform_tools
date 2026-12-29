@@ -13,9 +13,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from hgraph_api.config import api_config
-from hgraph_api.routers import credit, orders, parties, portfolios, proposals, entitlements, health
+from hgraph_api.routers import credit, orders, parties, portfolios, proposals, entitlements, health, overrides
 from hgraph_api.middleware.auth import AuthMiddleware
-from hgraph_api.services.order_engine import stop_order_engine
+from hgraph_api.services.credit_rules import credit_rules_from_settings
+from hgraph_api.services.order_engine import check_credit_message_settings, stop_order_engine
 from hgraph_api.services.tenancy import tenant_id
 from hgraph_api.services.tokens import HEADER, auth_settings
 from hgraph_api.websockets import credit_ws, orders_ws
@@ -74,6 +75,15 @@ def create_app() -> FastAPI:
     # when on, errors in the checker fail closed)
     app.state.enforce_entitlements = os.getenv("API_ENFORCE_ENTITLEMENTS", "").lower() in ("1", "true", "yes")
 
+    # How orders are valued for the credit check; a setting that makes no sense stops the start
+    app.state.credit_rules = credit_rules_from_settings()
+    check_credit_message_settings(app.state.credit_rules)  # refuse to start if credit would not hear of them
+    if app.state.credit_rules.override_approvals:
+        logger.warning(
+            "Credit overrides are on: an order with no credit limit can be accepted with approval from %s",
+            ", ".join(app.state.credit_rules.override_approvals),
+        )
+
     # Register routers
     app.include_router(health.router)
     app.include_router(credit.router)
@@ -84,6 +94,7 @@ def create_app() -> FastAPI:
     app.include_router(orders.router)
     app.include_router(orders.trades_router)
     app.include_router(proposals.router)
+    app.include_router(overrides.router)
     app.include_router(credit_ws.router)
     app.include_router(orders_ws.router)
 

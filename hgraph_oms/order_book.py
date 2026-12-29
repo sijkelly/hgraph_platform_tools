@@ -7,7 +7,8 @@ or in simulation against recorded inputs with identical results.
 
 Checking and applying happen in one step on purpose: an order that passes the
 credit check reserves its notional immediately, so the next order in the same
-engine cycle sees the reduced headroom.
+engine cycle sees the reduced headroom.  A filled order keeps its credit until
+the credit system reports a utilisation that includes the fill.
 """
 
 from dataclasses import dataclass, field, replace
@@ -16,42 +17,144 @@ from typing import Mapping
 
 from hgraph import STATE, TS, TSB, TSD, TimeSeriesSchema, compute_node
 
+from hgraph_oms.exposure import CreditRules, order_value
 from hgraph_oms.model import (
+    AcceptOrder,
     AmendOrder,
+    ApproveCredit,
     CreditPosition,
+    DecideCreditExtension,
+    DeclineCredit,
+    ExtensionStatus,
     NewOrder,
     OrderDetails,
     OrderMessage,
     OrderResponse,
     OrderSnapshot,
+    OrderStatus,
+    RequestCreditExtension,
 )
-from hgraph_oms.pre_trade import EXECUTE_TRADE, check_credit, check_entitlement
+from hgraph_oms.pre_trade import (
+    EXECUTE_TRADE,
+    check_credit,
+    check_entitlement,
+    check_extension_decision,
+    check_override_decision,
+    extension_terms,
+)
 from hgraph_oms.state_machine import amended_details, apply_message
 
 __all__ = ("OrderBookOutput", "process_messages", "order_book")
 
 
-def _open_exposure(orders: Mapping[str, OrderSnapshot], counterparty: str, *, exclude: str = "") -> float:
-    """Notional of the counterparty's open orders, optionally leaving one order out."""
-    return sum(
-        o.open_exposure for o in orders.values() if o.details.counterparty == counterparty and o.order_id != exclude
-    )
+def _reduces(current: OrderSnapshot, details: OrderDetails) -> bool:
+    """Whether amending an order to ``details`` leaves it taking no more credit than it does now."""
+    if details.price is None or current.details.price is None:
+        return details.price is current.details.price and details.quantity <= current.details.quantity
+    remaining = max(details.quantity - current.filled_quantity, 0.0)
+    return remaining * details.price <= current.remaining_quantity * current.details.price
 
 
-def _credit_failure(
-    details: OrderDetails,
+def _with_hold(message: OrderMessage, hold: str) -> OrderMessage:
+    assert isinstance(message, (NewOrder, AmendOrder, ApproveCredit, RequestCreditExtension))
+    return replace(message, credit_hold=hold)
+
+
+def _is_held(order: OrderSnapshot) -> bool:
+    return order.status is OrderStatus.PENDING and bool(order.credit_hold)
+
+
+def _credit_checked(
+    message: OrderMessage,
+    current: OrderSnapshot | None,
     orders: Mapping[str, OrderSnapshot],
     credit: Mapping[str, CreditPosition],
-    *,
-    exclude: str = "",
-) -> str:
-    if not details.counterparty:
-        return ""
-    return check_credit(
-        details,
-        credit.get(details.counterparty),
-        open_exposure=_open_exposure(orders, details.counterparty, exclude=exclude),
-    )
+    rules: CreditRules,
+    at: datetime,
+) -> tuple[OrderMessage, str]:
+    """Run the credit check a message calls for.
+
+    What the check decides about a hold, an override or an extension is written onto the message, so
+    that it is logged and a replay repeats it without the credit data of the day.
+
+    :returns: The message to apply, and why it is refused or an empty string.
+    """
+    pending = current is not None and current.status is OrderStatus.PENDING
+    order: OrderSnapshot | None = None
+    if isinstance(message, NewOrder):
+        message = replace(message, credit_hold=None)
+        order = OrderSnapshot(order_id=message.order_id, details=message.details, status=OrderStatus.PENDING)
+    elif isinstance(message, AmendOrder):
+        message = replace(message, credit_hold=None)
+        if current is not None and current.is_open:
+            details = amended_details(current.details, message)
+            # Taking risk off is always allowed, whatever has happened to the limit
+            order = None if _reduces(current, details) else replace(current, details=details)
+    elif isinstance(message, AcceptOrder):
+        message = replace(message, credit_override=False)
+        order = current if pending else None
+    elif isinstance(message, ApproveCredit):
+        message = replace(message, credit_hold=None)
+        order = current if pending else None
+    elif isinstance(message, RequestCreditExtension):
+        message = replace(message, credit_hold=None, terms=None)
+        order = current if pending else None
+    if order is None:
+        return message, ""
+
+    position = credit.get(order.details.counterparty)
+    others = [o for o in orders.values() if o.order_id != order.order_id]
+    # A held order takes no credit: it is checked again before it can be accepted
+    failure = check_credit(order, (o for o in others if not _is_held(o)), position, rules, at=at)
+    no_limit = position is not None and position.limit_amount is None and bool(failure)
+    terms = None
+    if failure and rules.limit_extensions:
+        # Room is asked for on top of what has been asked for already
+        asked = (o for o in others if not _is_held(o) or o.credit_extension is not None)
+        terms = extension_terms(order, asked, position, rules, at=at)
+
+    if isinstance(message, RequestCreditExtension):
+        if terms is None:
+            return message, failure or "Cannot ask for a limit extension: the order fits within the credit limit"
+        return replace(message, terms=terms, credit_hold=order.credit_hold or failure), ""
+
+    if isinstance(message, ApproveCredit):
+        if not no_limit:
+            return message, failure or "Cannot approve a credit override: the counterparty has a credit limit"
+    elif not failure:
+        return (message if isinstance(message, AcceptOrder) else _with_hold(message, "")), ""
+    elif not (no_limit and rules.override_approvals) and terms is None:
+        return message, failure
+
+    if isinstance(message, AcceptOrder):
+        return _accepted_without_room(message, order, failure, rules, can_override=no_limit)
+
+    if isinstance(message, AmendOrder) and not pending:
+        return message, f"{failure}, so an order that has been accepted cannot be made bigger"
+    try:
+        value, currency = order_value(order, rules)  # the approvers must be able to see what they approve
+    except ValueError as exc:
+        return message, f"{failure}, and the order cannot be valued for an override: {exc}"
+    return _with_hold(message, f"{failure} (order value {value:,.0f} {currency})"), ""
+
+
+def _accepted_without_room(
+    message: AcceptOrder, order: OrderSnapshot, failure: str, rules: CreditRules, *, can_override: bool
+) -> tuple[OrderMessage, str]:
+    """Accept the order on a complete override, or say what it is still waiting for."""
+    waiting = []
+    if can_override and rules.override_approvals:
+        given = {a.approval for a in order.credit_approvals}
+        missing = [a for a in rules.override_approvals if a not in given]
+        if not missing:
+            return replace(message, credit_override=True), ""
+        waiting.append(f"Still needs override approval from: {', '.join(missing)}")
+    if rules.limit_extensions and order.credit_extension is not None:
+        if order.credit_extension.status is ExtensionStatus.APPROVED:
+            waiting.append("A limit extension is approved, but the credit system has not raised the limit enough yet")
+        else:
+            waiting.append("A limit extension is waiting for credit's decision")
+    return message, ". ".join([failure, *waiting])
 
 
 def process_messages(
@@ -60,7 +163,9 @@ def process_messages(
     credit: Mapping[str, CreditPosition],
     permissions: Mapping[str, frozenset[str]] | None = None,
     *,
-    at: datetime | None = None,
+    at: datetime,
+    rules: CreditRules = CreditRules(),
+    override_permissions: Mapping[str, frozenset[str]] | None = None,
 ) -> tuple[dict[str, OrderSnapshot], tuple[OrderResponse, ...]]:
     """Check and apply a batch of messages in order.
 
@@ -68,7 +173,10 @@ def process_messages(
     :param messages: The messages to process, in arrival order.
     :param credit: Credit position per counterparty symbol.
     :param permissions: Allowed actions per user, or ``None`` when entitlements are not enforced.
-    :param at: Processing time stamped on the orders and responses.
+    :param at: Processing time stamped on the orders and responses, and the date limits must be valid on.
+    :param rules: How orders are valued for the credit check.
+    :param override_permissions: Allowed actions per user, for deciding overrides and extensions.  These are
+        checked even when ``permissions`` is ``None``: a user not listed cannot decide one.
     :returns: ``(changed, responses)`` — the orders that changed, and one response per message.
     """
     changed: dict[str, OrderSnapshot] = {}
@@ -76,20 +184,17 @@ def process_messages(
 
     for message in messages:
         current = orders.get(message.order_id)
-        failure = check_entitlement(message.user_id, EXECUTE_TRADE, permissions)
-
-        if isinstance(message, NewOrder):
-            failure = failure or _credit_failure(message.details, orders, credit)
-        elif isinstance(message, AmendOrder) and current is not None and current.is_open and not failure:
-            details = amended_details(current.details, message)
-            still_to_fill = replace(details, quantity=max(details.quantity - current.filled_quantity, 0.0))
-            failure = _credit_failure(still_to_fill, orders, credit, exclude=current.order_id)
-        elif failure:
-            # Not entitled: refuse without touching the order
-            responses.append(
-                OrderResponse(message=message, accepted=False, reason=failure, snapshot=current, processed_at=at)
-            )
-            continue
+        if isinstance(message, DecideCreditExtension):
+            failure = check_extension_decision(message.user_id, rules, override_permissions or {})
+        elif isinstance(message, (ApproveCredit, DeclineCredit)):
+            approval = message.approval if isinstance(message, ApproveCredit) else None
+            failure = check_override_decision(message.user_id, approval, rules, override_permissions or {})
+        else:
+            failure = check_entitlement(message.user_id, EXECUTE_TRADE, permissions)
+            if isinstance(message, RequestCreditExtension) and not rules.limit_extensions:
+                failure = failure or "Credit limit extensions are switched off"
+        if not failure:
+            message, failure = _credit_checked(message, current, orders, credit, rules, at)
 
         updated, reason = apply_message(current, message, check_failure=failure, at=at)
         if updated is not None and updated is not current:
@@ -127,6 +232,7 @@ def order_book(
     permissions: TSD[str, TS[frozenset[str]]],
     enforce_entitlements: bool = False,
     initial_orders: tuple[OrderSnapshot, ...] = (),
+    rules: CreditRules = CreditRules(),
     _state: STATE[_OrderBookState] = None,
 ) -> TSB[OrderBookOutput]:
     """Check and apply order messages, publishing order snapshots and responses.
@@ -136,18 +242,28 @@ def order_book(
     the engine time of the cycle, so a simulation run reproduces the same timestamps.
 
     :param messages: Batches of order messages.
-    :param credit: Credit position per counterparty symbol.  A counterparty with no entry has no limit.
+    :param credit: Credit position per counterparty symbol.  A counterparty with no entry is
+        unknown and its orders are refused.
     :param permissions: Allowed entitlement actions per user.
     :param enforce_entitlements: When ``True``, every message's user must hold ``execute_trade``.
     :param initial_orders: Orders to start with, e.g. rebuilt from the event log after a restart.
+    :param rules: How orders are valued for the credit check.
     """
     if not _state.seeded:
         _state.seeded = True
         _state.orders.update({o.order_id: o for o in initial_orders})
 
     credit_now = dict(credit.value) if credit.valid else {}
-    permissions_now = (dict(permissions.value) if permissions.valid else {}) if enforce_entitlements else None
+    held = dict(permissions.value) if permissions.valid else {}
 
     at = messages.last_modified_time.replace(tzinfo=timezone.utc)
-    changed, responses = process_messages(_state.orders, messages.value, credit_now, permissions_now, at=at)
+    changed, responses = process_messages(
+        _state.orders,
+        messages.value,
+        credit_now,
+        held if enforce_entitlements else None,
+        at=at,
+        rules=rules,
+        override_permissions=held,
+    )
     return {"orders": changed, "responses": responses}

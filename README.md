@@ -8,14 +8,15 @@ notification pipelines for commodity and financial trade processing.
 
 ### Order Management API (`hgraph_api`)
 - **REST + WebSocket** — FastAPI service for orders, credit, parties, portfolios and entitlements
-- **Pre-trade credit check** — Orders are rejected when they would breach a counterparty credit limit
+- **Pre-trade credit check** — Orders are rejected when they would breach a counterparty credit limit, or
+  cannot be checked against one (see [Credit check](#credit-check))
 - **Natural-language order entry** — Free text or pasted chat parsed into order fields via the Claude API
 - **UI** — Served to the [hgraph_oms_ui](https://github.com/sijkelly/hgraph_oms_ui) React front end
 
 ### Order Core (`hgraph_oms`)
 - **Lifecycle state machine** — Pending → Working → Partially Filled → Filled, with reject, amend and cancel;
   invalid transitions are refused with a reason
-- **Pre-trade checks** — Credit (including notional reserved by other open orders) and entitlements
+- **Pre-trade checks** — Credit (including other open orders and unreported fills) and entitlements
 - **hgraph order book** — The checks and state machine run as an hgraph node, identically live or in simulation
 - **Event log and replay** — Every message and its outcome is appended to SQLite; orders are rebuilt from the
   log on restart
@@ -32,6 +33,66 @@ notification pipelines for commodity and financial trade processing.
   `Pending` and is retried until the broker acknowledges it, including across restarts. Delivery is
   at-least-once, so consumers should ignore a trade ID they have already processed.
   `GET /api/v1/trades?undelivered=true` lists what is still waiting.
+
+### Credit check
+The credit system is the source of truth: its limits decide. An order that cannot be checked against one is
+refused with the reason, and recorded as `Rejected`.
+
+- **What counts** — The utilisation the credit system reports, plus the counterparty's other open orders, plus
+  fills made since that report. The report's `as_of_timestamp` must mean "includes our trades executed up to
+  this time". If it is missing, unreadable or in the future, every fill counts. Buys and sells are added
+  together, not netted.
+- **What an order is worth** — Quantity x price over the whole delivery period. `MW` is multiplied by every
+  hour of the period (round the clock, because an order does not say peak or off-peak), and `MMBtu/day` by
+  every day. The unit must fit the product: lots and contracts are refused because their size is not in the
+  product data. Products are listed in `hgraph_oms/trades.py`; an order for any other instrument is refused.
+- **Which limit** — `Total` if there is one, otherwise `Bilateral`. Both must be active and within their dates
+  if both exist. `Cleared`, `Intraday` and `Settlement` limits are not used.
+- **When** — On entry, on every amendment that makes the order bigger, and again when the order is accepted, so
+  a limit suspended or withdrawn in between stops it.
+- **No limit** — Refused, with no way round it, unless the deployment switches overrides on (below).
+- **Market orders** — Valued at `CREDIT_REFERENCE_PRICES` plus `CREDIT_MARKET_ORDER_BUFFER` (20%), and refused
+  if the product has no reference price.
+- **Currencies** — Converted to the limit's currency at `CREDIT_FX_RATES`, and refused if there is no rate.
+
+**Credit overrides** are off by default. To switch them on, set `CREDIT_OVERRIDE_APPROVALS` to the approvals
+an override needs, normally `compliance,credit,senior_management`, and `CREDIT_SYSTEM_KAFKA_TOPIC` to where
+the credit system hears about them. The API does not start with the first and not the second. Then:
+
+1. An order whose counterparty has no limit is entered but held: it stays `Pending`, with the reason in
+   `credit_hold`, and cannot be accepted.
+2. Each approver calls `POST /api/v1/overrides/{order_id}/approve` with their `approval` and a `reason`. Each
+   approval has its own role (`Compliance`, `Credit Manager`, `Senior Management`), checked even when
+   entitlements are otherwise off; `Super User` has none of them. Approvers must be different people, and not
+   whoever entered the order. Any approver can reject the order with `.../decline`.
+3. With every approval given, the order can be accepted. Making it bigger first clears the approvals.
+4. The override is published to the topic as a `credit.override` message, with the order, its value, who
+   approved it and why. `GET /api/v1/overrides` shows
+   what is still waiting to be sent.
+
+An override only stands in for a missing limit. It never lifts one that is exceeded, expired or suspended, and
+a limit that arrives before the order is accepted takes over.
+
+**Limit extensions** ask credit to raise the limit instead. They are also off by default; set
+`CREDIT_LIMIT_EXTENSIONS=true` and `CREDIT_SYSTEM_KAFKA_TOPIC`. They work with or without overrides:
+
+1. An order the limit has no room for, or with no limit at all, is entered but held rather than refused.
+2. The desk calls `POST /api/v1/overrides/{order_id}/request-extension` with a `reason`. The limit needed is
+   worked out from what is already committed, including held orders that have asked for an extension.
+3. The credit system is sent `credit.extension_requested`, and the addresses in `CREDIT_OFFICER_EMAIL` are
+   emailed (with the `SMTP_*` settings; the server must support STARTTLS).
+4. A `Credit Manager` who did not enter or request it calls `.../approve-extension` or `.../decline-extension`.
+   The credit system is sent `credit.extension_approved` or `credit.extension_declined`. Declining rejects
+   the order.
+5. Approving does not release the order. The credit system raises the limit and publishes it on the usual
+   limits topic, and the order can then be accepted if it fits.
+
+Making the order bigger clears the extension, and a new request replaces the earlier one. If the order is
+cancelled or rejected while held, `credit.extension_withdrawn` is sent. An extension cannot be asked for a
+limit that is expired or suspended, or for an order already accepted. Held orders do not use up credit.
+
+Messages to the credit system are retried until acknowledged and may be sent twice: ignore a `message_id`
+already seen.
 
 ### AI Layer
 - **Order parsing** — `POST /api/v1/orders/parse-nlp` turns free text or a pasted client message into order

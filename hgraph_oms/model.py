@@ -8,7 +8,7 @@ state machine, the hgraph order book graph and the event log.
 """
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 
 __all__ = (
@@ -23,8 +23,17 @@ __all__ = (
     "CancelOrder",
     "RejectOrder",
     "FillOrder",
+    "ApproveCredit",
+    "DeclineCredit",
+    "RequestCreditExtension",
+    "DecideCreditExtension",
+    "ExtensionTerms",
+    "CreditExtension",
+    "ExtensionStatus",
+    "CreditApproval",
     "CreditPosition",
     "CreditRemoved",
+    "OrderFill",
     "OrderSnapshot",
     "OrderResponse",
 )
@@ -87,22 +96,37 @@ class OrderMessage(OmsInput):
 
 @dataclass(frozen=True, kw_only=True)
 class NewOrder(OrderMessage):
-    """Create an order. It is pre-trade checked and, if it passes, starts as ``Pending``."""
+    """Create an order. It is pre-trade checked and, if it passes, starts as ``Pending``.
+
+    :param credit_hold: Set by the order book, whatever the sender puts here: why the order is held
+        until a credit override is approved, or empty if it is not.
+    """
 
     details: OrderDetails
+    credit_hold: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class AcceptOrder(OrderMessage):
-    """The desk takes a ``Pending`` order on; it becomes ``Working``."""
+    """The desk takes a ``Pending`` order on; it becomes ``Working``.
+
+    :param credit_override: Set by the order book, whatever the sender puts here: ``True`` if the order
+        has no credit limit behind it and goes ahead on its approvals.
+    """
+
+    credit_override: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
 class AmendOrder(OrderMessage):
-    """Change the quantity and/or limit price of an open order. ``None`` leaves a field unchanged."""
+    """Change the quantity and/or limit price of an open order. ``None`` leaves a field unchanged.
+
+    :param credit_hold: As for :class:`NewOrder`; ``None`` leaves the order's hold as it is.
+    """
 
     quantity: float | None = None
     price: float | None = None
+    credit_hold: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -132,19 +156,133 @@ class FillOrder(OrderMessage):
 
 
 @dataclass(frozen=True, kw_only=True)
+class ApproveCredit(OrderMessage):
+    """One of the approvals an order needs to go ahead without a credit limit.
+
+    :param approval: Which approval this is, for example ``compliance``.
+    :param credit_hold: As for :class:`NewOrder`; ``None`` leaves the order's hold as it is.
+    """
+
+    approval: str
+    reason: str
+    credit_hold: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DeclineCredit(OrderMessage):
+    """An approver refuses the credit override; the order becomes ``Rejected``."""
+
+    reason: str
+
+
+class ExtensionStatus(Enum):
+    """Where a request for a limit extension stands."""
+
+    REQUESTED = "Requested"
+    APPROVED = "Approved"
+    DECLINED = "Declined"
+
+
+@dataclass(frozen=True, kw_only=True)
+class ExtensionTerms:
+    """What a limit extension asks for.
+
+    :param requested_limit: The limit the counterparty needs for the order to fit.
+    :param current_limit: The limit it has now, or ``None`` if it has none.
+    :param order_value: What the order itself takes from the limit.
+    """
+
+    requested_limit: float
+    current_limit: float | None
+    currency: str
+    order_value: float
+
+
+@dataclass(frozen=True, kw_only=True)
+class RequestCreditExtension(OrderMessage):
+    """The desk asks credit to raise the counterparty's limit so that a ``Pending`` order fits.
+
+    :param terms: Set by the order book, whatever the sender puts here.
+    :param credit_hold: As for :class:`NewOrder`.
+    """
+
+    reason: str
+    terms: ExtensionTerms | None = None
+    credit_hold: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class DecideCreditExtension(OrderMessage):
+    """Credit approves or declines a requested extension. Declining makes the order ``Rejected``.
+
+    Approving does not release the order: that takes the raised limit arriving from the credit system.
+    """
+
+    approved: bool
+    reason: str
+
+
+@dataclass(frozen=True, kw_only=True)
 class CreditPosition(OmsInput):
-    """A counterparty's credit limit and the amount already utilised by booked trades."""
+    """A known counterparty's credit limit and the amount already utilised by booked trades.
+
+    :param limit_amount: The limit, or ``None`` if the counterparty has none.
+    :param status: The limit's status in the credit system; only an ``Active`` limit can be used.
+    :param effective_date: First day the limit can be used, if it has one.
+    :param expiry_date: Last day the limit can be used, if it has one.
+    :param utilized_as_of: The utilisation includes our trades executed up to this time.  ``None``
+        means it is not known to include any.
+    """
 
     counterparty: str
-    limit_amount: float
+    limit_amount: float | None
+    currency: str = "USD"
+    status: str = "Active"
+    effective_date: date | None = None
+    expiry_date: date | None = None
     utilized_amount: float = 0.0
+    utilized_currency: str = "USD"
+    utilized_as_of: datetime | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class CreditRemoved(OmsInput):
-    """The counterparty no longer has a credit limit configured."""
+    """The counterparty is not known: orders for it are refused."""
 
     counterparty: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class OrderFill:
+    """One execution applied to an order. ``at`` is when the order book processed it (UTC)."""
+
+    quantity: float
+    price: float
+    at: datetime | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreditApproval:
+    """An approval given for an order's credit override."""
+
+    approval: str
+    user_id: str
+    reason: str
+    at: datetime | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreditExtension:
+    """A request for a limit extension and what credit decided."""
+
+    terms: ExtensionTerms
+    status: ExtensionStatus
+    requested_by: str
+    reason: str
+    requested_at: datetime | None = None
+    decided_by: str = ""
+    decision_reason: str = ""
+    decided_at: datetime | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -153,6 +291,12 @@ class OrderSnapshot:
 
     :param version: Starts at 0 and increases by one with every applied message.
     :param reason: Why the order was rejected or cancelled; empty otherwise.
+    :param credit_hold: Why the order cannot be accepted until a credit override is approved or the limit is
+        raised; empty if it can.
+    :param credit_hold_by: Who entered or enlarged the order that is on hold.
+    :param credit_approvals: The override approvals given so far.
+    :param credit_override: The order was accepted on those approvals, with no credit limit behind it.
+    :param credit_extension: The latest request to raise the limit for this order, if any.
     :param created_at: When the order was first processed (UTC), if the caller supplied a time.
     :param updated_at: When the latest applied message was processed (UTC).
     """
@@ -164,9 +308,15 @@ class OrderSnapshot:
     filled_quantity: float = 0.0
     filled_notional: float = 0.0
     fill_ids: tuple[str, ...] = ()
+    fills: tuple[OrderFill, ...] = ()
     reason: str = ""
     created_by: str = ""
     updated_by: str = ""
+    credit_hold: str = ""
+    credit_hold_by: str = ""
+    credit_approvals: tuple[CreditApproval, ...] = ()
+    credit_override: bool = False
+    credit_extension: CreditExtension | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -181,13 +331,6 @@ class OrderSnapshot:
     @property
     def average_price(self) -> float | None:
         return self.filled_notional / self.filled_quantity if self.filled_quantity else None
-
-    @property
-    def open_exposure(self) -> float:
-        """Notional still to be executed; zero for closed orders and market orders."""
-        if not self.is_open or self.details.price is None:
-            return 0.0
-        return self.remaining_quantity * self.details.price
 
 
 @dataclass(frozen=True, kw_only=True)

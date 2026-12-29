@@ -81,6 +81,17 @@ jobs:
             curl -fs http://localhost:8000/api/v1/health && break
             sleep 2
           done
+          # Orders are refused without a credit limit, so give the counterparty one
+          docker exec -i oms python - <<'PY'
+          from hg_oap.credit.credit_limit import CreditLimit, CreditLimitType
+          from hgraph_static_admin.credit_store import init_credit_db, upsert_credit_limit
+
+          db = "/data/credit_data.db"
+          init_credit_db(db)
+          upsert_credit_limit(
+              db, CreditLimit(counterparty_symbol="ACME", limit_type=CreditLimitType.BILATERAL, limit_amount=1e6)
+          )
+          PY
           # An order, accepted and filled, must come out as a booked trade
           api=http://localhost:8000/api/v1
           order_id=$(curl -fs -X POST "$api/orders" -H 'X-User-Id: ci' -H 'Content-Type: application/json' \

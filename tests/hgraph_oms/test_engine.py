@@ -1,6 +1,7 @@
 """Tests for the real-time order engine and its event log recovery."""
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import pytest
 
@@ -18,7 +19,14 @@ from hgraph_oms.model import (
 
 
 def _new(order_id, user_id="trader1", quantity=100.0, price=10.0) -> NewOrder:
-    details = OrderDetails(instrument="Henry Hub", side="Buy", quantity=quantity, price=price, counterparty="ACME")
+    details = OrderDetails(
+        instrument="Henry Hub Natural Gas",
+        side="Buy",
+        quantity=quantity,
+        unit="MMBtu",
+        price=price,
+        counterparty="ACME",
+    )
     return NewOrder(order_id=order_id, user_id=user_id, details=details)
 
 
@@ -31,6 +39,7 @@ def db_path(oms_db):
 def engine(db_path):
     engine = OrderEngine(db_path)
     engine.start()
+    engine.set_credit(CreditPosition(counterparty="ACME", limit_amount=1_000_000.0))
     yield engine
     engine.stop()
 
@@ -76,6 +85,7 @@ def test_entitlements_enforced_by_engine(db_path):
     engine = OrderEngine(db_path, enforce_entitlements=True)
     engine.start()
     try:
+        engine.set_credit(CreditPosition(counterparty="ACME", limit_amount=1_000_000.0))
         engine.set_permissions("trader1", frozenset({"execute_trade"}))
         assert engine.submit(_new("O1", user_id="trader1")).accepted
         assert not engine.submit(_new("O2", user_id="intruder")).accepted
@@ -124,12 +134,35 @@ def test_submit_after_stop_raises(db_path):
         engine.submit(_new("O1"))
 
 
-def test_credit_can_be_cleared(engine):
-    engine.set_credit(CreditPosition(counterparty="ACME", limit_amount=500.0))
-    assert not engine.submit(_new("O1")).accepted
+def test_clearing_credit_makes_the_counterparty_unknown(engine):
+    assert engine.submit(_new("O1")).accepted
 
     engine.clear_credit("ACME")
-    assert engine.submit(_new("O2")).accepted
+    assert engine.submit(_new("O2")).reason.startswith("Unknown counterparty 'ACME'")
+
+
+def test_credit_taken_by_fills_survives_a_restart(db_path):
+    limit = CreditPosition(counterparty="ACME", limit_amount=1_500.0)
+    first = OrderEngine(db_path)
+    first.start()
+    first.set_credit(limit)
+    first.submit(_new("O1"))
+    first.submit(AcceptOrder(order_id="O1"))
+    assert first.submit(FillOrder(order_id="O1", fill_id="F1", quantity=100.0, price=10.0)).accepted
+    first.stop()
+
+    second = OrderEngine(db_path)
+    second.start()
+    try:
+        second.set_credit(limit)
+        assert "would breach credit limit" in second.submit(_new("O2")).reason
+
+        # The credit system catches up: its figure replaces our own count of the fill
+        filled_at = second.get_order("O1").fills[0].at
+        second.set_credit(replace(limit, utilized_amount=400.0, utilized_as_of=filled_at))
+        assert second.submit(_new("O3")).accepted
+    finally:
+        second.stop()
 
 
 def test_listener_receives_changed_orders_until_removed(engine):

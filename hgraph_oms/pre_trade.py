@@ -6,52 +6,153 @@ order may proceed.  They are given everything they need as arguments, so they
 can be run live inside the order book graph and re-run offline for audit.
 """
 
-from typing import Mapping
+from datetime import datetime
+from typing import Iterable, Mapping
 
-from hgraph_oms.model import CreditPosition, OrderDetails
+from hgraph_oms.exposure import CreditRules, convert, order_exposure, order_value
+from hgraph_oms.model import CreditPosition, ExtensionTerms, OrderSnapshot
 
-__all__ = ("EXECUTE_TRADE", "order_notional", "check_credit", "check_entitlement")
+__all__ = (
+    "EXECUTE_TRADE",
+    "OVERRIDE_ACTIONS",
+    "check_credit",
+    "check_entitlement",
+    "check_override_decision",
+    "check_extension_decision",
+    "extension_terms",
+)
 
 # Entitlements action required to create or change an order
 EXECUTE_TRADE = "execute_trade"
+# Approvals a credit override can need, and the entitlements action that lets a user give each one
+OVERRIDE_ACTIONS: Mapping[str, str] = {
+    "compliance": "approve_override_compliance",
+    "credit": "approve_override_credit",
+    "senior_management": "approve_override_senior_management",
+}
 
 
-def order_notional(details: OrderDetails, quantity: float | None = None) -> float | None:
-    """Return ``quantity x price`` for the order, or ``None`` for a market order."""
-    if details.price is None:
-        return None
-    return (details.quantity if quantity is None else quantity) * details.price
+def check_credit(
+    order: OrderSnapshot,
+    others: Iterable[OrderSnapshot],
+    position: CreditPosition | None,
+    rules: CreditRules,
+    *,
+    at: datetime,
+) -> str:
+    """Check an order against its counterparty's credit limit.
 
+    What is committed is the utilisation the credit system reports, plus the counterparty's other
+    open orders, plus fills made since that report.  An order that cannot be checked is refused.
+    Buys and sells add up; they are not netted.
 
-def check_credit(details: OrderDetails, position: CreditPosition | None, *, open_exposure: float = 0.0) -> str:
-    """Check the order against the counterparty's credit limit.
-
-    Headroom is the limit minus what booked trades already utilise minus the
-    notional of the counterparty's other open orders, so two orders cannot both
-    spend the same headroom.
-
-    :param position: The counterparty's credit position, or ``None`` if no limit is configured
-        (the order is allowed).
-    :param open_exposure: Notional of the counterparty's other open orders.
+    :param order: The order as it would be if accepted.
+    :param others: Every other order.  Those for other counterparties are ignored.
+    :param position: The counterparty's credit position, or ``None`` if the counterparty is unknown.
+    :param at: When the order is being checked; a limit must be in force on that (UTC) date.
     :returns: A rejection reason, or an empty string.
     """
-    if not details.counterparty or position is None:
-        return ""
+    counterparty = order.details.counterparty
+    if not counterparty.strip():
+        return "A counterparty is required for the credit check"
+    if position is None:
+        return f"Unknown counterparty '{counterparty}': use the exact symbol from the counterparty list"
 
-    committed = position.utilized_amount + open_exposure
-    if committed >= position.limit_amount:
-        return (
-            f"Credit limit exceeded for {details.counterparty}: "
-            f"{committed:,.0f} of {position.limit_amount:,.0f} committed"
-        )
+    if position.limit_amount is None:
+        return f"No credit limit is set for {counterparty}"
+    if problem := _not_in_force(position, at):
+        return problem
 
-    notional = order_notional(details)
-    if notional is not None and committed + notional > position.limit_amount:
+    limit, currency = position.limit_amount, position.currency
+    try:
+        committed, exposure = _credit_used(order, others, position, rules, currency)
+    except ValueError as exc:
+        return str(exc)
+
+    if committed >= limit:
+        return f"Credit limit exceeded for {counterparty}: {committed:,.0f} of {limit:,.0f} {currency} committed"
+    if committed + exposure > limit:
         return (
-            f"Order exposure {notional:,.0f} would breach credit limit for {details.counterparty}: "
-            f"{committed:,.0f} of {position.limit_amount:,.0f} already committed"
+            f"Order exposure {exposure:,.0f} {currency} would breach credit limit for {counterparty}: "
+            f"{committed:,.0f} of {limit:,.0f} {currency} already committed"
         )
     return ""
+
+
+def _not_in_force(position: CreditPosition, at: datetime) -> str:
+    counterparty, today = position.counterparty, at.date()
+    if position.status != "Active":
+        return f"The credit limit for {counterparty} is not active (status: {position.status})"
+    if position.effective_date is not None and today < position.effective_date:
+        return f"The credit limit for {counterparty} does not start until {position.effective_date.isoformat()}"
+    if position.expiry_date is not None and today > position.expiry_date:
+        return f"The credit limit for {counterparty} expired on {position.expiry_date.isoformat()}"
+    return ""
+
+
+def _credit_used(
+    order: OrderSnapshot,
+    others: Iterable[OrderSnapshot],
+    position: CreditPosition,
+    rules: CreditRules,
+    currency: str,
+) -> tuple[float, float]:
+    """Return what is already committed, and what the order adds, in ``currency``.
+
+    :raises ValueError: If either cannot be worked out, with a reason for the trader.
+    """
+    counterparty = position.counterparty
+    try:
+        exposure = order_exposure(order, rules, currency, reported_to=position.utilized_as_of)
+    except ValueError as exc:
+        raise ValueError(f"The order cannot be valued for the credit check: {exc}") from exc
+    try:
+        committed = convert(position.utilized_amount, position.utilized_currency, currency, rules)
+    except ValueError as exc:
+        raise ValueError(f"Credit used by {counterparty} cannot be compared with its limit: {exc}") from exc
+    for other in others:
+        if other.details.counterparty != counterparty:
+            continue
+        try:
+            committed += order_exposure(other, rules, currency, reported_to=position.utilized_as_of)
+        except ValueError as exc:
+            raise ValueError(
+                f"Existing order {other.order_id} for {counterparty} cannot be valued for the credit check: {exc}"
+            ) from exc
+    return committed, exposure
+
+
+def extension_terms(
+    order: OrderSnapshot,
+    others: Iterable[OrderSnapshot],
+    position: CreditPosition | None,
+    rules: CreditRules,
+    *,
+    at: datetime,
+) -> ExtensionTerms | None:
+    """Return the limit the counterparty would need for the order to pass :func:`check_credit`.
+
+    :returns: The terms, or ``None`` if a bigger limit is not what the order needs: it already fits,
+        its counterparty is unknown, its limit is not in force, or it cannot be valued.
+    """
+    if position is None or not order.details.counterparty.strip():
+        return None
+    if position.limit_amount is not None and _not_in_force(position, at):
+        return None
+    try:
+        # With no limit yet, ask for one in the currency the product is priced in
+        currency = order_value(order, rules)[1] if position.limit_amount is None else position.currency
+        committed, exposure = _credit_used(order, others, position, rules, currency)
+    except ValueError:
+        return None
+    if position.limit_amount is not None and committed + exposure <= position.limit_amount:
+        return None
+    return ExtensionTerms(
+        requested_limit=committed + exposure,
+        current_limit=position.limit_amount,
+        currency=currency,
+        order_value=exposure,
+    )
 
 
 def check_entitlement(user_id: str, action: str, permissions: Mapping[str, frozenset[str]] | None) -> str:
@@ -67,3 +168,33 @@ def check_entitlement(user_id: str, action: str, permissions: Mapping[str, froze
     if action not in permissions.get(user_id, frozenset()):
         return f"User '{user_id}' lacks permission '{action}'"
     return ""
+
+
+def check_override_decision(
+    user_id: str, approval: str | None, rules: CreditRules, permissions: Mapping[str, frozenset[str]]
+) -> str:
+    """Check the user may decide a credit override.
+
+    Unlike :func:`check_entitlement` this is never skipped, whether or not entitlements are enforced.
+
+    :param approval: The approval being given, or ``None`` when declining, which any approver may do.
+    :returns: A rejection reason, or an empty string.
+    """
+    if not rules.override_approvals:
+        return "Credit overrides are switched off"
+    if approval is not None:
+        if approval not in rules.override_approvals:
+            return f"Approval must be one of: {', '.join(rules.override_approvals)}"
+        return check_entitlement(user_id, OVERRIDE_ACTIONS[approval], permissions)
+    failures = [check_entitlement(user_id, OVERRIDE_ACTIONS[a], permissions) for a in rules.override_approvals]
+    return "" if "" in failures else failures[0]
+
+
+def check_extension_decision(user_id: str, rules: CreditRules, permissions: Mapping[str, frozenset[str]]) -> str:
+    """Check the user may decide a limit extension, which is credit's decision alone. Never skipped.
+
+    :returns: A rejection reason, or an empty string.
+    """
+    if not rules.limit_extensions:
+        return "Credit limit extensions are switched off"
+    return check_entitlement(user_id, OVERRIDE_ACTIONS["credit"], permissions)

@@ -17,6 +17,7 @@ from typing import Any, Iterable
 
 from hgraph_api.config import api_config
 from hgraph_api.services.order_engine import parse_number
+from hgraph_oms.exposure import priced_quantity
 from hgraph_oms.trades import DEFAULT_PRODUCTS, ProductSpec, find_product, parse_delivery_period
 
 __all__ = ("DEFAULT_MODEL", "ORDER_FIELDS", "OUTPUT_SCHEMA", "parse_order_text", "review_parsed_order")
@@ -137,9 +138,14 @@ def review_parsed_order(parsed: dict[str, Any], products: Iterable[ProductSpec] 
 
     if value("instrument"):
         try:
-            find_product(value("instrument"), products)
+            product = find_product(value("instrument"), products)
         except ValueError as exc:
-            warnings.append(f"{exc}; the order can be filled but its trades will not book")
+            warnings.append(f"{exc}; the credit check cannot value it, so the order will be refused")
+        else:
+            try:
+                priced_quantity(1.0, value("unit"), "2027", product)  # any period: it is checked below
+            except ValueError as exc:
+                warnings.append(f"The credit check will refuse this order: {exc}")
     if value("side") and value("side") not in ("Buy", "Sell"):
         warnings.append(f"Side '{value('side')}' is not 'Buy' or 'Sell'")
     for name in ("quantity", "price"):

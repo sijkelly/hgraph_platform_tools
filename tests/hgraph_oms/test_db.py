@@ -6,7 +6,7 @@ import pytest
 
 from hgraph_oms.db import POSTGRES, SQLITE, Database, close_databases, get_database
 from hgraph_oms.engine import OrderEngine
-from hgraph_oms.model import NewOrder, OrderDetails
+from hgraph_oms.model import CreditPosition, NewOrder, OrderDetails
 from hgraph_oms.proposals import CONFIRMED, DISMISSED, PROPOSED, ProposalStore
 
 _ITEMS = "CREATE TABLE IF NOT EXISTS items ({seq_column} name TEXT PRIMARY KEY, amount DOUBLE PRECISION NOT NULL)"
@@ -207,10 +207,13 @@ def test_proposal_can_only_be_decided_once(oms_db):
 
 
 def test_engine_recovers_orders_from_the_log(oms_db):
-    details = OrderDetails(instrument="Henry Hub Natural Gas", side="Buy", quantity=10_000.0, price=3.5)
+    details = OrderDetails(
+        instrument="Henry Hub Natural Gas", side="Buy", quantity=10_000.0, unit="MMBtu", price=3.5, counterparty="ACME"
+    )
     first = OrderEngine(oms_db)
     first.start()
     try:
+        first.set_credit(CreditPosition(counterparty="ACME", limit_amount=1_000_000.0))
         assert first.submit(NewOrder(order_id="ORD-1", user_id="trader1", details=details)).accepted
     finally:
         first.stop()

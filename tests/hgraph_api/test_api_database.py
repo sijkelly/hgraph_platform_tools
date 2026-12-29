@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hgraph_api.app import create_app
+from tests.credit_lines import grant_credit
 
 _TRADER = {"X-User-Id": "trader1"}
 _AGENT = {"X-User-Id": "ai-agent"}
@@ -27,6 +28,7 @@ def _client(tmp_path, oms_db) -> TestClient:
 
 
 def test_orders_trades_and_proposals_survive_a_restart(tmp_path, oms_db):
+    grant_credit(oms_db)
     with _client(tmp_path, oms_db) as api:
         order_id = api.post("/api/v1/orders", json=_ORDER, headers=_TRADER).json()["order_id"]
         assert api.patch(f"/api/v1/orders/{order_id}", json={"status": "Working"}, headers=_TRADER).status_code == 200
@@ -65,6 +67,7 @@ def test_orders_trades_and_proposals_survive_a_restart(tmp_path, oms_db):
 
 
 def test_nothing_is_written_to_sqlite_files_when_a_database_url_is_set(tmp_path, oms_db):
+    grant_credit(oms_db)
     with _client(tmp_path, oms_db) as api:
         assert api.post("/api/v1/orders", json=_ORDER, headers=_TRADER).status_code == 201
         api.post("/api/v1/proposals", json={**_ORDER, "rationale": "client asked"}, headers=_AGENT)

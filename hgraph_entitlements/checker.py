@@ -56,7 +56,8 @@ def get_allowed_actions(role: str) -> Set[str]:
     """
     Return the set of actions allowed for a given role.
 
-    The ``Super User`` role is treated as having all possible actions.
+    The ``Super User`` role is treated as having all possible actions, except approving credit
+    overrides: those need the approver's own role, so an administrator cannot stand in for them.
 
     :param role: Role name as defined in STATIC_ROLES.
     :return: Set of allowed action strings.
@@ -68,7 +69,7 @@ def get_allowed_actions(role: str) -> Set[str]:
         for role_actions in STATIC_ROLES.values():
             all_actions.update(role_actions)
         all_actions.discard("all_permissions")
-        return all_actions
+        return {a for a in all_actions if not a.startswith("approve_override_")}
     return actions
 
 

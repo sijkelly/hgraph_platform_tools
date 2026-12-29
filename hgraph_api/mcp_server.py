@@ -108,9 +108,10 @@ class OmsApiTools:
     def get_credit(self, counterparty: str) -> dict[str, Any]:
         """Get a counterparty's credit limit, the amount utilised and the amount available.
 
-        New orders are refused when their notional (quantity x price) would take utilisation plus
-        the counterparty's other open orders over the limit.  A counterparty with no limit
-        configured is not credit checked.
+        New orders are refused when their value over the whole delivery period would take utilisation,
+        plus the counterparty's other open orders and recent fills, over the limit.  The amount
+        available shown here does not include those open orders and fills.  Orders are also refused if
+        the counterparty is unknown, has no limit, or its limit has expired or is suspended.
 
         :param counterparty: The counterparty symbol, for example ACME.
         """
@@ -118,13 +119,13 @@ class OmsApiTools:
             return self._call("GET", f"/api/v1/credit/utilizations/{counterparty}")
         except OmsApiError as exc:
             if "HTTP 404" in str(exc):
-                return {"counterparty_symbol": counterparty, "note": "No credit limit is configured"}
+                return {"counterparty_symbol": counterparty, "note": "No credit utilization is reported"}
             raise
 
     def list_products(self) -> list[dict[str, str]]:
         """List the products the desk can book, with the exact instrument name to use in an order.
 
-        An order for an instrument that is not listed can be worked but its trades will not book.
+        An order for an instrument that is not listed is refused, because it cannot be credit checked.
         """
         return [
             {"instrument": p.name, "price_index": p.commodity_reference, "currency": p.currency, "asset": p.asset}
@@ -159,7 +160,8 @@ class OmsApiTools:
         :param rationale: How you read the request, and anything you were unsure of. The person
             deciding sees this.
         :param price: Limit price per unit. Leave empty for a market order.
-        :param unit: Unit of the quantity, for example MMBtu, MWh or bbl.
+        :param unit: Unit of the quantity: MMBtu, MWh or bbl to match the product, or MW for power and
+            TTF gas. An order without a unit is refused by the credit check.
         :param portfolio: Portfolio to book into, if known.
         :param book: Book to book into, if known.
         :param source_text: The original message the order comes from, word for word.

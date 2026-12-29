@@ -10,7 +10,6 @@ from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
     CancelOrder,
-    CreditPosition,
     FillOrder,
     NewOrder,
     OrderDetails,
@@ -19,7 +18,7 @@ from hgraph_oms.model import (
     OrderStatus,
     RejectOrder,
 )
-from hgraph_oms.pre_trade import check_credit, check_entitlement
+from hgraph_oms.pre_trade import check_entitlement
 from hgraph_oms.state_machine import apply_message, validate_details
 
 DETAILS = OrderDetails(instrument="Henry Hub", side="Buy", quantity=100.0, price=10.0, counterparty="ACME")
@@ -141,7 +140,7 @@ def test_fills_accumulate_to_filled():
     assert order.filled_quantity == 100.0
     assert order.average_price == pytest.approx(9.6)
     assert order.fill_ids == ("F1", "F2")
-    assert order.open_exposure == 0.0
+    assert [(f.quantity, f.price) for f in order.fills] == [(40.0, 9.0), (60.0, 10.0)]
 
 
 @pytest.mark.parametrize(
@@ -184,34 +183,6 @@ def test_invalid_amend_is_refused(amend, check_failure, expected):
 
 
 # ---------- pre-trade checks ----------
-
-
-@pytest.mark.parametrize(
-    "limit,utilized,open_exposure,expect_pass",
-    [
-        (2_000.0, 0.0, 0.0, True),
-        (1_000.0, 0.0, 0.0, True),  # exactly at the limit is allowed
-        (999.0, 0.0, 0.0, False),
-        (2_000.0, 1_500.0, 0.0, False),
-        (2_000.0, 500.0, 600.0, False),  # other open orders count
-        (2_000.0, 2_000.0, 0.0, False),
-    ],
-)
-def test_check_credit(limit, utilized, open_exposure, expect_pass):
-    position = CreditPosition(counterparty="ACME", limit_amount=limit, utilized_amount=utilized)
-    assert (check_credit(DETAILS, position, open_exposure=open_exposure) == "") is expect_pass
-
-
-def test_check_credit_allows_when_no_limit_or_no_counterparty():
-    position = CreditPosition(counterparty="ACME", limit_amount=1.0)
-    assert check_credit(DETAILS, None) == ""
-    assert check_credit(replace(DETAILS, counterparty=""), position) == ""
-
-
-def test_market_order_passes_credit_unless_limit_already_used():
-    market = replace(DETAILS, price=None)
-    assert check_credit(market, CreditPosition(counterparty="ACME", limit_amount=100.0, utilized_amount=99.0)) == ""
-    assert check_credit(market, CreditPosition(counterparty="ACME", limit_amount=100.0, utilized_amount=100.0)) != ""
 
 
 @pytest.mark.parametrize(

@@ -47,6 +47,10 @@ STATIC_ROLES: Dict[str, Set[str]] = {
     "Production Support Manager": {"view_system_status", "manage_support"},
     "Dev": {"view_dev_logs"},
     "Dev Manager": {"view_dev_logs", "manage_dev"},
+    # Approvers of credit overrides, one approval each; see hgraph_oms.pre_trade.OVERRIDE_ACTIONS
+    "Compliance": {"view_data", "approve_override_compliance"},
+    "Credit Manager": {"view_data", "approve_override_credit"},
+    "Senior Management": {"view_data", "approve_override_senior_management"},
     "Super User": {"all_permissions"},
 }
 

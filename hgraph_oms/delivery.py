@@ -1,26 +1,28 @@
 """
-Delivers booked trades to the downstream system (the ETRM), at least once.
+Delivers booked trades to the ETRM, and credit messages to the credit system and officer, at least once.
 
-The booking records are the outbox: a booked trade stays undelivered until the
-downstream system acknowledges it.  :class:`TradePublisher` works through the
-undelivered trades on a background thread, oldest first, so a slow or
+The stored records are the outbox: a booked trade stays undelivered until the
+downstream system acknowledges it, and so does a message about credit.  A publisher
+works through the undelivered records on a background thread, oldest first, so a slow or
 unavailable broker never holds up the order engine.  A failed send is retried
-with a growing delay, and because the outbox is on disk, trades still pending
+with a growing delay, and because the outbox is on disk, records still pending
 when the process stops are delivered after the next start.
 
-Delivery is at-least-once: a trade can be sent twice if the process stops
-between the broker's acknowledgement and recording it.  Every message is keyed
-by its trade ID so the consumer can discard a repeat.
+Delivery is at-least-once: a message can be sent twice if the process stops
+between the broker's acknowledgement and recording it.  Every trade is keyed
+by its trade ID, and every credit message carries a ``message_id``, so the consumer can discard a repeat.
 """
 
 import json
 import logging
 import threading
-from typing import Any, Callable
+from functools import partial
+from typing import Any, Callable, Iterable
 
 from hgraph_oms.booking import TradeBooker
+from hgraph_oms.credit_messages import CreditMessageStore
 
-__all__ = ("TradeSender", "TradePublisher", "kafka_trade_sender")
+__all__ = ("TradeSender", "TradePublisher", "CreditMessagePublisher", "kafka_trade_sender")
 
 logger = logging.getLogger(__name__)
 
@@ -28,20 +30,21 @@ logger = logging.getLogger(__name__)
 TradeSender = Callable[[str, str, dict[str, Any]], None]
 
 
-class TradePublisher:
-    """Sends each booked, undelivered trade to ``topic`` and records the outcome.
+class _OutboxPublisher:
+    """Sends each undelivered record of an outbox to ``topic`` and records the outcome.
 
-    :param booker: The booker whose records are the outbox.
     :param topic: Destination topic.
-    :param send: Sends one trade message; must raise if it was not acknowledged.
+    :param send: Sends one message; must raise if it was not acknowledged.
     :param retry_backoff: Seconds to wait after a failed send; doubled after each further failure.
     :param max_backoff: Upper limit for that delay.
-    :param poll_interval: How often to look for undelivered trades when not woken by :meth:`notify`.
+    :param poll_interval: How often to look for undelivered records when not woken by :meth:`notify`.
     """
+
+    # What a record is called in logs
+    record_name = "Record"
 
     def __init__(
         self,
-        booker: TradeBooker,
         topic: str,
         send: TradeSender,
         *,
@@ -49,7 +52,6 @@ class TradePublisher:
         max_backoff: float = 60.0,
         poll_interval: float = 30.0,
     ):
-        self.booker = booker
         self.topic = topic
         self._send = send
         self._retry_backoff = retry_backoff
@@ -60,16 +62,18 @@ class TradePublisher:
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        """Start the delivery thread. Trades left undelivered by an earlier run are sent first."""
+        """Start the delivery thread. Records left undelivered by an earlier run are sent first."""
         if self._thread is not None:
-            raise RuntimeError("Trade publisher already started")
+            raise RuntimeError("Publisher already started")
         self._stopping.clear()
         self._wake.set()
-        self._thread = threading.Thread(target=self._run, name="trade-publisher", daemon=True)
+        self._thread = threading.Thread(
+            target=self._run, name=f"{self.record_name.lower().replace(' ', '-')}-publisher", daemon=True
+        )
         self._thread.start()
 
     def stop(self, *, timeout: float = 10.0) -> None:
-        """Stop the delivery thread. Undelivered trades stay in the outbox for the next start."""
+        """Stop the delivery thread. Undelivered records stay in the outbox for the next start."""
         thread, self._thread = self._thread, None
         if thread is None:
             return
@@ -78,29 +82,38 @@ class TradePublisher:
         thread.join(timeout)
 
     def notify(self) -> None:
-        """Tell the publisher there may be new trades to deliver. Safe to call from any thread."""
+        """Tell the publisher there may be new records to deliver. Safe to call from any thread."""
         self._wake.set()
 
-    def deliver_pending(self) -> bool:
-        """Send every undelivered trade, oldest first, stopping at the first failure.
+    def _message_key(self, key: str) -> str:
+        """The key a record's message is sent under; its own key unless overridden."""
+        return key
 
-        Stopping keeps trades in order and avoids hammering a broker that is down.
+    def _undelivered(self) -> Iterable[tuple[str, Callable[[], dict[str, Any]]]]:
+        """The key of each undelivered record, oldest first, and a function that loads its message."""
+        raise NotImplementedError
+
+    def _record(self, key: str, *, sent: bool, detail: str) -> None:
+        raise NotImplementedError
+
+    def deliver_pending(self) -> bool:
+        """Send every undelivered record, oldest first, stopping at the first failure.
+
+        Stopping keeps records in order and avoids hammering a broker that is down.
 
         :returns: ``True`` if nothing is left to deliver.
         """
-        for booking in self.booker.bookings(undelivered=True):
+        for key, load in self._undelivered():
             if self._stopping.is_set():
                 return False
             try:
-                with open(booking.detail, encoding="utf-8") as fh:
-                    message = json.load(fh)
-                self._send(self.topic, booking.trade_id, message)
+                self._send(self.topic, self._message_key(key), load())
             except Exception as exc:
-                logger.error("Trade %s was not delivered to '%s': %s", booking.trade_id, self.topic, exc)
-                self.booker.record_delivery(booking.trade_id, sent=False, detail=str(exc))
+                logger.error("%s %s was not delivered to '%s': %s", self.record_name, key, self.topic, exc)
+                self._record(key, sent=False, detail=str(exc))
                 return False
-            self.booker.record_delivery(booking.trade_id, sent=True, detail=f"topic {self.topic}")
-            logger.info("Delivered trade %s to '%s'", booking.trade_id, self.topic)
+            self._record(key, sent=True, detail=f"topic {self.topic}")
+            logger.info("Delivered %s %s to '%s'", self.record_name.lower(), key, self.topic)
         return True
 
     def _run(self) -> None:
@@ -114,12 +127,61 @@ class TradePublisher:
             try:
                 delivered_all = self.deliver_pending()
             except Exception:
-                logger.exception("Trade publisher could not read its outbox")
+                logger.exception("%s publisher could not read its outbox", self.record_name)
                 delivered_all = False
             if delivered_all:
                 backoff, wait = self._retry_backoff, self._poll_interval
             else:
                 wait, backoff = backoff, min(backoff * 2, self._max_backoff)
+
+
+class TradePublisher(_OutboxPublisher):
+    """Sends booked trades; the booker's records are the outbox. ``options`` are the retry settings."""
+
+    record_name = "Trade"
+
+    def __init__(self, booker: TradeBooker, topic: str, send: TradeSender, **options: float):
+        super().__init__(topic, send, **options)
+        self.booker = booker
+
+    def _undelivered(self) -> Iterable[tuple[str, Callable[[], dict[str, Any]]]]:
+        for booking in self.booker.bookings(undelivered=True):
+            yield booking.trade_id, partial(_read_json, booking.detail)
+
+    def _record(self, key: str, *, sent: bool, detail: str) -> None:
+        self.booker.record_delivery(key, sent=sent, detail=detail)
+
+
+class CreditMessagePublisher(_OutboxPublisher):
+    """Sends one recipient's credit messages: to a topic for the credit system, by email for the officer.
+
+    Messages are sent under their order's ID, so that those about one order stay in sequence.
+
+    :param topic: Where ``send`` sends to: a Kafka topic or email addresses.
+    :param options: The retry settings.
+    """
+
+    record_name = "Credit message"
+
+    def __init__(self, store: CreditMessageStore, recipient: str, topic: str, send: TradeSender, **options: float):
+        super().__init__(topic, send, **options)
+        self.store = store
+        self.recipient = recipient
+
+    def _message_key(self, key: str) -> str:
+        return key.rpartition("-")[0]  # a message ID is the order ID and version
+
+    def _undelivered(self) -> Iterable[tuple[str, Callable[[], dict[str, Any]]]]:
+        for message in self.store.messages(undelivered_to=self.recipient):
+            yield message.message_id, partial(dict, message.message)
+
+    def _record(self, key: str, *, sent: bool, detail: str) -> None:
+        self.store.record_delivery(key, self.recipient, sent=sent, detail=detail)
+
+
+def _read_json(path: str) -> dict[str, Any]:
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
 
 
 def kafka_trade_sender(bootstrap_servers: str | None = None) -> TradeSender:

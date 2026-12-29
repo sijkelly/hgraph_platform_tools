@@ -11,6 +11,10 @@ Allowed transitions::
     (none)            --NewOrder-->    Pending   (or Rejected if a pre-trade check fails)
     Pending           --AcceptOrder--> Working
     Pending           --RejectOrder--> Rejected
+    Pending           --ApproveCredit--> Pending, with the approval recorded (only while on credit hold)
+    Pending           --DeclineCredit--> Rejected (only while on credit hold)
+    Pending           --RequestCreditExtension--> Pending, on credit hold with the request recorded
+    Pending           --DecideCreditExtension--> Pending if approved, Rejected if declined
     Working / Partial --FillOrder-->   Partially Filled / Filled
     any open status   --AmendOrder-->  same status
     any open status   --CancelOrder--> Cancelled
@@ -22,14 +26,22 @@ from datetime import datetime
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
+    ApproveCredit,
     CancelOrder,
+    CreditApproval,
+    CreditExtension,
+    DecideCreditExtension,
+    DeclineCredit,
+    ExtensionStatus,
     FillOrder,
     NewOrder,
     OrderDetails,
+    OrderFill,
     OrderMessage,
     OrderSnapshot,
     OrderStatus,
     RejectOrder,
+    RequestCreditExtension,
 )
 
 __all__ = ("validate_details", "amended_details", "apply_message")
@@ -71,7 +83,7 @@ def apply_message(
     :param current: The order as it stands, or ``None`` if it does not exist yet.
     :param message: The message to apply.
     :param check_failure: A pre-trade check failure for this message, if any.  A failed
-        :class:`NewOrder` is recorded as a ``Rejected`` order; a failed amendment is refused.
+        :class:`NewOrder` is recorded as a ``Rejected`` order; any other message is refused.
     :param at: When the message is being processed; stamped on the order as ``updated_at``
         (and ``created_at`` for a new order).
     :returns: ``(order, reason)``.  An empty ``reason`` means the message was applied.
@@ -81,13 +93,35 @@ def apply_message(
     if isinstance(message, NewOrder):
         return _new_order(current, message, check_failure, at)
 
+    if check_failure and not isinstance(message, AmendOrder):
+        return current, check_failure
+
     if current is None:
         return None, f"Order {message.order_id} not found"
 
     if isinstance(message, AcceptOrder):
         if current.status is not OrderStatus.PENDING:
             return current, _wrong_state("accept", current)
-        return _next(current, message, at, status=OrderStatus.WORKING), ""
+        return (
+            _next(
+                current,
+                message,
+                at,
+                status=OrderStatus.WORKING,
+                credit_hold="",
+                credit_override=message.credit_override,
+            ),
+            "",
+        )
+
+    if isinstance(message, (ApproveCredit, DeclineCredit)):
+        return _decide_credit(current, message, at)
+
+    if isinstance(message, RequestCreditExtension):
+        return _request_extension(current, message, at)
+
+    if isinstance(message, DecideCreditExtension):
+        return _decide_extension(current, message, at)
 
     if isinstance(message, RejectOrder):
         if current.status is not OrderStatus.PENDING:
@@ -137,6 +171,8 @@ def _new_order(
         status=OrderStatus.REJECTED if reason else OrderStatus.PENDING,
         reason=reason,
         created_by=message.user_id,
+        credit_hold="" if reason else message.credit_hold or "",
+        credit_hold_by=message.user_id if message.credit_hold and not reason else "",
         updated_by=message.user_id,
         created_at=at,
         updated_at=at,
@@ -159,7 +195,110 @@ def _amend(
     reason = reason or check_failure
     if reason:
         return current, reason
-    return _next(current, message, at, details=details), ""
+    if message.credit_hold is None or current.status is not OrderStatus.PENDING:
+        return _next(current, message, at, details=details), ""
+    # Approvals and extensions were for the smaller order, so they do not carry over
+    held_by = message.user_id if message.credit_hold else ""
+    return (
+        _next(
+            current,
+            message,
+            at,
+            details=details,
+            credit_hold=message.credit_hold,
+            credit_hold_by=held_by,
+            credit_approvals=(),
+            credit_extension=None,
+        ),
+        "",
+    )
+
+
+def _decide_credit(
+    current: OrderSnapshot, message: ApproveCredit | DeclineCredit, at: datetime | None
+) -> tuple[OrderSnapshot, str]:
+    """Record an approval of the order's credit override, or reject the order."""
+    if current.status is not OrderStatus.PENDING:
+        return current, _wrong_state("decide a credit override for", current)
+    if not message.reason.strip():
+        return current, "A reason is required"
+    if isinstance(message, DeclineCredit):
+        if not current.credit_hold:
+            return current, "Cannot decline a credit override: the order is not waiting for one"
+        reason = f"Credit override declined: {message.reason.strip()}"
+        return _next(current, message, at, status=OrderStatus.REJECTED, reason=reason, credit_hold=""), ""
+
+    hold = message.credit_hold or current.credit_hold
+    if not hold:
+        return current, "Cannot approve a credit override: the order is not waiting for one"
+    if message.user_id in (current.created_by, current.credit_hold_by):
+        return current, "A credit override must be approved by someone other than the person who entered the order"
+    if any(a.approval == message.approval for a in current.credit_approvals):
+        return current, f"Cannot approve twice: the {message.approval} approval has been given"
+    if any(a.user_id == message.user_id for a in current.credit_approvals):
+        return current, "Each credit override approval must come from a different person"
+    approval = CreditApproval(approval=message.approval, user_id=message.user_id, reason=message.reason.strip(), at=at)
+    return _next(current, message, at, credit_hold=hold, credit_approvals=current.credit_approvals + (approval,)), ""
+
+
+def _request_extension(
+    current: OrderSnapshot, message: RequestCreditExtension, at: datetime | None
+) -> tuple[OrderSnapshot, str]:
+    """Record a request for a limit extension. One already approved can be followed by another."""
+    if current.status is not OrderStatus.PENDING:
+        return current, _wrong_state("ask for a limit extension for", current)
+    if not message.reason.strip():
+        return current, "A reason is required"
+    if message.terms is None:
+        return current, "Cannot ask for a limit extension: what it needs is not known"
+    if current.credit_extension is not None and current.credit_extension.status is ExtensionStatus.REQUESTED:
+        return current, "Cannot ask twice: credit has not decided the first request yet"
+    extension = CreditExtension(
+        terms=message.terms,
+        status=ExtensionStatus.REQUESTED,
+        requested_by=message.user_id,
+        reason=message.reason.strip(),
+        requested_at=at,
+    )
+    hold = message.credit_hold or current.credit_hold
+    return _next(current, message, at, credit_hold=hold, credit_extension=extension), ""
+
+
+def _decide_extension(
+    current: OrderSnapshot, message: DecideCreditExtension, at: datetime | None
+) -> tuple[OrderSnapshot, str]:
+    """Record credit's decision. The order stays on hold until the limit itself is raised."""
+    extension = current.credit_extension
+    if current.status is not OrderStatus.PENDING:
+        return current, _wrong_state("decide a limit extension for", current)
+    if extension is None or extension.status is not ExtensionStatus.REQUESTED:
+        return current, "Cannot decide a limit extension: none is waiting for a decision"
+    if not message.reason.strip():
+        return current, "A reason is required"
+    if message.user_id in (current.created_by, current.credit_hold_by, extension.requested_by):
+        return current, "A limit extension must be decided by someone other than the people who entered or requested it"
+    decided = replace(
+        extension,
+        status=ExtensionStatus.APPROVED if message.approved else ExtensionStatus.DECLINED,
+        decided_by=message.user_id,
+        decision_reason=message.reason.strip(),
+        decided_at=at,
+    )
+    if message.approved:
+        return _next(current, message, at, credit_extension=decided), ""
+    reason = f"Limit extension declined: {decided.decision_reason}"
+    return (
+        _next(
+            current,
+            message,
+            at,
+            status=OrderStatus.REJECTED,
+            reason=reason,
+            credit_hold="",
+            credit_extension=decided,
+        ),
+        "",
+    )
 
 
 def _fill(current: OrderSnapshot, message: FillOrder, at: datetime | None) -> tuple[OrderSnapshot, str]:
@@ -185,6 +324,7 @@ def _fill(current: OrderSnapshot, message: FillOrder, at: datetime | None) -> tu
             filled_quantity=current.details.quantity if done else filled,
             filled_notional=current.filled_notional + message.quantity * message.price,
             fill_ids=current.fill_ids + (message.fill_id,),
+            fills=current.fills + (OrderFill(quantity=message.quantity, price=message.price, at=at),),
         ),
         "",
     )

@@ -71,12 +71,14 @@ class ProductSpec:
 
     :param pricing_instrument: Key into the booking pipeline's instrument mappings (e.g. ``outright``).
     :param commodity_reference: The floating price index the swap settles against.
+    :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
     """
 
     name: str
     pricing_instrument: str
     commodity_reference: str
     currency: str
+    price_unit: str = ""
     asset: str = ""
 
 
@@ -87,6 +89,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         pricing_instrument="outright",
         commodity_reference="NATURAL GAS-HENRY HUB-NYMEX",
         currency="USD",
+        price_unit="MMBtu",
         asset="NaturalGas",
     ),
     ProductSpec(
@@ -94,6 +97,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         pricing_instrument="outright",
         commodity_reference="OIL-WTI-NYMEX",
         currency="USD",
+        price_unit="bbl",
         asset="Oil",
     ),
     ProductSpec(
@@ -101,6 +105,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         pricing_instrument="outright",
         commodity_reference="NATURAL GAS-TTF-ICE ENDEX",
         currency="EUR",
+        price_unit="MWh",
         asset="NaturalGas",
     ),
     ProductSpec(
@@ -108,6 +113,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         pricing_instrument="outright",
         commodity_reference="ELECTRICITY-PJM-WESTERN HUB-REAL TIME",
         currency="USD",
+        price_unit="MWh",
         asset="Electricity",
     ),
 )

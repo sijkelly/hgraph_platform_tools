@@ -16,7 +16,11 @@ from hgraph_oms.db import Database, get_database
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
+    ApproveCredit,
     CancelOrder,
+    DecideCreditExtension,
+    DeclineCredit,
+    ExtensionTerms,
     FillOrder,
     NewOrder,
     OrderDetails,
@@ -24,6 +28,7 @@ from hgraph_oms.model import (
     OrderResponse,
     OrderSnapshot,
     RejectOrder,
+    RequestCreditExtension,
 )
 from hgraph_oms.state_machine import apply_message
 
@@ -48,7 +53,19 @@ class LoggedEvent(NamedTuple):
 
 
 _MESSAGE_TYPES: dict[str, type[OrderMessage]] = {
-    cls.__name__: cls for cls in (NewOrder, AcceptOrder, AmendOrder, CancelOrder, RejectOrder, FillOrder)
+    cls.__name__: cls
+    for cls in (
+        NewOrder,
+        AcceptOrder,
+        AmendOrder,
+        CancelOrder,
+        RejectOrder,
+        FillOrder,
+        ApproveCredit,
+        DeclineCredit,
+        RequestCreditExtension,
+        DecideCreditExtension,
+    )
 }
 
 _CREATE_TABLE_SQL = """
@@ -98,6 +115,8 @@ def message_from_dict(data: dict[str, Any]) -> OrderMessage:
         raise ValueError(f"Unknown message type: {type_name!r}")
     if "details" in fields:
         fields["details"] = OrderDetails(**fields["details"])
+    if fields.get("terms"):
+        fields["terms"] = ExtensionTerms(**fields["terms"])
     return cls(**fields)
 
 

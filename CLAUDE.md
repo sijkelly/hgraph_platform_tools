@@ -156,7 +156,7 @@ hgraph_platform_tools/
 │
 ├── hgraph_api/                         # FastAPI OMS service
 │   ├── app.py                          # Application factory
-│   ├── routers/                        # orders, proposals, credit, parties, portfolios, entitlements, health
+│   ├── routers/                        # orders, overrides, proposals, credit, parties, portfolios, entitlements, health
 │   ├── services/                       # Order engine access, Claude order parser
 │   ├── websockets/                     # Live order and credit feeds
 │   ├── mcp_server.py                   # MCP tools for AI agents (read + propose only)
@@ -167,6 +167,7 @@ hgraph_platform_tools/
 ├── hgraph_oms/                         # Order core (hgraph_api's order endpoints run on it)
 │   ├── model.py                        # Immutable messages, snapshots, responses
 │   ├── state_machine.py                # Lifecycle transitions (pure)
+│   ├── exposure.py                     # What an order is worth against a credit limit (pure)
 │   ├── pre_trade.py                    # Credit and entitlement checks (pure)
 │   ├── order_book.py                   # hgraph compute_node: checks + state machine
 │   ├── db.py                           # Database access: SQLite path or postgresql:// URL
@@ -175,7 +176,8 @@ hgraph_platform_tools/
 │   ├── proposals.py                    # Orders drafted by an agent, awaiting a person's decision
 │   ├── trades.py                       # Fills -> trade tickets -> booking pipeline input (pure)
 │   ├── booking.py                      # TradeBooker: books tickets, records the outcome
-│   ├── delivery.py                     # TradePublisher: sends booked trades to Kafka, with retry
+│   ├── credit_messages.py              # Overrides and limit extensions, as messages for credit
+│   ├── delivery.py                     # Sends booked trades and credit messages, with retry
 │   ├── engine_graph.py                 # hgraph wiring for the real-time engine
 │   └── engine.py                       # OrderEngine: runs the graph on a thread
 ├── hgraph_oap_adapter/                 # hg_oap domain objects <-> pipeline dicts and stores

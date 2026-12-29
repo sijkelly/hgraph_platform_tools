@@ -39,7 +39,10 @@ from hgraph_oms.engine import OrderEngine
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
+    ApproveCredit,
     CancelOrder,
+    DecideCreditExtension,
+    DeclineCredit,
     FillOrder,
     NewOrder,
     OrderDetails,
@@ -47,11 +50,12 @@ from hgraph_oms.model import (
     OrderSnapshot,
     OrderStatus,
     RejectOrder,
+    RequestCreditExtension,
 )
 from hgraph_oms.model import OrderResponse as EngineResponse
 from hgraph_oms.state_machine import validate_details
 
-__all__ = ("router", "trades_router", "order_details_from_request", "submit_new_order")
+__all__ = ("router", "trades_router", "order_details_from_request", "submit_new_order", "apply_credit_message")
 
 logger = logging.getLogger(__name__)
 
@@ -62,9 +66,8 @@ trades_router = APIRouter(prefix="/api/v1/trades", tags=["trades"])
 _FILL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
-def _credit_db_path(request: Request) -> str:
-    db_dir = getattr(request.app.state, "db_dir", ".")
-    return order_db_target(request.app, db_dir, "credit_data.db")
+def _db_path(request: Request, filename: str) -> str:
+    return order_db_target(request.app, getattr(request.app.state, "db_dir", "."), filename)
 
 
 # ---------------------------------------------------------------------------
@@ -77,7 +80,7 @@ def _known_counterparties(request: Request) -> list[str]:
     try:
         from hgraph_static_admin.party_store import get_all_legal_entities, init_party_db
 
-        db = order_db_target(request.app, getattr(request.app.state, "db_dir", "."), "party_data.db")
+        db = _db_path(request, "party_data.db")
         init_party_db(db)
         return [entity.symbol for entity in get_all_legal_entities(db)]
     except Exception as exc:
@@ -143,10 +146,10 @@ def _existing(engine: OrderEngine, order_id: str) -> OrderSnapshot:
 
 def _refresh_credit(request: Request, engine: OrderEngine, counterparty: str) -> None:
     """Give the engine the counterparty's latest credit position. Fails closed."""
-    if not counterparty:
-        return
+    if not counterparty.strip():
+        return  # the engine refuses it
     try:
-        sync_credit(engine, _credit_db_path(request), counterparty)
+        sync_credit(engine, _db_path(request, "credit_data.db"), _db_path(request, "party_data.db"), counterparty)
     except Exception as exc:
         logger.error("Credit check failed for %s: %s (rejecting order)", counterparty, exc)
         raise HTTPException(
@@ -159,9 +162,15 @@ def _refusal_status(reason: str) -> int:
     """Map the engine's refusal reason to an HTTP status."""
     if "lacks permission" in reason or reason == "User ID is required":
         return 403
+    if reason.startswith(
+        ("A credit override must be approved by someone", "A limit extension must be decided", "Each credit override")
+    ):
+        return 403
     if reason.endswith("not found"):
         return 404
-    if reason.startswith("Cannot ") or reason.endswith(("already exists", "already applied")):
+    if reason.startswith(
+        ("Cannot ", "Credit overrides are switched off", "Credit limit extensions are")
+    ) or reason.endswith(("already exists", "already applied")):
         return 409  # wrong lifecycle state, or a duplicate
     return 422
 
@@ -169,7 +178,8 @@ def _refusal_status(reason: str) -> int:
 def _submit(request: Request, engine: OrderEngine, message: OrderMessage) -> EngineResponse:
     """Send a message to the engine and return its response, whether applied or refused."""
     try:
-        sync_permissions(engine, message.user_id)
+        deciding_credit = isinstance(message, (ApproveCredit, DeclineCredit, DecideCreditExtension))
+        sync_permissions(engine, message.user_id, deciding_credit=deciding_credit)
     except Exception as exc:
         logger.error("Entitlements lookup failed for %s: %s (denying)", message.user_id, exc)
         raise HTTPException(status_code=503, detail="Entitlements check unavailable — request denied")
@@ -244,7 +254,9 @@ def create_order(request_body: CreateOrderRequest, request: Request) -> OrderRes
     """Submit a new order.
 
     A malformed order is refused with 400 and nothing is recorded.  A well-formed order that
-    fails the credit check is recorded as ``Rejected`` and refused with 422.
+    fails the credit check is recorded as ``Rejected`` and refused with 422.  If credit overrides are
+    switched on, one that only lacks a credit limit is created on hold instead (``credit_hold``).  If limit
+    extensions are, so is one that the limit has no room for.
     """
     return submit_new_order(request, order_details_from_request(request_body))
 
@@ -294,6 +306,8 @@ def update_order(order_id: str, request_body: UpdateOrderRequest, request: Reque
         raise HTTPException(status_code=409, detail="An order cannot be moved back to 'Pending'")
     elif body.status == OrderStatus.WORKING.value:
         message = AcceptOrder(order_id=order_id, user_id=user_id)
+        # Checked again here: the credit system may have changed its mind since the order was entered
+        _refresh_credit(request, engine, order.details.counterparty)
     elif body.status == OrderStatus.REJECTED.value:
         message = RejectOrder(order_id=order_id, user_id=user_id, reason=body.reason)
     elif body.status == OrderStatus.CANCELLED.value:
@@ -333,6 +347,16 @@ def fill_order_endpoint(order_id: str, request_body: FillRequest, request: Reque
     order = _existing(engine, order_id)
     quantity = _number(request_body.quantity, "Quantity")
     message = _fill_message(order, _user_id(request), quantity, request_body.price, request_body.fill_id.strip())
+    return _apply(request, engine, message)
+
+
+def apply_credit_message(
+    request: Request, message: ApproveCredit | DeclineCredit | RequestCreditExtension | DecideCreditExtension
+) -> OrderResponse:
+    """Send a message about an order's credit override or limit extension and return the order."""
+    engine = _engine(request)
+    order = _existing(engine, message.order_id)
+    _refresh_credit(request, engine, order.details.counterparty)
     return _apply(request, engine, message)
 
 

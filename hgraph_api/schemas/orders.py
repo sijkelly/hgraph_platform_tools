@@ -1,16 +1,22 @@
 """Pydantic models for order API request/response serialisation."""
 
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel
 
 __all__ = (
+    "ApproveOverrideRequest",
     "CreateOrderRequest",
+    "CreditApprovalResponse",
+    "CreditExtensionResponse",
+    "CreditMessageResponse",
+    "CreditReasonRequest",
     "FillRequest",
     "NLPParseRequest",
     "NLPParseResponse",
     "OrderField",
     "OrderResponse",
+    "OverridesResponse",
     "ProposalDecisionRequest",
     "ProposalResponse",
     "ProposeOrderRequest",
@@ -104,8 +110,80 @@ class FillRequest(BaseModel):
     fill_id: str = ""
 
 
+class CreditApprovalResponse(BaseModel):
+    """An approval given for an order's credit override."""
+
+    approval: str
+    user_id: str
+    reason: str
+    approved_at: str
+
+
+class CreditExtensionResponse(BaseModel):
+    """A request to raise the counterparty's limit for this order, and what credit decided.
+
+    ``status`` is ``Requested``, ``Approved`` or ``Declined``.  ``current_limit`` is null if there is none.
+    """
+
+    requested_limit: float
+    current_limit: Optional[float]
+    currency: str
+    order_value: float
+    status: str
+    requested_by: str
+    reason: str
+    requested_at: str
+    decided_by: str
+    decision_reason: str
+    decided_at: str
+
+
+class ApproveOverrideRequest(BaseModel):
+    """One approval of an order's credit override. ``approval`` is one of the required approvals."""
+
+    approval: str
+    reason: str
+
+
+class CreditReasonRequest(BaseModel):
+    """Why someone declines an override, or asks for, approves or declines a limit extension."""
+
+    reason: str
+
+
+class CreditMessageResponse(BaseModel):
+    """A message to the credit system or the credit officer.
+
+    ``status`` is ``Pending`` until it is delivered, or ``Not sent`` if the officer had no address set.
+    """
+
+    message_id: str
+    recipient: str
+    order_id: str
+    message: dict[str, Any]
+    status: str
+    attempts: int
+    detail: str
+    updated_at: str
+
+
+class OverridesResponse(BaseModel):
+    """How credit overrides and limit extensions work in this deployment, and the messages sent about them.
+
+    ``required_approvals`` is empty when overrides are switched off.
+    """
+
+    required_approvals: list[str]
+    limit_extensions: bool
+    messages: list[CreditMessageResponse]
+
+
 class OrderResponse(BaseModel):
-    """Full order representation."""
+    """Full order representation.
+
+    ``credit_hold`` says why a ``Pending`` order cannot be accepted until a credit override is
+    approved or the limit is raised, and is empty otherwise.  ``credit_override`` is true once it was accepted on one.
+    """
 
     order_id: str
     instrument: str
@@ -122,6 +200,10 @@ class OrderResponse(BaseModel):
     filled_quantity: str
     average_price: str = ""
     reason: str = ""
+    credit_hold: str = ""
+    credit_approvals: list[CreditApprovalResponse] = []
+    credit_override: bool = False
+    credit_extension: Optional[CreditExtensionResponse] = None
     version: int = 0
     created_by: str = ""
     updated_by: str = ""
