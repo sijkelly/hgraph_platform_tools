@@ -36,9 +36,9 @@ class UnsendableMessageError(Exception):
     """This message cannot be sent as it is, whatever the state of the downstream system."""
 
 
-# (topic, trade_id, message) -> None; raises if the downstream system did not acknowledge.  Raising
-# UnsendableMessageError says the message is at fault, so that others are still sent
-TradeSender = Callable[[str, str, dict[str, Any]], None]
+# (topic, trade_id, message) -> what the downstream system answered, if anything worth recording; raises if it did
+# not acknowledge.  Raising UnsendableMessageError says the message is at fault, so that others are still sent
+TradeSender = Callable[[str, str, dict[str, Any]], str | None]
 
 
 class _OutboxPublisher:
@@ -127,7 +127,7 @@ class _OutboxPublisher:
                     message = load()
                 except Exception as exc:
                     raise UnsendableMessageError(str(exc)) from exc
-                self._send(self.topic, message_key, message)
+                answer = self._send(self.topic, message_key, message)
             except UnsendableMessageError as exc:
                 logger.error("%s %s cannot be sent and needs attention: %s", self.record_name, key, exc)
                 self._record(key, sent=False, detail=f"Cannot be sent: {exc}")
@@ -137,7 +137,7 @@ class _OutboxPublisher:
                 self._record(key, sent=False, detail=str(exc))
                 return False
             else:
-                self._record(key, sent=True, detail=f"topic {self.topic}")
+                self._record(key, sent=True, detail=answer or f"topic {self.topic}")
                 logger.info("Delivered %s %s to '%s'", self.record_name.lower(), key, self.topic)
         return not waiting
 

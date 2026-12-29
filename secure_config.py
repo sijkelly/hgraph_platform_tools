@@ -71,6 +71,10 @@ def load_secure_config() -> Dict[str, str]:
         "TRADE_OUTPUT_DIR": os.getenv("TRADE_OUTPUT_DIR", ""),
         # Kafka topic booked trades are published to; empty disables delivery
         "TRADE_KAFKA_TOPIC": os.getenv("TRADE_KAFKA_TOPIC", ""),
+        # --- Openlink Endur (docs/endur.md) ---
+        "ENDUR_MAPPING_FILE": os.getenv("ENDUR_MAPPING_FILE", ""),
+        "ENDUR_URL": os.getenv("ENDUR_URL", ""),
+        "ENDUR_TOKEN": os.getenv("ENDUR_TOKEN", ""),
         # --- Tenancy ---
         # The customer this deployment serves; empty for a single-tenant deployment
         "TENANT_ID": os.getenv("TENANT_ID", ""),

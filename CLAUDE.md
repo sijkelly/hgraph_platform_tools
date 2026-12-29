@@ -172,6 +172,7 @@ hgraph_platform_tools/
 │   ├── websockets/                     # Live order and credit feeds
 │   ├── mcp_server.py                   # MCP tools for AI agents (read + propose only)
 │   ├── client_auth.py                  # Bearer-token sign-in for API clients (MCP server)
+│   ├── services/trade_delivery.py      # Settings -> where booked trades are sent
 │   ├── services/tokens.py              # OIDC access-token verification
 │   ├── services/monitoring.py          # Health checks, status figures and /metrics (docs/monitoring.md)
 │   ├── services/tenancy.py             # TENANT_ID: one deployment per customer, schema per tenant
@@ -191,6 +192,8 @@ hgraph_platform_tools/
 │   ├── booking.py                      # TradeBooker: books tickets, records the outcome
 │   ├── credit_messages.py              # Overrides and limit extensions, as messages for credit
 │   ├── delivery.py                     # Sends booked trades and credit messages, with retry
+│   ├── endur.py                        # Trade message -> Endur deal request, in the customer's names (docs/endur.md)
+│   ├── endur_sender.py                 # Sends deal requests over HTTP or Kafka
 │   ├── market_rates.py                 # Reference prices and FX rates set while running
 │   ├── engine_graph.py                 # hgraph wiring for the real-time engine
 │   └── engine.py                       # OrderEngine: runs the graph on a thread
@@ -208,6 +211,7 @@ hgraph_platform_tools/
 ├── monitoring/                         # Example Prometheus settings and alerts
 ├── compose.demo.yaml, scripts/demo/    # Scripted demo (scripts/demo/run.sh; see its README)
 ├── scripts/seed_demo_data.py           # Demo data for the API
+├── scripts/endur_stand_in.py           # Stands in for the Endur side, for tests and trying the connector
 ├── scripts/eval_order_parser.py        # Order parser evaluation (cases in evals/order_parser/)
 │
 └── tests/                              # pytest suite (mirrors source layout)
