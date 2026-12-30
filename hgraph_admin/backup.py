@@ -31,6 +31,7 @@ from hgraph_api.services.order_engine import (
     CREDIT_MESSAGES_DB,
     MARKET_RATES_DB,
     ORDER_EVENTS_DB,
+    SETTINGS_LOG_DB,
     TRADE_BOOKINGS_DB,
     order_db_target,
 )
@@ -44,6 +45,7 @@ from hgraph_oms.exposure import CreditRules
 from hgraph_oms.market_rates import MarketRateStore
 from hgraph_oms.proposals import ProposalStore
 from hgraph_oms.settings import database_target, tenant_id
+from hgraph_oms.settings_log import SettingsLog
 from hgraph_static_admin.credit_store import init_credit_db
 from hgraph_static_admin.party_store import init_party_db
 from hgraph_static_admin.portfolio_store import init_portfolio_db
@@ -91,6 +93,7 @@ _STORES = (
     _Store("portfolio_data.db", ("portfolios", "books"), init_portfolio_db),
     _Store("credit_data.db", ("credit_limits", "credit_utilizations"), init_credit_db),
     _Store(MARKET_RATES_DB, ("market_rates",), MarketRateStore),
+    _Store(SETTINGS_LOG_DB, ("settings_changes",), SettingsLog),
     _Store(PROPOSALS_DB, ("order_proposals",), ProposalStore),
     _Store(CREDIT_MESSAGES_DB, ("credit_messages",), lambda target: CreditMessageStore(target, CreditRules())),
     _Store(TRADE_BOOKINGS_DB, ("trade_versions", "trade_version_deliveries"), init_booking_db),

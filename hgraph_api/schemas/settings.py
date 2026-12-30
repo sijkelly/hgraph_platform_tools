@@ -2,9 +2,17 @@
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-__all__ = ("PersonResponse", "RateResponse", "RulesResponse", "SettingsResponse")
+__all__ = (
+    "PersonResponse",
+    "RateRequest",
+    "RateResponse",
+    "RoleRequest",
+    "RulesResponse",
+    "SettingChangeResponse",
+    "SettingsResponse",
+)
 
 
 class RateResponse(BaseModel):
@@ -53,3 +61,29 @@ class PersonResponse(BaseModel):
     user_id: str
     role: str
     allowed_actions: list[str]
+
+
+class RateRequest(BaseModel):
+    """:param name: A product, or a currency pair such as ``EUR/USD``."""
+
+    name: str = Field(min_length=1, max_length=200)
+    value: float
+
+
+class RoleRequest(BaseModel):
+    """:param role: Empty to take the person's role away, so that they can do nothing."""
+
+    user_id: str = Field(min_length=1, max_length=200)
+    role: str
+
+
+class SettingChangeResponse(BaseModel):
+    """:param setting: ``reference price``, ``exchange rate`` or ``role``.
+    :param old_value: Empty if there was none. ``new_value`` is empty if it was taken away."""
+
+    setting: str
+    name: str
+    old_value: str
+    new_value: str
+    changed_by: str
+    changed_at: str

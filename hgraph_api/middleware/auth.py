@@ -73,6 +73,7 @@ _WRITE_RULES = tuple(
         ("POST", r"/api/v1/proposals/?", _DRAFT),
         ("POST", r"/api/v1/proposals/[^/]+/(confirm|dismiss)", _ENTER),
         ("POST", r"/api/v1/overrides/[^/]+/request-extension", _ENTER),
+        ("POST", r"/api/v1/settings/(prices|fx-rates|people)", _MANAGE),
         # The engine always checks these, against the approvals this deployment needs
         ("POST", r"/api/v1/overrides/[^/]+/(approve|decline)(-extension)?", _NOTHING),
     )
@@ -87,7 +88,7 @@ def _required_actions(method: str, path: str) -> frozenset[str] | None:
     if method in _READ_METHODS:
         if path == "/api/v1/status":
             return _STATUS
-        if path.rstrip("/") == "/api/v1/settings/people":
+        if path.rstrip("/") in ("/api/v1/settings/people", "/api/v1/settings/changes"):
             return _MANAGE
         return _NOTHING if path.startswith(_ANY_USER_PREFIXES) else _VIEW
     for rule_method, pattern, actions in _WRITE_RULES:

@@ -38,6 +38,7 @@ __all__ = (
     "ORDER_EVENTS_DB",
     "TRADE_BOOKINGS_DB",
     "MARKET_RATES_DB",
+    "SETTINGS_LOG_DB",
     "CREDIT_MESSAGES_DB",
     "order_db_target",
     "get_order_engine",
@@ -66,6 +67,7 @@ ORDER_EVENTS_DB = "order_events.db"
 TRADE_BOOKINGS_DB = "trade_bookings.db"
 CREDIT_MESSAGES_DB = "credit_messages.db"
 MARKET_RATES_DB = "market_rates.db"
+SETTINGS_LOG_DB = "settings_changes.db"
 
 _engine_lock = threading.Lock()
 

@@ -208,6 +208,7 @@ hgraph_platform_tools/
 │   ├── endur.py                        # Trade message -> Endur deal request, in the customer's names (docs/endur.md)
 │   ├── endur_sender.py                 # Sends deal requests over HTTP or Kafka
 │   ├── market_rates.py                 # Reference prices and FX rates set while running
+│   ├── settings_log.py                 # Who changed a price, rate or role on screen
 │   ├── engine_graph.py                 # hgraph wiring for the real-time engine
 │   └── engine.py                       # OrderEngine: runs the graph on a thread
 ├── hgraph_admin/                       # Setting up and looking after a deployment (docs/new-customer.md)

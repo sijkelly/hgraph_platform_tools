@@ -40,7 +40,7 @@ logger = logging.getLogger(__name__)
 #   execute_trade  accept, reject and fill orders; amend (with place_order) and cancel anyone's
 #   correct_trade  correct or cancel a booked trade
 #   propose_order  draft an order for a person to confirm
-#   manage_settings  see who has which role
+#   manage_settings  see and change who has which role; change reference prices and exchange rates
 #   draft_only     a restriction, not a right: whoever has it can only read and draft, whatever else they
 #                  have and whether or not entitlements are enforced
 STATIC_ROLES: Dict[str, Set[str]] = {

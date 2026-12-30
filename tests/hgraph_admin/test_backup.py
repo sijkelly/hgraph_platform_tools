@@ -30,6 +30,7 @@ _ORDER = {
 SALES = {"X-User-Id": "sam.sales@example.com"}
 TRADER = {"X-User-Id": "terry.trader@example.com"}
 AGENT = {"X-User-Id": "order-agent"}
+ADMIN = {"X-User-Id": "ann.admin@example.com"}
 
 
 @pytest.fixture
@@ -65,6 +66,7 @@ def _set_up(db_dir: str, monkeypatch) -> None:
     stores = Stores(db_dir)
     for change in plan_changes(read_customer(copy.deepcopy(EXAMPLE), stores), stores, set_by="Rae"):
         change.apply()
+    stores.set_role(ADMIN["X-User-Id"], "Super User")
 
 
 def _ok(response):
@@ -93,6 +95,8 @@ def _trade(client) -> None:
     correction = {"price": "3.4", "reason": "Naïve typo"}
     _ok(client.post(f"/api/v1/trades/{trade['trade_id']}/correct", json=correction, headers=TRADER))
     _ok(client.post("/api/v1/proposals", json={**_ORDER, "source_text": "buy 10k HH"}, headers=AGENT))
+    for value in (4.1, 4.2):
+        _ok(client.post("/api/v1/settings/prices", json={"name": "WTI", "value": value}, headers=ADMIN))
 
 
 def _seen(client) -> dict:
@@ -107,10 +111,12 @@ def _seen(client) -> dict:
         "books",
         "credit/limits",
         "me",
+        "settings",
     )
     seen = {path: _ok(client.get(f"/api/v1/{path}", headers=TRADER)) for path in paths}
     for trade in seen["trades"]:
         trade.pop("detail")
+    seen["changes"] = _ok(client.get("/api/v1/settings/changes", headers=ADMIN))
     return seen
 
 
