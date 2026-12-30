@@ -15,6 +15,8 @@ class ProductResponse(BaseModel):
     :param contract_code: The exchange's code for a future; empty for a swap.
     :param load: ``peak`` or ``off-peak``; empty for anything delivered round the clock.
     :param peak_hours: When peak is on a weekday, where the power is delivered.
+    :param pricing: What a swap settles against in each month: ``average``, or for a bullet ``last-day`` or
+        ``penultimate-day``; empty if it is not stated.
     """
 
     instrument: str
@@ -31,3 +33,4 @@ class ProductResponse(BaseModel):
     contract_code: str
     load: str
     peak_hours: str
+    pricing: str

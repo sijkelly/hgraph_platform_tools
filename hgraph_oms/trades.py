@@ -270,6 +270,7 @@ def ticket_to_trade_data(
         ]
     return common | {
         **hours,
+        **({"pricing": product.pricing} if product.pricing else {}),
         "effective_date": start.isoformat(),
         "termination_date": end.isoformat(),
         "qty": ticket.quantity,

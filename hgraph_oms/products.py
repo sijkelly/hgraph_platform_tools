@@ -39,6 +39,13 @@ __all__ = (
 )
 
 
+# What a swap settles against in each month
+AVERAGE = "average"
+LAST_DAY = "last-day"
+PENULTIMATE_DAY = "penultimate-day"
+_PRICINGS = (AVERAGE, LAST_DAY, PENULTIMATE_DAY)
+
+
 @dataclass(frozen=True, kw_only=True)
 class ProductSpec:
     """Reference data that turns an order's instrument name into a bookable product.
@@ -60,6 +67,9 @@ class ProductSpec:
     :param load: ``peak`` or ``off-peak`` for power delivered only in those hours.  Empty: round the clock.
     :param peak_hours: When peak is on a weekday, in ``timezone``: ``07:00-23:00``.
     :param peak_holidays: ``NERC`` if peak leaves out the NERC holidays.  Empty: holidays make no difference.
+    :param pricing: What a swap settles against in each month: :data:`AVERAGE` of the month's daily prices, or, for
+        a bullet, the price on the futures contract's :data:`LAST_DAY` or :data:`PENULTIMATE_DAY` of trading.
+        Empty: it is not stated.  A price index traded both ways is two products.
     """
 
     name: str
@@ -78,6 +88,7 @@ class ProductSpec:
     load: str = ""
     peak_hours: str = ""
     peak_holidays: str = ""
+    pricing: str = ""
 
     @property
     def is_future(self) -> bool:
@@ -444,6 +455,10 @@ def _product(row: Any) -> ProductSpec:
             raise ValueError(f"peak_holidays must be '{NERC}', or left out if holidays make no difference")
     elif product.peak_hours or product.peak_holidays:
         raise ValueError("peak_hours and peak_holidays need a load")
+    if product.pricing and product.is_future:
+        raise ValueError("pricing is only for a swap")
+    if product.pricing and product.pricing not in _PRICINGS:
+        raise ValueError(f"pricing must be {', '.join(_PRICINGS)}, or left out")
     if bool(product.lot_size) != bool(product.lot_unit):
         raise ValueError("lot_size and lot_unit must be given together")
     if product.lot_size:

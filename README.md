@@ -200,6 +200,10 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   the `peak_hours` of a weekday in its time zone (`"07:00-23:00"` for PJM, `"08:00-20:00"` for Germany) and
   `"peak_holidays": "NERC"` where those holidays count as off-peak. A product with no `load` is round the clock.
   `MW` then counts only those hours, and `MWh/day` cannot be used. No other holiday calendar is available yet.
+- **Average or bullet** — `"pricing": "average"` settles each month on the average of its daily prices. A bullet
+  settles on one: `"last-day"` or `"penultimate-day"` of trading in that month's futures contract. Trade an index
+  both ways as two products with different names. The ETRM then needs a template for each. It changes nothing else
+  here: credit and position are the same.
 - **Changing the list** — Keep a product while any order or recent fill uses it. Without it those cannot be
   valued, and new orders for the same counterparty are refused.
 - **Swap or future** — A product books as a fixed-for-floating swap on `commodity_reference`, unless it is an
