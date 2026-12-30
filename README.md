@@ -39,6 +39,9 @@ notification pipelines for commodity and financial trade processing.
   in order. One trade that cannot be sent (its file is missing, or the broker refuses it as too large) does not
   hold up the others: it stays `Pending` with `delivery_detail` starting "Cannot be sent", and is tried again
   every minute or so until someone puts it right.
+- **Openlink Endur** — Set `ENDUR_MAPPING_FILE` and `ENDUR_URL` to send trades as deal requests in the customer's own
+  Endur names, and keep the deal number Endur answers with. Not yet run against a real Endur: see
+  [docs/endur.md](docs/endur.md).
 - **Correcting and cancelling trades** — `POST /api/v1/trades/{id}/correct` changes a trade's quantity, price,
   portfolio or book, and `POST /api/v1/trades/{id}/cancel` takes it away; both need a `reason`. Anything else that
   is wrong (counterparty, product, side, delivery) means cancelling the trade and entering it again. The ETRM gets a

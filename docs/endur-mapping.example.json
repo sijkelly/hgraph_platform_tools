@@ -1,0 +1,31 @@
+{
+  "deal_status": "Pending",
+  "internal_business_unit": "OURCO TRADING BU",
+  "counterparties": {
+    "ACME": "ACME ENERGY BU"
+  },
+  "portfolios": {
+    "GAS-TRADING": "US GAS FINANCIAL",
+    "GAS-TRADING/GAS-BOOK-2": "US GAS OPTIONS HEDGE"
+  },
+  "products": {
+    "NATURAL GAS-HENRY HUB-NYMEX": {"template": "OMS NG FIXED FLOAT SWAP", "index": "NG_NYMEX"},
+    "OIL-WTI-NYMEX": {"template": "OMS OIL FIXED FLOAT SWAP", "index": "WTI_NYMEX"},
+    "NATURAL GAS-TTF-ICE ENDEX": {"template": "OMS TTF FIXED FLOAT SWAP", "index": "TTF_ICE"},
+    "ELECTRICITY-PJM-WESTERN HUB-REAL TIME": {"template": "OMS POWER FIXED FLOAT SWAP", "index": "PJM_WH_RT"}
+  },
+  "units": {
+    "MMBtu": "MMBTU",
+    "MWh": "MWH",
+    "MW": "MW",
+    "bbl": "BBL"
+  },
+  "traders": {
+    "trader1": "TRADER ONE"
+  },
+  "info_fields": {
+    "OMS Trade ID": "tradeId",
+    "OMS Version": "version",
+    "OMS Book": "book"
+  }
+}

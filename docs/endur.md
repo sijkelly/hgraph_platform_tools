@@ -1,0 +1,121 @@
+# Sending trades to Openlink Endur
+
+Booked trades can go to Endur as **deal requests** that already use the customer's own Endur names. Something on the
+Endur side turns each request into a deal and answers with the deal number.
+
+**This has never been run against Endur.** It is tested against a stand-in that follows the rules on this page.
+The request format is our own, not one that Openlink publishes, and the Endur side has to be built with the customer.
+
+```
+fill → booked trade → deal request → [customer's Endur side] → Endur deal
+                      this platform   a script or import mapping
+```
+
+## Settings
+
+| Setting | What to put |
+|---|---|
+| `ENDUR_MAPPING_FILE` | A JSON file with the customer's Endur names. This switches Endur on |
+| `ENDUR_URL` | The address that takes deal requests. Use `https` outside a private network |
+| `ENDUR_TOKEN` | Sent as a bearer token, if the address needs one |
+| `TRADE_KAFKA_TOPIC` | Instead of `ENDUR_URL`: put the same requests on this topic |
+
+`ENDUR_URL` is the better choice where there is one, because the reply carries the deal number or the reason for a
+refusal. Kafka only confirms that the message was accepted, so a deal Endur later refuses still shows as `Sent` here.
+
+Trades already booked but not yet sent anywhere are sent as soon as this is switched on.
+
+## The mapping file
+
+Copy [endur-mapping.example.json](endur-mapping.example.json); every name in it is made up. The real file names
+the customer's counterparties, so **keep it out of this repository**.
+
+| Entry | What it holds |
+|---|---|
+| `deal_status` | The status deals are given, such as `Pending` for someone to check in Endur, or `Validated` |
+| `internal_business_unit` | Our side of every deal |
+| `counterparties` | Counterparty symbol → Endur business unit |
+| `portfolios` | Portfolio → Endur portfolio. `PORTFOLIO/BOOK` wins over `PORTFOLIO` where one book goes elsewhere |
+| `products` | A product's `commodity_reference` → the deal template to book from, and the price index |
+| `units` | `MMBtu`, `MWh`, `MW`, `bbl` → Endur's units |
+| `traders` | User ID → Endur trader. Leave it out to send no trader |
+| `info_fields` | Extra fields to fill on the deal → one of `tradeId`, `version`, `portfolio`, `book`, `trader`, `changeReason` |
+
+Nothing is guessed. A trade that needs a name the file does not have stays `Pending`, says which name is missing,
+and does not hold up other trades. The file is read again for each trade, so adding the name is enough: the trade goes
+within a minute or so, without a restart. `hgraph-tools customer status` lists missing names before a trade finds them.
+
+## What the Endur side must do
+
+It receives one JSON object per request, by HTTP `POST` or as a Kafka message keyed by `reference`:
+
+```json
+{
+  "requestVersion": "1",
+  "action": "new",
+  "reference": "ORD-1A2B3C4D-F1",
+  "version": 1,
+  "changeReason": "",
+  "dealStatus": "Pending",
+  "template": "OMS NG FIXED FLOAT SWAP",
+  "tradeDate": "2026-11-13",
+  "internalBusinessUnit": "OURCO TRADING BU",
+  "externalBusinessUnit": "ACME ENERGY BU",
+  "internalPortfolio": "US GAS FINANCIAL",
+  "trader": "TRADER ONE",
+  "buySell": "Buy",
+  "startDate": "2027-01-01",
+  "endDate": "2027-01-31",
+  "index": "NG_NYMEX",
+  "fixedPrice": 3.4,
+  "currency": "USD",
+  "priceUnit": "MMBTU",
+  "quantity": 20000.0,
+  "quantityUnit": "MMBTU",
+  "quantityFrequency": "Term",
+  "totalQuantity": 20000.0,
+  "totalQuantityUnit": "MMBTU",
+  "infoFields": {"OMS Trade ID": "ORD-1A2B3C4D-F1", "OMS Version": "1", "OMS Book": "GAS-BOOK-1"}
+}
+```
+
+Every trade is a fixed-for-floating swap. The buyer pays `fixedPrice` and receives `index`. `quantity` is per
+`quantityFrequency` (`Term` for the whole period, `PerMonth`, `PerCalendarDay` or `PerHour`), and `totalQuantity` is
+the whole period. Prices can be negative. `tradeDate` is the date in UTC, which late in a US trading day is tomorrow's.
+
+1. **Keep `reference` and `version` on the deal**, where they can be searched.
+2. **Ignore repeats.** A request can arrive twice. If the deal already has that version or a later one, change nothing
+   and answer with its deal number again.
+3. **`new`** books a deal from `template`. The first one a deal gets is not always version 1.
+4. **`amend`** finds the deal by `reference` and changes it. Only quantity, price, portfolio or book can differ, but the
+   full terms are sent.
+5. **`cancel`** finds the deal by `reference` and cancels it.
+6. **Refuse, never guess**, if there is no such deal, or someone has changed it in Endur since.
+
+| Answer | Meaning here |
+|---|---|
+| `200` with `{"dealNumber": "100001"}` | Booked. The deal number is kept with the trade (`delivery_detail`) |
+| `400`, `409` or `422` with `{"error": "why"}` | This deal is refused. It stays `Pending` with the reason and is tried again; others go on |
+| Anything else, or no answer in 30 seconds | Endur is not working. Everything waits, in order, and is tried again |
+
+A `200` with no deal number does not count as booked.
+
+## Trying it without Endur
+
+`scripts/endur_stand_in.py` follows these rules, and nothing more. It is not Endur and checks no names.
+
+```bash
+uv run python scripts/endur_stand_in.py --port 8095
+# in another window
+ENDUR_MAPPING_FILE=docs/endur-mapping.example.json ENDUR_URL=http://127.0.0.1:8095/ \
+    uv run hgraph-tools serve --port 8000 --db-dir ./data/
+curl http://127.0.0.1:8095/    # the deals it holds
+```
+
+## Known limits
+
+- Only fixed-for-floating swaps: no options, physical deals or exchange-traded futures.
+- Volumes are the same in every period: no shaped volumes, and no peak or off-peak power.
+- A trade Endur refuses cannot be dropped by cancelling it here, because its cancellation waits behind it. Put right
+  what Endur refused, and both go through.
+- Nothing compares deals in Endur with trades here afterwards.

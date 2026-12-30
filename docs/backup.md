@@ -5,9 +5,9 @@ decisions were checked against, trades and their booked
 files, proposals, credit messages, people and roles, parties, portfolios, credit limits, and reference prices. It
 works the same on SQLite and PostgreSQL, and a backup of one can be restored to the other.
 
-**Not in a backup:** `.env`, `PRODUCTS_FILE`, and anything held by Kafka, the sign-in provider or the AI model's
-vendor. Keep copies of the first two yourself, with secrets in your own secret store. EV rates, the order-lifecycle
-analytics store and the legacy `static-admin` database are not included either.
+**Not in a backup:** `.env`, `PRODUCTS_FILE`, `ENDUR_MAPPING_FILE`, and anything held by Kafka, the sign-in provider
+or the AI model's vendor. Keep copies of the first three yourself, with secrets in your own secret store. EV rates,
+the order-lifecycle analytics store and the legacy `static-admin` database are not included either.
 
 The commands below are for the Docker set-up in the README. Without Docker, use just the part from `hgraph-tools`
 on, with `--db-dir` if the databases are not in `API_DB_DIR`.
@@ -63,8 +63,8 @@ another `TENANT_ID`. If it fails part way, it takes away what it wrote.
 ## Rehearse it
 
 A backup nobody has restored is a guess. Before a pilot starts, and every few months, restore one on **another
-machine**, with `TRADE_KAFKA_TOPIC` and the credit topics unset. Otherwise the rehearsal sends waiting trades to
-the real ETRM. Keep `TENANT_ID` the same. Compare the orders and trades with the live system, and note how long
+machine**, with `TRADE_KAFKA_TOPIC`, the `ENDUR_*` settings and the credit topics unset. Otherwise the rehearsal
+sends waiting trades to the real ETRM. Keep `TENANT_ID` the same. Compare the orders and trades with the live system, and note how long
 it took.
 
 ## Moving from SQLite to PostgreSQL
