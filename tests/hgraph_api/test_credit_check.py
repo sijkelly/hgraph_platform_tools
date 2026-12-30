@@ -99,6 +99,7 @@ def test_credit_can_be_seen_before_an_order_is_entered(api):
     assert found.json() == {
         "counterparty": "ACME",
         "currency": "USD",
+        "checked": True,
         "limit": 50_000_000,
         "used": 15_000_000,
         "order_value": 4_000_000,

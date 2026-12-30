@@ -207,6 +207,7 @@ hgraph_platform_tools/
 │   ├── power_hours.py                  # Peak and off-peak hours, NERC holidays (pure)
 │   ├── strips.py                      # A volume and price for each month of a swap (pure)
 │   ├── positions.py                    # Trades -> long or short by product and delivery month (pure)
+│   ├── position_limits.py              # Futures and listed options against exchange position limits (pure)
 │   ├── trades.py                       # Fills -> trade tickets -> booking pipeline input (pure)
 │   ├── booking.py                      # TradeBooker: books tickets, records the outcome
 │   ├── credit_messages.py              # Overrides and limit extensions, as messages for credit

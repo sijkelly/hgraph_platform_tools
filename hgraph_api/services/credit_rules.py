@@ -2,7 +2,7 @@
 The deployment's credit rules, read from its settings.
 
 ``CREDIT_OVERRIDE_APPROVALS``, ``CREDIT_LIMIT_EXTENSIONS``, ``CREDIT_REFERENCE_PRICES``, ``CREDIT_MARKET_ORDER_BUFFER`` and
-``CREDIT_FX_RATES`` are described in ``.env.example``.  Reference prices and exchange rates are
+``CREDIT_FX_RATES`` and ``CLEARING_BROKER_CREDIT_CHECK`` are described in ``.env.example``.  Reference prices and exchange rates are
 fixed values that someone must keep up to date; there is no market data feed behind them.  The
 products that orders are valued and booked as come from ``PRODUCTS_FILE``.
 """
@@ -58,6 +58,10 @@ def credit_rules_from_settings() -> CreditRules:
     if extensions not in ("", "true", "false"):
         raise RuntimeError(f"CREDIT_LIMIT_EXTENSIONS must be true or false, got '{extensions}'")
 
+    broker = os.getenv("CLEARING_BROKER_CREDIT_CHECK", "").strip().lower()
+    if broker not in ("", "true", "false"):
+        raise RuntimeError(f"CLEARING_BROKER_CREDIT_CHECK must be true or false, got '{broker}'")
+
     try:
         products = products_from_settings()
     except ValueError as exc:
@@ -80,6 +84,7 @@ def credit_rules_from_settings() -> CreditRules:
     defaults = CreditRules()
     return CreditRules(
         override_approvals=approvals,
+        clearing_broker_credit=broker == "true",
         limit_extensions=extensions == "true",
         products=products,
         reference_prices=prices,

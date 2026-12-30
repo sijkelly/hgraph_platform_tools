@@ -32,6 +32,8 @@ class CreditRoomResponse(BaseModel):
     """What an order takes from its counterparty's credit, and what that leaves.
 
     :param currency: What every amount is in: the limit's currency, or the product's if there is no limit.
+    :param checked: ``False`` for an exchange's contract that is not checked against credit, only against the desk's
+        position limits.  There are then no figures but the order's value.
     :param used: Already taken by our other orders and trades, and by what the credit system reports.
     :param left: What is left with the order counted; below zero when it does not fit.
     :param problem: Why the credit check would refuse the order; empty if it would not.
@@ -39,6 +41,7 @@ class CreditRoomResponse(BaseModel):
 
     counterparty: str
     currency: str
+    checked: bool
     limit: Optional[float]
     used: Optional[float]
     order_value: Optional[float]

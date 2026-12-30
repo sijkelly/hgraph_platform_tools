@@ -16,7 +16,7 @@ from hgraph_entitlements import get_allowed_actions
 from hgraph_oms.etrm import EtrmMapping, etrm_gaps
 from hgraph_oms.exposure import CreditRules, convert
 from hgraph_oms.pre_trade import OVERRIDE_ACTIONS
-from hgraph_oms.products import find_product
+from hgraph_oms.products import find_product, limited_with
 
 __all__ = ("DeploymentState", "Readiness", "assess")
 
@@ -145,6 +145,14 @@ def _undated(state: DeploymentState, today: date) -> list[str]:
     ]
 
 
+def _unlimited(state: DeploymentState) -> list[str]:
+    products = state.rules.products
+    without = [product.name for product in products if product.is_listed and not limited_with(product, products)]
+    if not without:
+        return []
+    return [f"Every order for these will be refused, as they have no position_limits: {', '.join(without)}"]
+
+
 def _etrm(state: DeploymentState) -> list[str]:
     if state.etrm is None:
         return []
@@ -170,7 +178,7 @@ def assess(state: DeploymentState, today: date) -> Readiness:
         warnings.append("Sign-in is not checked (AUTH_MODE=header): anyone who can reach the API can act as anyone")
     if not state.enforce_entitlements:
         warnings.append("Roles are not enforced (API_ENFORCE_ENTITLEMENTS=false)")
-    warnings += people_warnings + credit_warnings + _unpriced(state) + _undated(state, today)
+    warnings += people_warnings + credit_warnings + _unpriced(state) + _undated(state, today) + _unlimited(state)
     if not state.own_products:
         warnings.append("The demo product list is in use: set PRODUCTS_FILE to the customer's own")
     if state.internal_party == _DEFAULT_PARTY:

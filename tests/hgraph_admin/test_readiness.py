@@ -92,6 +92,13 @@ def test_warnings(change, warning):
     assert any(warning in text for text in result.warnings), result.warnings
 
 
+def test_an_exchange_contract_without_position_limits_is_warned_of():
+    for limits, warned in (((), True), ((("all_months", 100.0),), False)):
+        rules = replace(READY.rules, products=(*READY.rules.products, replace(FUTURE, position_limits=limits)))
+        warnings = assess(replace(READY, rules=rules), TODAY).warnings
+        assert any("no position_limits: Henry Hub Future" in text for text in warnings) is warned
+
+
 def test_names_missing_from_the_etrm_mapping_are_listed():
     mapping = EtrmMapping(
         deal_status="Pending",

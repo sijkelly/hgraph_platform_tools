@@ -17,7 +17,7 @@ from typing import Iterable, Mapping
 
 from hgraph import STATE, TS, TSB, TSD, TimeSeriesSchema, compute_node
 
-from hgraph_oms.exposure import CreditRules, order_value, with_market_rates
+from hgraph_oms.exposure import CreditRules, order_value, uses_credit, with_market_rates
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
@@ -38,6 +38,7 @@ from hgraph_oms.model import (
     OrderStatus,
     RequestCreditExtension,
 )
+from hgraph_oms.position_limits import ListedPositions, check_position_limits
 from hgraph_oms.pre_trade import (
     check_credit,
     check_draft_only,
@@ -101,6 +102,25 @@ def _reduces(current: OrderSnapshot, details: OrderDetails, products: Iterable[P
     return remaining * details.price <= current.remaining_quantity * current.details.price
 
 
+def _position_checked(
+    message: OrderMessage, current: OrderSnapshot | None, positions: ListedPositions, at: datetime
+) -> str:
+    """Run the position limit check a message calls for, and return why it is refused or an empty string."""
+    if isinstance(message, NewOrder):
+        order = OrderSnapshot(order_id=message.order_id, details=message.details, status=OrderStatus.PENDING)
+    elif current is None:
+        return ""
+    elif isinstance(message, AmendOrder) and current.is_open:
+        order = replace(current, details=amended_details(current.details, message))
+        if order.details.quantity <= current.details.quantity:
+            return ""
+    elif isinstance(message, AcceptOrder) and current.status is OrderStatus.PENDING:
+        order = current
+    else:
+        return ""
+    return check_position_limits(order, positions, at=at)
+
+
 def _with_hold(message: OrderMessage, hold: str) -> OrderMessage:
     assert isinstance(message, (NewOrder, AmendOrder, ApproveCredit, RequestCreditExtension))
     return replace(message, credit_hold=hold)
@@ -145,6 +165,11 @@ def _credit_checked(
         return message, ""
 
     position = credit.get(order.details.counterparty)
+    if not uses_credit(order.details, rules):  # without going through the clearing broker's other orders
+        if isinstance(message, (ApproveCredit, RequestCreditExtension)):
+            return message, "This order is for an exchange's contract, which is not checked against credit"
+        failure = check_credit(order, (), position, rules, at=at)
+        return (message if failure or isinstance(message, AcceptOrder) else _with_hold(message, "")), failure
     others = [o for o in orders.of(order.details.counterparty) if o.order_id != order.order_id]
     failure = check_credit(order, (o for o in others if not o.is_held), position, rules, at=at)
     no_limit = position is not None and position.limit_amount is None and bool(failure)
@@ -198,6 +223,13 @@ def _accepted_without_room(
     return message, ". ".join([failure, *waiting])
 
 
+def _positions_from(orders: Iterable[OrderSnapshot], rules: CreditRules) -> ListedPositions:
+    positions = ListedPositions(rules.products)
+    for order in orders:
+        positions.update(order)
+    return positions
+
+
 def process_messages(
     orders: dict[str, OrderSnapshot],
     messages: tuple[OrderMessage, ...],
@@ -209,6 +241,7 @@ def process_messages(
     allow_self_fill: bool = False,
     rules: CreditRules = CreditRules(),
     by_counterparty: OrdersByCounterparty | None = None,
+    positions: ListedPositions | None = None,
 ) -> tuple[dict[str, OrderSnapshot], tuple[OrderResponse, ...]]:
     """Check and apply a batch of messages in order.
 
@@ -223,10 +256,13 @@ def process_messages(
     :param rules: How orders are valued for the credit check.
     :param by_counterparty: The same orders by counterparty.  Updated in place.  Left out, it is built from
         ``orders``, which takes longer the more orders there are.
+    :param positions: The desk's positions in exchange contracts from the same orders.  Likewise.
     :returns: ``(changed, responses)`` — the orders that changed, and one response per message.
     """
     if by_counterparty is None:
         by_counterparty = OrdersByCounterparty(orders.values())
+    if positions is None:
+        positions = _positions_from(orders.values(), rules)
     changed: dict[str, OrderSnapshot] = {}
     responses: list[OrderResponse] = []
 
@@ -249,12 +285,15 @@ def process_messages(
         if not failure and isinstance(message, (CorrectFill, CancelFill)):
             failure = check_fill_change(message, current, allow_self_fill=allow_self_fill)
         if not failure:
+            failure = _position_checked(message, current, positions, at)
+        if not failure:
             message, failure = _credit_checked(message, current, by_counterparty, credit, rules, at)
 
         updated, reason = apply_message(current, message, check_failure=failure, at=at)
         if updated is not None and updated is not current:
             orders[updated.order_id] = updated
             by_counterparty.update(updated)
+            positions.update(updated)
             changed[updated.order_id] = updated
         responses.append(
             OrderResponse(message=message, accepted=not reason, reason=reason, snapshot=updated, processed_at=at)
@@ -267,6 +306,7 @@ def process_messages(
 class _OrderBookState:
     orders: dict[str, OrderSnapshot] = field(default_factory=dict)
     by_counterparty: OrdersByCounterparty = field(default_factory=OrdersByCounterparty)
+    positions: ListedPositions | None = None
     seeded: bool = False
 
 
@@ -315,6 +355,7 @@ def order_book(
         _state.seeded = True
         _state.orders.update({o.order_id: o for o in initial_orders})
         _state.by_counterparty = OrdersByCounterparty(_state.orders.values())
+        _state.positions = _positions_from(_state.orders.values(), rules)
 
     credit_now = dict(credit.value) if credit.valid else {}
     held = dict(permissions.value) if permissions.valid else {}
@@ -331,5 +372,6 @@ def order_book(
         allow_self_fill=allow_self_fill,
         rules=rules_now,
         by_counterparty=_state.by_counterparty,
+        positions=_state.positions,
     )
     return {"orders": changed, "responses": responses}

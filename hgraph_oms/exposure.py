@@ -19,6 +19,7 @@ from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, find_product, pri
 
 __all__ = (
     "CreditRules",
+    "uses_credit",
     "with_market_rates",
     "priced_quantity",
     "assumed_price",
@@ -36,6 +37,8 @@ class CreditRules:
     :param override_approvals: The approvals that together let an order go ahead for a counterparty with
         no credit limit, for example ``("compliance", "credit", "senior_management")``.  Empty, the
         default, means there are no overrides: such an order is refused.
+    :param clearing_broker_credit: Check futures and listed options against the credit limit of the clearing broker
+        named on the order.  ``False``, the default, is for a desk that clears its own and posts margin.
     :param limit_extensions: Hold an order the limit has no room for, so that the desk can ask credit to
         raise it.  ``False``, the default, refuses the order.
     :param reference_prices: ``(instrument, price)`` pairs used to value market orders.  A market
@@ -46,6 +49,7 @@ class CreditRules:
     """
 
     override_approvals: tuple[str, ...] = ()
+    clearing_broker_credit: bool = False
     limit_extensions: bool = False
     products: tuple[ProductSpec, ...] = DEFAULT_PRODUCTS
     reference_prices: tuple[tuple[str, float], ...] = ()
@@ -67,6 +71,16 @@ def with_market_rates(rules: CreditRules, rates: MarketRates | None) -> CreditRu
     newer = {frozenset(pair.split("/")) for pair, _rate in rates.fx_rates}
     older = tuple((pair, rate) for pair, rate in rules.fx_rates if frozenset(pair.split("/")) not in newer)
     return replace(rules, reference_prices=prices + rules.reference_prices, fx_rates=older + rates.fx_rates)
+
+
+def uses_credit(details: OrderDetails, rules: CreditRules) -> bool:
+    """Whether an order is checked against its counterparty's credit limit, and takes from it."""
+    if rules.clearing_broker_credit:
+        return True
+    try:
+        return not find_product(details.instrument, rules.products).is_listed
+    except ValueError:
+        return True  # cannot be told, so the credit check refuses it
 
 
 def reference_price(instrument: str, rules: CreditRules) -> float | None:

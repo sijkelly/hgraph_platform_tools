@@ -21,6 +21,8 @@ class ProductResponse(BaseModel):
     :param exercise_style: ``European`` or ``American`` for an option.
     :param last_trading_days: The last day each contract month of an exchange's contract trades: ``2027-02`` to
         ``2027-01-27``.  A month that is not there is refused only once it is over.
+    :param position_limits: The most lots of an exchange's contract the desk may hold: ``spot_month``,
+        ``single_month`` and ``all_months``, those that are set.
     :param delivery_point: Where a physical product is delivered; empty for anything else.
     :param index_priced: An order's price is a differential to ``price_index``, which can be zero or less.
     """
@@ -42,6 +44,7 @@ class ProductResponse(BaseModel):
     pricing: str
     exercise_style: str
     last_trading_days: dict[str, str]
+    position_limits: dict[str, float]
     delivery_point: str
     delivery_terms: str
     index_priced: bool

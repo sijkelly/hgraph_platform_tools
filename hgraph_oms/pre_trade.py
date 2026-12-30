@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Iterable, Mapping
 
-from hgraph_oms.exposure import CreditRules, convert, order_exposure, order_value
+from hgraph_oms.exposure import CreditRules, convert, order_exposure, order_value, uses_credit
 from hgraph_oms.model import (
     AmendOrder,
     CancelFill,
@@ -72,6 +72,7 @@ def check_credit(
 
     What is committed is the utilisation the credit system reports, plus the counterparty's other
     open orders, plus fills made since that report.  An order that cannot be checked is refused.
+    An exchange's contract only needs a known counterparty, unless the rules check the clearing broker's credit.
     Buys and sells add up; they are not netted.
 
     :param order: The order as it would be if accepted.
@@ -85,6 +86,8 @@ def check_credit(
         return "A counterparty is required for the credit check"
     if position is None:
         return f"Unknown counterparty '{counterparty}': use the exact symbol from the counterparty list"
+    if not uses_credit(order.details, rules):
+        return ""
 
     if position.limit_amount is None:
         return f"No credit limit is set for {counterparty}"
@@ -139,7 +142,7 @@ def _credit_used(
     except ValueError as exc:
         raise ValueError(f"Credit used by {counterparty} cannot be compared with its limit: {exc}") from exc
     for other in others:
-        if other.details.counterparty != counterparty:
+        if other.details.counterparty != counterparty or not uses_credit(other.details, rules):
             continue
         try:
             committed += order_exposure(other, rules, currency, reported_to=position.utilized_as_of)
@@ -157,11 +160,13 @@ class CreditRoom:
     Amounts are in ``currency``: the limit's, or the product's if there is no limit.  ``None`` means it
     cannot be worked out, and ``problem`` says why.
 
+    :param checked: ``False`` for an exchange's contract that is not checked against credit.
     :param used: The utilisation the credit system reports, plus our other orders and trades it does not know of.
     :param problem: Why :func:`check_credit` would refuse the order; empty if it would not.
     """
 
     currency: str = ""
+    checked: bool = True
     limit: float | None = None
     used: float | None = None
     order_value: float | None = None
@@ -189,7 +194,8 @@ def credit_room(
     """
     others = [o for o in orders if o.order_id != order.order_id and not o.is_held]
     problem = check_credit(order, others, position, rules, at=at)
-    if position is not None and position.limit_amount is not None:
+    checked = uses_credit(order.details, rules)
+    if checked and position is not None and position.limit_amount is not None:
         try:
             used, value = _credit_used(order, others, position, rules, position.currency)
         except ValueError:
@@ -200,8 +206,8 @@ def credit_room(
     try:
         value, currency = order_value(order, rules)
     except ValueError:
-        return CreditRoom(problem=problem)
-    return CreditRoom(currency=currency, order_value=value, problem=problem)
+        return CreditRoom(checked=checked, problem=problem)
+    return CreditRoom(currency=currency, checked=checked, order_value=value, problem=problem)
 
 
 def extension_terms(

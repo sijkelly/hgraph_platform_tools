@@ -87,7 +87,10 @@ def _rules(fields: dict[str, Any]) -> CreditRules:
                 "aliases": tuple(product["aliases"]),
                 "tickers": tuple(product["tickers"]),
                 # Not on what was recorded before they were added
-                "last_trading_days": _pairs(product.get("last_trading_days", ())),
+                **{
+                    name: _pairs(product.get(name, ()))
+                    for name in ("last_trading_days", "position_limits", "spot_month_from")
+                },
             }
         )
         for product in fields["products"]
