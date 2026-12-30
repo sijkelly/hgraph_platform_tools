@@ -1,0 +1,198 @@
+"""
+The desk's position in exchange contracts against its position limits (pure).
+
+An exchange limits how much of a contract one firm may hold, long or short: in one contract month, in the
+month about to expire, and in all months together.  The product list gives the limits the desk may use here.
+The check counts every trade made on this platform and every open order, as if each order filled and none on
+the other side did.  Trades made elsewhere are not known here.
+"""
+
+from collections import defaultdict
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Iterable
+from zoneinfo import ZoneInfo
+
+from hgraph_oms.model import OrderDetails, OrderSnapshot
+from hgraph_oms.products import (
+    ALL_MONTHS,
+    SINGLE_MONTH,
+    SPOT_MONTH,
+    ProductSpec,
+    check_still_trading,
+    find_product,
+    limited_with,
+    months_in,
+    priced_quantity,
+)
+
+__all__ = ("ListedPositions", "check_position_limits")
+
+
+@dataclass(frozen=True)
+class _Series:
+    """One contract: a future, or an option with its type and strike.  Trades in it net against each other."""
+
+    product: ProductSpec
+    month: str
+    option_type: str = ""
+    strike: float | None = None
+
+
+@dataclass
+class _Held:
+    """Lots of a series, as lots of the contract that has the limits.
+
+    Above zero is what gains when the price rises: a future bought, a call bought, or a put sold.
+    """
+
+    net: float = 0.0
+    open_up: float = 0.0
+    open_down: float = 0.0
+
+    def add(self, other: "_Held", sign: int = 1) -> None:
+        self.net += sign * other.net
+        self.open_up += sign * other.open_up
+        self.open_down += sign * other.open_down
+
+    def most(self, up: bool, is_option: bool) -> float:
+        """The most this can be, long (``up``) or short, whichever open orders fill.
+
+        An option counts between nothing and its full size, as its delta is not known here.  So it is
+        counted in full where it adds to the position, and never as an offset.
+        """
+        lots = self.net + self.open_up if up else self.open_down - self.net
+        return max(lots, 0.0) if is_option else lots
+
+
+def _series(details: OrderDetails, products: Iterable[ProductSpec]) -> _Series:
+    """:raises ValueError: If the product or the contract month is not known."""
+    product = find_product(details.instrument, products)
+    return _Series(product, months_in(details.delivery_period)[0], details.option_type, details.strike)
+
+
+def _held(order: OrderSnapshot, series: _Series, base: ProductSpec) -> _Held:
+    """Return what an order has filled and still has open.
+
+    :raises ValueError: If its quantity cannot be put in lots of ``base``.
+    """
+    details = order.details
+    lot = priced_quantity(1.0, details.unit, series.month, series.product)
+    ratio = lot / priced_quantity(1.0, "lots", series.month, base)
+    is_up = (details.side == "Buy") != (series.option_type == "Put")
+    filled = order.filled_quantity * ratio
+    still_open = order.remaining_quantity * ratio if order.is_open else 0.0
+    return _Held(
+        net=filled if is_up else -filled,
+        open_up=still_open if is_up else 0.0,
+        open_down=0.0 if is_up else still_open,
+    )
+
+
+@dataclass
+class ListedPositions:
+    """Running positions in exchange contracts, so that a check does not go through every order held.
+
+    :param products: The product list.  Orders for a product that is not in it are left out.
+    """
+
+    products: tuple[ProductSpec, ...]
+    _by_base: dict[str, dict[_Series, _Held]] = field(default_factory=lambda: defaultdict(dict))
+    _by_order: dict[str, tuple[str, _Series, _Held]] = field(default_factory=dict)
+
+    def update(self, order: OrderSnapshot) -> None:
+        """Record an order as it now stands.  One held for credit does not count until it is accepted."""
+        if known := self._by_order.pop(order.order_id, None):
+            base_name, series, held = known
+            self._by_base[base_name][series].add(held, -1)
+        if order.is_held or not (order.is_open or order.filled_quantity):
+            return
+        try:
+            series = _series(order.details, self.products)
+            base = limited_with(series.product, self.products)
+            if base is None:
+                return
+            held = _held(order, series, base)
+        except ValueError:
+            return
+        self._by_base[base.name].setdefault(series, _Held()).add(held)
+        self._by_order[order.order_id] = (base.name, series, held)
+
+    def most(self, order: OrderSnapshot, series: _Series, base: ProductSpec, *, at: datetime) -> tuple[float, float]:
+        """Return the most the desk could hold on the order's side with it filled: in its month, and in all.
+
+        Contracts that have stopped trading are left out.
+        """
+        held = _held(order, series, base)
+        up = held.open_up > 0
+        changed = _Held()
+        changed.add(held)
+        if known := self._by_order.get(order.order_id):
+            changed.add(known[2], -1)
+        rows = self._by_base.get(base.name, {})
+        in_month = in_all = 0.0
+        for each in {**rows, series: _Held()}:
+            total = _Held()
+            total.add(rows.get(each, _Held()))
+            if each == series:
+                total.add(changed)
+            elif not _is_trading(each, at):
+                continue
+            lots = total.most(up, bool(each.option_type))
+            in_all += lots
+            if each.month == series.month:
+                in_month += lots
+        return round(in_month, 6), round(in_all, 6)
+
+
+def _is_trading(series: _Series, at: datetime) -> bool:
+    year, month = series.month.split("-")
+    try:
+        check_still_trading(f"{date(int(year), int(month), 1):%B %Y}", series.product, at)
+    except ValueError:
+        return False
+    return True
+
+
+def check_position_limits(order: OrderSnapshot, positions: ListedPositions, *, at: datetime) -> str:
+    """Check an order for an exchange's contract against the desk's position limits.
+
+    Only the side the order adds to is checked, so an order that brings a position down is never refused for it.
+
+    :param order: The order as it would be if accepted.
+    :param positions: The desk's positions, with or without this order as it stands.
+    :returns: A rejection reason, or an empty string.  Any product that is not an exchange's contract passes.
+    """
+    try:
+        product = find_product(order.details.instrument, positions.products)
+        if not product.is_listed:
+            return ""
+        base = limited_with(product, positions.products)
+        if base is None:
+            return f"No position limit is set for {product.name}"
+        series = _series(order.details, positions.products)
+        in_month, in_all = positions.most(order, series, base, at=at)
+    except ValueError as exc:
+        return f"The order cannot be checked against the position limit: {exc}"
+
+    limits = dict(base.position_limits)
+    kind, which = SINGLE_MONTH, f"in {series.month}"
+    if SPOT_MONTH in limits and _is_spot(series.month, base, at):
+        kind, which = SPOT_MONTH, f"in {series.month}, which is in its spot period"
+    is_up = (order.details.side == "Buy") != (series.option_type == "Put")
+    for lots, limit, where in (
+        (in_month, limits.get(kind), which),
+        (in_all, limits.get(ALL_MONTHS), "in all months"),
+    ):
+        if limit is not None and lots > limit:
+            return (
+                f"Position limit for {base.name} would be passed: with this order and others still open, up to "
+                f"{lots:,g} lots {'long' if is_up else 'short'} {where}, and the limit is {limit:,g}"
+            )
+    return ""
+
+
+def _is_spot(month: str, base: ProductSpec, at: datetime) -> bool:
+    """Whether the spot month limit applies.  It does if the product list does not say from when, to be safe."""
+    since = dict(base.spot_month_from).get(month)
+    return since is None or at.astimezone(ZoneInfo(base.timezone)).date() >= date.fromisoformat(since)

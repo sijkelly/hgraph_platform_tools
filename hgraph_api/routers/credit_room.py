@@ -50,6 +50,7 @@ def _room(request: Request, engine: OrderEngine, order: OrderSnapshot) -> Credit
     return CreditRoomResponse(
         counterparty=counterparty,
         currency=room.currency,
+        checked=room.checked,
         limit=room.limit,
         used=room.used,
         order_value=room.order_value,

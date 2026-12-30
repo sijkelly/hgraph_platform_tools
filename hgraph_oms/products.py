@@ -24,8 +24,12 @@ from hgraph_trade.hgraph_trade_mapping.instrument_mappings import map_pricing_in
 __all__ = (
     "ProductSpec",
     "PHYSICAL_ASSETS",
+    "SPOT_MONTH",
+    "SINGLE_MONTH",
+    "ALL_MONTHS",
     "DEFAULT_PRODUCTS",
     "find_product",
+    "limited_with",
     "parse_delivery_period",
     "months_in",
     "QuantityTerms",
@@ -48,6 +52,12 @@ AVERAGE = "average"
 LAST_DAY = "last-day"
 PENULTIMATE_DAY = "penultimate-day"
 _PRICINGS = (AVERAGE, LAST_DAY, PENULTIMATE_DAY)
+
+# What a position limit is for: a contract month near its end, any other one, and all of them together
+SPOT_MONTH = "spot_month"
+SINGLE_MONTH = "single_month"
+ALL_MONTHS = "all_months"
+_POSITION_LIMITS = (SPOT_MONTH, SINGLE_MONTH, ALL_MONTHS)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -80,6 +90,11 @@ class ProductSpec:
     :param delivery_point: Where a physical product is delivered.  Each place is a product of its own.
     :param last_trading_days: ``("2027-02", "2027-01-27")`` for each contract month of an exchange's contract: the
         last day it trades, as the exchange publishes it.  Nothing is worked out for a month that is not given.
+    :param position_limits: ``("all_months", 12000.0)`` for each limit on the desk's position in an exchange's
+        contract, in its lots.  Contracts on the same exchange and ``commodity_reference``, such as a mini or an
+        option, count towards it by size.
+    :param spot_month_from: ``("2027-02", "2027-01-22")`` for each contract month: the day its ``spot_month`` limit
+        starts.  For a month that is not given the limit always applies.
     :param delivery_terms: The terms it is delivered on, such as ``Firm`` or ``FOB``, if the desk states them.
     """
 
@@ -104,6 +119,8 @@ class ProductSpec:
     delivery_point: str = ""
     delivery_terms: str = ""
     last_trading_days: tuple[tuple[str, str], ...] = ()
+    position_limits: tuple[tuple[str, float], ...] = ()
+    spot_month_from: tuple[tuple[str, str], ...] = ()
 
     @property
     def is_future(self) -> bool:
@@ -398,20 +415,40 @@ def check_still_trading(delivery_period: str, product: ProductSpec, now: datetim
         raise ValueError(f"{product.name} for {delivery_period} has expired: that month is over")
 
 
-def _last_trading_days(value: Any) -> tuple[tuple[str, str], ...]:
+def _days_by_month(name: str, value: Any) -> tuple[tuple[str, str], ...]:
     if not isinstance(value, dict):
-        raise ValueError('last_trading_days must be an object such as {"2027-02": "2027-01-27"}')
+        raise ValueError(f'{name} must be an object such as {{"2027-02": "2027-01-27"}}')
     for month, day in value.items():
         try:
             month_start = datetime.strptime(month, "%Y-%m").date()
             last_day = datetime.strptime(day, "%Y-%m-%d").date()
         except (TypeError, ValueError):
-            raise ValueError(f"last_trading_days: '{month}': '{day}' must be a month and a day") from None
+            raise ValueError(f"{name}: '{month}': '{day}' must be a month and a day") from None
         if (f"{month_start:%Y-%m}", last_day.isoformat()) != (month, day):
-            raise ValueError(f"last_trading_days: '{month}': '{day}' must be written like \"2027-02\": \"2027-01-27\"")
+            raise ValueError(f"{name}: '{month}': '{day}' must be written like \"2027-02\": \"2027-01-27\"")
         if abs((last_day - month_start).days) > _FURTHEST_LAST_DAY:
-            raise ValueError(f"last_trading_days: {day} is too far from {month} to be right")
+            raise ValueError(f"{name}: {day} is too far from {month} to be right")
     return tuple(sorted(value.items()))
+
+
+def _position_limits(value: Any) -> tuple[tuple[str, float], ...]:
+    if not isinstance(value, dict) or set(value) - set(_POSITION_LIMITS):
+        raise ValueError(f"position_limits must be an object with any of {', '.join(_POSITION_LIMITS)}")
+    for name, lots in value.items():
+        if isinstance(lots, bool) or not isinstance(lots, (int, float)) or not 0 < lots < math.inf:
+            raise ValueError(f"position_limits: {name} must be a number of lots above zero")
+    return tuple((name, float(value[name])) for name in _POSITION_LIMITS if name in value)
+
+
+def limited_with(product: ProductSpec, products: Iterable[ProductSpec]) -> ProductSpec | None:
+    """Return the contract whose position limits an exchange's contract counts towards, which may be itself."""
+    if not product.is_listed:
+        return None
+    contract = (product.exchange.lower(), product.commodity_reference)
+    for other in products:
+        if other.position_limits and (other.exchange.lower(), other.commodity_reference) == contract:
+            return other
+    return None
 
 
 def check_option(option_type: str, product: ProductSpec) -> None:
@@ -491,7 +528,7 @@ def load_products(path: str) -> tuple[ProductSpec, ...]:
     if not isinstance(rows, list) or not rows:
         raise ValueError(f"The product list {path} must be a list with at least one product")
 
-    products = []
+    products: list[ProductSpec] = []
     taken: dict[str, str] = {}
     for number, row in enumerate(rows, 1):
         label = f"Product {number} in {path}"
@@ -499,6 +536,8 @@ def load_products(path: str) -> tuple[ProductSpec, ...]:
             label += f" ({row['name']})"
         try:
             product = _product(row)
+            if product.position_limits and (limited := limited_with(product, products)):
+                raise ValueError(f"{limited.name} already has the position_limits for this contract")
             for kind, names in (("name", (product.name, *product.aliases)), ("ticker", product.tickers)):
                 for name in {name.lower() for name in names}:
                     if other := taken.get(f"{kind} {name}"):
@@ -512,7 +551,8 @@ def load_products(path: str) -> tuple[ProductSpec, ...]:
 
 def product_row(product: ProductSpec) -> dict[str, Any]:
     """Return a product as :func:`load_products` reads it."""
-    return asdict(product) | {"last_trading_days": dict(product.last_trading_days)}
+    pairs = ("last_trading_days", "position_limits", "spot_month_from")
+    return asdict(product) | {name: dict(getattr(product, name)) for name in pairs}
 
 
 def _product(row: Any) -> ProductSpec:
@@ -531,8 +571,10 @@ def _product(row: Any) -> ProductSpec:
             if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
                 raise ValueError(f"{name} must be a list of names")
             values[name] = tuple(item.strip() for item in value)
-        elif name == "last_trading_days":
-            values[name] = _last_trading_days(value)
+        elif name in ("last_trading_days", "spot_month_from"):
+            values[name] = _days_by_month(name, value)
+        elif name == "position_limits":
+            values[name] = _position_limits(value)
         elif not isinstance(value, str):
             raise ValueError(f"{name} must be text")
         else:
@@ -555,6 +597,10 @@ def _product(row: Any) -> ProductSpec:
         raise ValueError("contract_code is only for a future or a listed option")
     if product.last_trading_days and not product.is_listed:
         raise ValueError("last_trading_days is only for a future or a listed option")
+    if product.position_limits and not product.is_listed:
+        raise ValueError("position_limits is only for a future or a listed option")
+    if product.spot_month_from and SPOT_MONTH not in dict(product.position_limits):
+        raise ValueError(f"spot_month_from needs a {SPOT_MONTH} limit in position_limits")
     if product.is_option and product.exercise_style not in _EXERCISE_STYLES:
         raise ValueError(f"an option also needs an exercise_style: {' or '.join(_EXERCISE_STYLES)}")
     if product.exercise_style and not product.is_option:

@@ -14,7 +14,7 @@ from hgraph_oms.products import product_row
 from tests.credit_lines import grant_credit
 from tests.hgraph_oms.test_futures import FUTURE
 
-LISTED = {**product_row(FUTURE), "tickers": ["NG"]}
+LISTED = {**product_row(FUTURE), "tickers": ["NG"], "position_limits": {"all_months": 10}}
 ORDER = {
     "instrument": FUTURE.name,
     "side": "Buy",
@@ -83,10 +83,36 @@ def test_part_of_a_lot_is_refused_when_amending_filling_and_correcting(client):
         assert json.load(file)["tradeEconomics"]["commodityFuture"]["numberOfLots"] == 3
 
 
-def test_the_clearing_broker_limit_is_used_at_full_value(client):
-    assert client.post("/api/v1/orders", json=ORDER).status_code == 201  # 5 lots: 172,500 of 200,000
+def test_a_future_is_checked_against_the_position_limit_and_not_credit(client):
+    assert client.post("/api/v1/orders", json={**ORDER, "quantity": "10"}).status_code == 201  # over 200,000 USD
     refused = client.post("/api/v1/orders", json={**ORDER, "quantity": "1"})
-    assert refused.status_code == 422 and "credit" in refused.json()["detail"].lower()
+    assert refused.status_code == 422 and "up to 11 lots long in all months" in refused.json()["detail"]
+    assert client.post("/api/v1/orders", json={**ORDER, "side": "Sell", "quantity": "10"}).status_code == 201
+    unknown = client.post("/api/v1/orders", json={**ORDER, "side": "Sell", "counterparty": "NOBODY"})
+    assert unknown.status_code == 422
+
+    room = client.get("/api/v1/credit/check", params={**ORDER, "quantity": "1"}).json()
+    assert (room["checked"], room["limit"], room["problem"], room["order_value"]) == (False, None, "", 34_500.0)
+    assert client.get("/api/v1/products").json()[0]["position_limits"] == {"all_months": 10}
+
+
+def test_a_clearing_broker_limit_is_used_at_full_value_if_switched_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLEARING_BROKER_CREDIT_CHECK", "true")
+    (tmp_path / "products.json").write_text(json.dumps([LISTED]))
+    monkeypatch.setenv("PRODUCTS_FILE", str(tmp_path / "products.json"))
+    grant_credit(str(tmp_path / "credit_data.db"), amount=200_000.0)
+    app = create_app()
+    app.state.db_dir = str(tmp_path)
+    with TestClient(app, headers={"X-User-Id": "test-user"}) as client:
+        assert client.post("/api/v1/orders", json=ORDER).status_code == 201  # 5 lots: 172,500 of 200,000
+        refused = client.post("/api/v1/orders", json={**ORDER, "quantity": "1"})
+        assert refused.status_code == 422 and "credit" in refused.json()["detail"].lower()
+
+
+def test_a_clearing_setting_that_is_not_understood_stops_the_api(monkeypatch):
+    monkeypatch.setenv("CLEARING_BROKER_CREDIT_CHECK", "sometimes")
+    with pytest.raises(RuntimeError, match="CLEARING_BROKER_CREDIT_CHECK must be true or false"):
+        create_app()
 
 
 @pytest.mark.parametrize(

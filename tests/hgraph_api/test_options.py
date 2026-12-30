@@ -1,6 +1,7 @@
 """Tests for ordering an option through the API, up to the booked trade, the position and a restart."""
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,10 @@ from fastapi.testclient import TestClient
 from hgraph_api.app import create_app
 from hgraph_oms.products import DEFAULT_PRODUCTS, product_row
 from tests.credit_lines import grant_credit
-from tests.hgraph_oms.test_options import LISTED, OTC
+from tests.hgraph_oms.test_options import LISTED as UNLIMITED
+from tests.hgraph_oms.test_options import OTC
+
+LISTED = replace(UNLIMITED, position_limits=(("all_months", 100.0),))
 
 ORDER = {
     "instrument": LISTED.name,
@@ -85,8 +89,12 @@ def test_an_option_without_proper_terms_is_refused(client, changes, problem):
 
 
 def test_an_option_is_checked_against_credit_at_its_strike(client):
-    """10 lots at a strike of 4 is $400,000, over the $300,000 limit, though the premium is only $25,000."""
-    assert client.post("/api/v1/orders", json={**ORDER, "quantity": "10"}).status_code == 422
+    """6,000 bbl at a strike of 60 is $360,000, over the $300,000 limit, though the premium is only $1,500."""
+    over_the_counter = {**ORDER, "instrument": OTC.name, "unit": "bbl", "strike": "60", "quantity": "6000"}
+    refused = client.post("/api/v1/orders", json=over_the_counter)
+    assert refused.status_code == 422 and "would breach credit limit" in refused.json()["detail"]
+    # A listed option is checked against the position limit instead
+    assert client.post("/api/v1/orders", json={**ORDER, "quantity": "10"}).status_code == 201
 
 
 def test_an_agent_cannot_draft_an_option_yet(client):

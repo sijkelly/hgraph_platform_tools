@@ -85,6 +85,8 @@ refused with the reason, and recorded as `Rejected`.
   instrument that is not in the [product list](#products) is refused.
 - **Which limit** — `Total` if there is one, otherwise `Bilateral`. Both must be active and within their dates
   if both exist. `Cleared`, `Intraday` and `Settlement` limits are not used.
+- **Futures and listed options** — Not checked against credit unless `CLEARING_BROKER_CREDIT_CHECK=true`. They are
+  checked against exchange position limits instead: see [Products](#products).
 - **When** — On entry, on every amendment that makes the order bigger, and again when the order is accepted, so
   a limit suspended or withdrawn in between stops it.
 - **No limit** — Refused, with no way round it, unless the deployment switches overrides on (below).
@@ -227,22 +229,33 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   ```
 
   It is ordered in whole lots of one contract month, and has its own row in the desk's position. Its counterparty is
-  the clearing broker, whose credit limit it uses at full value: margin is not modelled. Orders are not sent to the
-  exchange; a person records the fill. A ticker such as `NG` can belong to the swap or the future, not both. 
+  the clearing broker, or the exchange if the desk clears its own. Orders are not sent to the exchange; a person records the fill. A ticker such as `NG` can belong to the swap or the future, not both. 
 
   `"last_trading_days": {"2027-02": "2027-01-27"}` gives the last day each contract month trades, from the exchange's
   own calendar. A new order after that day is refused. For a month that is not listed, orders are refused only once
   the month itself is over, because nothing is guessed; `hgraph-tools customer status` warns when no future days are
   left. Trades made in time can still be recorded, corrected and cancelled. Orders already entered are not cancelled.
+
+  `"position_limits": {"spot_month": 2000, "single_month": 6000, "all_months": 12000}` is the most lots the desk may
+  hold, long or short, and is required: without any, orders are refused. Use the exchange's limits, or lower ones of
+  your own; any of the three can be left out. `"spot_month_from": {"2027-02": "2027-01-22"}` says when a month's spot
+  limit starts; without a date it always applies. Every trade and open order counts, as if none on the other side
+  filled, and an order that brings the position down is never refused. A mini or an option with the same `exchange`
+  and `commodity_reference` counts by size towards the one product that has the limits, an option at its full size
+  because its delta is not known. **Only trades made on this platform are counted**, so if the firm also trades these
+  contracts elsewhere, give only the part of the limit this desk may use.
+
+  Futures and listed options do not use credit limits, as margin covers them. For a desk with a clearing broker, set
+  `CLEARING_BROKER_CREDIT_CHECK=true` to check them against the broker's credit limit as well, at full value.
 - **Option** — `"pricing_instrument": "option"` and `"exercise_style": "European"` (or `"American"`). With an
   `exchange`, `contract_code` and lot size it is a listed option, ordered in whole lots of one contract month like a
   future. Without a `contract_code` it is over the counter: ordered in the units of a swap, over any period, and
   `pricing` says what it settles on (`"average"` makes it an average-price option).
 
-  An order needs `option_type` (`Call` or `Put`) and `strike`, and its price is the premium. Credit counts an option
-  bought or sold at its strike times its quantity, as a swap at that price would. Options are apart in the desk's
-  position, by strike: they are not turned into an equivalent in futures. They are entered by hand: typed messages and
-  an AI agent's drafts cannot give a strike yet.
+  An order needs `option_type` (`Call` or `Put`) and `strike`, and its price is the premium. Credit counts an
+  over-the-counter option bought or sold at its strike times its quantity, as a swap at that price would. Options are apart in the desk's
+  position, by strike: they are not turned into an equivalent in futures. An AI
+  agent's drafts cannot give a strike yet.
 - **Physical** — `"pricing_instrument": "physical"` is delivered at a fixed price. It needs a `delivery_point` and an
   `asset` (`NaturalGas`, `Oil`, `Electricity` or `Coal`), and can state `delivery_terms` such as `"Firm"`. Each
   delivery point is a product of its own, ordered in the units of a swap, over any period.
