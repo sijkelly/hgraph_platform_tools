@@ -25,6 +25,7 @@ __all__ = (
     "convert",
     "order_exposure",
     "order_value",
+    "reference_price",
 )
 
 
@@ -68,12 +69,18 @@ def with_market_rates(rules: CreditRules, rates: MarketRates | None) -> CreditRu
     return replace(rules, reference_prices=prices + rules.reference_prices, fx_rates=older + rates.fx_rates)
 
 
-def _buffered_reference(instrument: str, rules: CreditRules) -> float | None:
+def reference_price(instrument: str, rules: CreditRules) -> float | None:
+    """Return the reference price in use for an instrument, or ``None`` if there is none."""
     product = find_product(instrument, rules.products)
     for name, price in rules.reference_prices:
         if find_product(name, rules.products) is product:
-            return price * (1 + rules.market_order_buffer)
+            return price
     return None
+
+
+def _buffered_reference(instrument: str, rules: CreditRules) -> float | None:
+    price = reference_price(instrument, rules)
+    return None if price is None else price * (1 + rules.market_order_buffer)
 
 
 def _price_at_risk(price: float, instrument: str, rules: CreditRules) -> float:

@@ -218,6 +218,12 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   acknowledged. `GET /metrics` gives the same as numbers for Prometheus and similar, once `METRICS_TOKEN` is set.
   See [Monitoring a deployment](docs/monitoring.md), which has example alerts.
 
+### Settings, to read
+- **Prices and rules** — `GET /api/v1/settings` gives the reference prices and exchange rates in use, who set
+  each and when, and the rules in force. Any role that can read may ask.
+- **People** — `GET /api/v1/settings/people` lists who has which role. It needs `manage_settings`, which only
+  `Super User` has. Neither can change anything: that is still done with `hgraph-tools` or the settings.
+
 ### Authentication
 - **Development (`AUTH_MODE=header`, the default)** — The caller is whoever the `X-User-Id` header says.
   Nothing verifies it, so use this only on a developer machine.
