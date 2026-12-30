@@ -14,7 +14,7 @@ would not book.
 import json
 import logging
 import os
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Iterable
 
 from hgraph_api.services.language_model import LanguageModel, configured_model
@@ -24,6 +24,7 @@ from hgraph_oms.products import (
     DEFAULT_PRODUCTS,
     ProductSpec,
     check_contract,
+    check_still_trading,
     find_product,
     parse_delivery_period,
     priced_quantity,
@@ -197,6 +198,8 @@ def review_parsed_order(parsed: dict[str, Any], products: Iterable[ProductSpec] 
             if product and value("quantity"):
                 quantity = parse_number(value("quantity"), "Quantity")
                 check_contract(quantity, value("unit"), value("delivery_period"), product)
+            if product:
+                check_still_trading(value("delivery_period"), product, datetime.now(timezone.utc))
         except ValueError as exc:
             if str(exc) not in warnings:  # a bad quantity is already there
                 warnings.append(str(exc))

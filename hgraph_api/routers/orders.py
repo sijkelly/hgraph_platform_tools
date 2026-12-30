@@ -10,6 +10,7 @@ import logging
 import os
 import re
 from dataclasses import replace
+from datetime import datetime, timezone
 from typing import Iterable
 
 from fastapi import APIRouter, HTTPException, Request
@@ -65,7 +66,7 @@ from hgraph_oms.model import (
     RequestCreditExtension,
 )
 from hgraph_oms.model import OrderResponse as EngineResponse
-from hgraph_oms.products import check_contract, check_option, check_whole_lots, find_product
+from hgraph_oms.products import check_contract, check_option, check_still_trading, check_whole_lots, find_product
 from hgraph_oms.state_machine import validate_details
 from hgraph_oms.trade_replies import REJECTED
 
@@ -271,6 +272,7 @@ def order_details_from_request(request_body: OrderTerms, request: Request) -> Or
     try:
         check_option(details.option_type, product)
         check_contract(details.quantity, details.unit, details.delivery_period, product)
+        check_still_trading(details.delivery_period, product, datetime.now(timezone.utc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return replace(details, instrument=product.name)

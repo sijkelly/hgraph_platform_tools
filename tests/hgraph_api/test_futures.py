@@ -1,7 +1,7 @@
 """Tests for ordering an exchange future through the API, from typed message to booked and corrected trade."""
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import date
 
 import pytest
@@ -10,10 +10,11 @@ from fastapi.testclient import TestClient
 from hgraph_api.app import create_app
 from hgraph_api.services.nlp_order_parser import review_parsed_order
 from hgraph_api.services.order_rules import read_with_rules
+from hgraph_oms.products import product_row
 from tests.credit_lines import grant_credit
 from tests.hgraph_oms.test_futures import FUTURE
 
-LISTED = {**asdict(FUTURE), "tickers": ["NG"]}
+LISTED = {**product_row(FUTURE), "tickers": ["NG"]}
 ORDER = {
     "instrument": FUTURE.name,
     "side": "Buy",
@@ -21,7 +22,7 @@ ORDER = {
     "unit": "lots",
     "price": "3.45",
     "counterparty": "ACME",
-    "delivery_period": "February 2027",
+    "delivery_period": "February 2090",
     "order_type": "Limit",
     "portfolio": "GAS-TRADING",
     "book": "GAS-BOOK-1",
@@ -50,7 +51,7 @@ def test_the_product_list_says_it_is_a_future(client):
     [
         ({"quantity": "50000", "unit": "MMBtu"}, "must be in lots"),
         ({"quantity": "2.5"}, "whole lots"),
-        ({"delivery_period": "Q1 2027"}, "one contract month"),
+        ({"delivery_period": "Q1 2090"}, "one contract month"),
         ({"delivery_period": ""}, "needs a contract month"),
     ],
 )
@@ -99,10 +100,18 @@ def test_a_typed_future_is_read_in_lots(text):
 
 
 def test_the_reviewer_is_warned_of_a_strip_or_part_of_a_lot():
-    fields = {**ORDER, "delivery_period": "Q1 2027"}
+    fields = {**ORDER, "delivery_period": "Q1 2090"}
     parsed = {name: {"value": value, "confidence": 1.0} for name, value in fields.items()}
     (warning,) = review_parsed_order(parsed, (FUTURE,))
     assert "one contract month" in warning
-    parsed |= {"delivery_period": {"value": "February 2027"}, "quantity": {"value": "2.5"}}
+    parsed |= {"delivery_period": {"value": "February 2090"}, "quantity": {"value": "2.5"}}
     (warning,) = review_parsed_order(parsed, (FUTURE,))
     assert "whole lots" in warning
+
+
+def test_an_expired_contract_is_refused_and_the_reviewer_is_warned(client):
+    refused = client.post("/api/v1/orders", json={**ORDER, "delivery_period": "February 2020"})
+    assert refused.status_code == 400 and "has expired" in refused.json()["detail"]
+    fields = {**ORDER, "delivery_period": "February 2020"}
+    parsed = {name: {"value": value, "confidence": 1.0} for name, value in fields.items()}
+    assert any("has expired" in warning for warning in review_parsed_order(parsed, (FUTURE,)))

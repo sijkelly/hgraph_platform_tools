@@ -1,7 +1,7 @@
 """Tests for options: what can be listed and ordered, how they book, what the ETRM is sent, credit and position."""
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -11,7 +11,7 @@ from hgraph_oms.exposure import CreditRules, order_exposure, order_value
 from hgraph_oms.model import OrderFill, OrderSnapshot, OrderStatus, StripMonth
 from hgraph_oms.order_book import _reduces
 from hgraph_oms.positions import desk_positions
-from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, load_products, usable_units
+from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, load_products, usable_units, product_row
 from hgraph_oms.state_machine import validate_details
 from hgraph_oms.strips import with_months
 from hgraph_oms.trades import ticket_to_trade_data
@@ -71,7 +71,7 @@ def _request(ticket) -> dict:
 @pytest.mark.parametrize("product,units", [(LISTED, ("lots",)), (OTC, usable_units(replace(OTC, load="")))])
 def test_an_option_can_be_listed(tmp_path, product, units):
     path = tmp_path / "products.json"
-    path.write_text(json.dumps([asdict(product)]))
+    path.write_text(json.dumps([product_row(product)]))
     assert load_products(str(path)) == (product,)
     assert usable_units(product) == units
 
@@ -88,7 +88,7 @@ def test_an_option_can_be_listed(tmp_path, product, units):
 )
 def test_a_product_list_with_an_unusable_option_is_refused(tmp_path, product, problem):
     path = tmp_path / "products.json"
-    path.write_text(json.dumps([asdict(product)]))
+    path.write_text(json.dumps([product_row(product)]))
     with pytest.raises(ValueError, match=problem):
         load_products(str(path))
 

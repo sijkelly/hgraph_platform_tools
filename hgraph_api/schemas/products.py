@@ -19,6 +19,8 @@ class ProductResponse(BaseModel):
     :param pricing: What a swap settles against in each month: ``average``, or for a bullet ``last-day`` or
         ``penultimate-day``; empty if it is not stated.
     :param exercise_style: ``European`` or ``American`` for an option.
+    :param last_trading_days: The last day each contract month of an exchange's contract trades: ``2027-02`` to
+        ``2027-01-27``.  A month that is not there is refused only once it is over.
     :param delivery_point: Where a physical product is delivered; empty for anything else.
     :param index_priced: An order's price is a differential to ``price_index``, which can be zero or less.
     """
@@ -39,6 +41,7 @@ class ProductResponse(BaseModel):
     peak_hours: str
     pricing: str
     exercise_style: str
+    last_trading_days: dict[str, str]
     delivery_point: str
     delivery_terms: str
     index_priced: bool
