@@ -13,6 +13,7 @@ from hgraph_oms.delivery import TradePublisher, UnsendableMessageError
 from hgraph_oms.endur import endur_gaps, endur_request, load_endur_mapping, parse_endur_mapping
 from hgraph_oms.endur_sender import endur_http_sender, endur_messages
 from hgraph_oms.products import DEFAULT_PRODUCTS
+from hgraph_oms.trade_replies import DealBooked
 from hgraph_oms.trades import AMEND, CANCEL
 from scripts.endur_stand_in import serve
 from tests.hgraph_oms.test_trades import TICKET
@@ -222,7 +223,7 @@ def test_a_trade_sent_again_after_a_lost_reply_is_not_booked_twice(booker, endur
     assert booker.get("ORD-1-F1").delivery_status == PENDING
     assert publisher.deliver_pending()
 
-    assert replies == ["Endur deal 100001"] * 2
+    assert replies == [DealBooked("100001")] * 2
     assert len(stand_in.deals) == 1
 
 

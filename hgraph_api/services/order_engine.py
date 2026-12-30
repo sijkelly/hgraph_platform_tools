@@ -14,6 +14,7 @@ import threading
 import uuid
 from dataclasses import asdict, replace
 from datetime import date, datetime, timezone
+from functools import partial
 from typing import Any, Iterable
 
 from fastapi import FastAPI
@@ -23,7 +24,7 @@ from hg_oap.credit.credit_limit import CreditLimit, CreditLimitType, CreditStatu
 from hgraph_api.config import api_config
 from hgraph_api.services.credit_email import credit_email_sender, email_settings
 from hgraph_api.services.credit_rules import credit_rules_from_settings
-from hgraph_api.services.trade_delivery import trade_destination
+from hgraph_api.services.trade_delivery import trade_destination, trade_reply_topic
 from hgraph_oms.booking import BOOKED, PENDING, TradeBooker, TradeBooking
 from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM, CreditMessageStore
 from hgraph_oms.delivery import CreditMessagePublisher, TradePublisher, TradeSender, kafka_trade_sender
@@ -31,7 +32,8 @@ from hgraph_oms.engine import OrderEngine
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.market_rates import MarketRateStore
 from hgraph_oms.products import ProductSpec, products_from_settings
-from hgraph_oms.settings import database_target
+from hgraph_oms.settings import database_target, tenant_id
+from hgraph_oms.trade_replies import TradeReplyListener, kafka_reply_receiver
 from hgraph_oms.model import CreditExtension, CreditPosition, OrderDetails, OrderSnapshot
 
 __all__ = (
@@ -103,7 +105,25 @@ def _trade_publisher(app: FastAPI, booker: TradeBooker) -> TradePublisher | None
     ``app.state.trade_sender`` replaces the Kafka sender, e.g. in tests.
     """
     destination = trade_destination(getattr(app.state, "trade_sender", None))
-    return TradePublisher(booker, *destination) if destination is not None else None
+    if destination is None:
+        return None
+    return TradePublisher(booker, *destination, replies_follow=bool(trade_reply_topic()))
+
+
+def _reply_listener(app: FastAPI, booker: TradeBooker) -> TradeReplyListener | None:
+    """Build the listener for the ETRM's answers, or ``None`` if it does not send any.
+
+    ``app.state.trade_reply_receiver`` replaces the connection to Kafka, e.g. in tests.
+    """
+    topic = trade_reply_topic()
+    if not topic:
+        return None
+    # A group of our own: sharing one with another reader, or another customer, would split the answers between us
+    group = "-".join(filter(None, (_setting("KAFKA_CONSUMER_GROUP", "hgraph_platform"), tenant_id(), "trade-replies")))
+    connect = getattr(app.state, "trade_reply_receiver", None) or partial(
+        kafka_reply_receiver, topic, group, _setting("KAFKA_BOOTSTRAP_SERVERS") or None
+    )
+    return TradeReplyListener(booker.record_reply, connect)
 
 
 def check_credit_message_settings(rules: CreditRules) -> None:
@@ -139,10 +159,10 @@ def _credit_publishers(app: FastAPI, store: CreditMessageStore) -> list[CreditMe
     return publishers
 
 
-def _publishers(app: FastAPI) -> list[TradePublisher | CreditMessagePublisher]:
-    """Every publisher started with the app's order engine."""
-    trades: TradePublisher | None = getattr(app.state, "trade_publisher", None)
-    return ([trades] if trades is not None else []) + getattr(app.state, "credit_publishers", [])
+def _background(app: FastAPI) -> list[TradePublisher | TradeReplyListener | CreditMessagePublisher]:
+    """Everything that sends or receives messages beside the app's order engine."""
+    trades = [getattr(app.state, name, None) for name in ("trade_publisher", "trade_reply_listener")]
+    return [part for part in trades if part is not None] + getattr(app.state, "credit_publishers", [])
 
 
 def get_order_engine(app: FastAPI) -> OrderEngine:
@@ -158,8 +178,8 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         if engine is not None:
             logger.error("Order engine was not running; restarting it")
             engine.stop()
-            for old_publisher in _publishers(app):
-                old_publisher.stop()
+            for old in _background(app):
+                old.stop()
 
         db_dir = getattr(app.state, "db_dir", ".")
         rules = getattr(app.state, "credit_rules", None) or credit_rules_from_settings()
@@ -172,6 +192,7 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         )
         # ...and, if there is somewhere to send them, delivered from a background thread
         publisher = _trade_publisher(app, booker)
+        reply_listener = _reply_listener(app, booker)
 
         def trade_sink(tickets) -> None:
             booker.book(tickets)
@@ -202,6 +223,8 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         engine.start()
         if publisher is not None:
             publisher.start()
+        if reply_listener is not None:
+            reply_listener.start()
         for credit_publisher in credit_publishers:
             credit_publisher.start()
         app.state.credit_messages = credit_messages
@@ -209,6 +232,7 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         app.state.order_engine = engine
         app.state.trade_booker = booker
         app.state.trade_publisher = publisher
+        app.state.trade_reply_listener = reply_listener
         return engine
 
 
@@ -240,14 +264,15 @@ def stop_order_engine(app: FastAPI) -> None:
     """Stop the app's order engine if it was started."""
     with _engine_lock:
         engine: OrderEngine | None = getattr(app.state, "order_engine", None)
-        publishers = _publishers(app)
+        background = _background(app)
         app.state.order_engine = None
         app.state.trade_publisher = None
+        app.state.trade_reply_listener = None
         app.state.credit_publishers = []
     if engine is not None:
         engine.stop()
-    for publisher in publishers:
-        publisher.stop()
+    for part in background:
+        part.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -407,6 +432,10 @@ def booking_to_dict(booking: TradeBooking, *, delivery_enabled: bool = False) ->
         "delivery_attempts": booking.delivery_attempts,
         "delivery_detail": booking.delivery_detail,
         "delivery_updated_at": booking.delivery_updated_at,
+        "reply_status": booking.reply_status,
+        "deal_number": booking.deal_number,
+        "reply_detail": booking.reply_detail,
+        "reply_updated_at": booking.reply_updated_at,
     }
 
 

@@ -33,6 +33,8 @@ None of these name an order, a trade or a counterparty.
 | `OmsTradesNotBooked` | The Trades screen gives the reason. Correct or cancel the trade, or fix the cause and restart the API, which tries again |
 | `OmsTradesStuck` | One trade cannot be sent as it is. `delivery_detail` at `/api/v1/trades?undelivered=true` says why. Others still go |
 | `OmsTradesWaiting` | The broker is probably down. Trades are kept and sent when it is back |
+| `OmsTradesRejected` | The ETRM refused a trade it was sent. `/api/v1/trades?unconfirmed=true` gives the trade and the reason (`reply_detail`). Put it right on the ETRM side and process it again there, or cancel the trade here |
+| `OmsTradesUnanswered` | A trade was sent and the ETRM side has said nothing. It may or may not be booked: look there for its reference before doing anything else |
 | `OmsCreditMessagesWaiting` | As above, for the credit system's topic or the mail server |
 | `OmsCreditReportOld` | The credit feed has stopped. Fills since its last report still count against limits, so orders are refused sooner, not later |
 | `OmsDiskLow` | Free some space. When it runs out, orders cannot be recorded and are refused |

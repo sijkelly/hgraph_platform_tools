@@ -411,13 +411,18 @@ def list_order_trades(order_id: str, request: Request) -> list[TradeBookingRespo
 
 
 @trades_router.get("", response_model=list[TradeBookingResponse])
-def list_trades(request: Request, status: str | None = None, undelivered: bool = False) -> list[TradeBookingResponse]:
+def list_trades(
+    request: Request, status: str | None = None, undelivered: bool = False, unconfirmed: bool = False
+) -> list[TradeBookingResponse]:
     """List every trade created from a fill as it now stands, oldest first.
 
     ``status`` filters to ``Booked`` or ``Failed``; ``undelivered=true`` shows what the downstream system
-    has not yet acknowledged, which can be more than one version of a trade.
+    has not yet acknowledged, which can be more than one version of a trade.  ``unconfirmed=true`` shows, on its own,
+    what was sent but the ETRM has since rejected or not answered for.
     """
     _engine(request)
+    if unconfirmed:
+        return _trade_responses(request, get_trade_booker(request.app).unconfirmed())
     return _trade_responses(request, get_trade_booker(request.app).bookings(status=status, undelivered=undelivered))
 
 

@@ -32,6 +32,7 @@ READY = DeploymentState(
     verified_sign_in=True,
     own_products=True,
     delivers_trades=True,
+    confirms_trades=True,
 )
 
 
@@ -81,6 +82,7 @@ def test_no_limit_in_force_blocks_trading(limits):
         ({"internal_party": "INTERNAL"}, "set INTERNAL_PARTY_ID"),
         ({"internal_party": "OTHER"}, "'OTHER', which is not one of the legal entities"),
         ({"delivers_trades": False}, "set ENDUR_URL or TRADE_KAFKA_TOPIC"),
+        ({"confirms_trades": False}, "set TRADE_REPLY_KAFKA_TOPIC"),
     ],
 )
 def test_warnings(change, warning):
