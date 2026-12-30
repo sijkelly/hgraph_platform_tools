@@ -39,6 +39,10 @@ notification pipelines for commodity and financial trade processing.
   in order. One trade that cannot be sent (its file is missing, or the broker refuses it as too large) does not
   hold up the others: it stays `Pending` with `delivery_detail` starting "Cannot be sent", and is tried again
   every minute or so until someone puts it right.
+- **Confirmation from the ETRM** — Reaching the topic is not the same as being booked. Set `TRADE_REPLY_KAFKA_TOPIC`
+  to the topic the ETRM side answers on, and each trade shows `Acknowledged` with its deal number, `Rejected` with
+  the reason, or `Waiting`. Rejected trades, and any not answered within five minutes, are raised as alerts and
+  listed by `GET /api/v1/trades?unconfirmed=true`. The answers are described in [docs/endur.md](docs/endur.md).
 - **Openlink Endur** — Set `ENDUR_MAPPING_FILE` and `ENDUR_URL` to send trades as deal requests in the customer's own
   Endur names, and keep the deal number Endur answers with. Not yet run against a real Endur: see
   [docs/endur.md](docs/endur.md).

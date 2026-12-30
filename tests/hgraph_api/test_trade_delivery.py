@@ -11,7 +11,7 @@ from hgraph_oms.booking import TradeBooker
 from tests.hgraph_oms.test_trades import TICKET
 
 EXAMPLE = str(Path(__file__).parents[2] / "docs" / "endur-mapping.example.json")
-SETTINGS = ("TRADE_KAFKA_TOPIC", "ENDUR_URL", "ENDUR_MAPPING_FILE")
+SETTINGS = ("TRADE_KAFKA_TOPIC", "TRADE_REPLY_KAFKA_TOPIC", "ENDUR_URL", "ENDUR_MAPPING_FILE")
 
 
 @pytest.fixture
@@ -62,6 +62,8 @@ def test_an_address_with_a_mapping_sends_to_endur(settings):
             "not both",
         ),
         ({"ENDUR_URL": "endur.example", "ENDUR_MAPPING_FILE": EXAMPLE}, "not an http or https address"),
+        ({"TRADE_REPLY_KAFKA_TOPIC": "answers"}, "needs TRADE_KAFKA_TOPIC"),
+        ({"TRADE_KAFKA_TOPIC": "trades", "TRADE_REPLY_KAFKA_TOPIC": "trades"}, "must not be the topic"),
         ({"TRADE_KAFKA_TOPIC": "trades", "ENDUR_MAPPING_FILE": "missing.json"}, "missing.json cannot be used"),
     ],
 )

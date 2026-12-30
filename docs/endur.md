@@ -19,9 +19,13 @@ fill → booked trade → deal request → [customer's Endur side] → Endur dea
 | `ENDUR_URL` | The address that takes deal requests. Use `https` outside a private network |
 | `ENDUR_TOKEN` | Sent as a bearer token, if the address needs one |
 | `TRADE_KAFKA_TOPIC` | Instead of `ENDUR_URL`: put the same requests on this topic |
+| `TRADE_REPLY_KAFKA_TOPIC` | With `TRADE_KAFKA_TOPIC`: the topic the Endur side answers on |
 
-`ENDUR_URL` is the better choice where there is one, because the reply carries the deal number or the reason for a
-refusal. Kafka only confirms that the message was accepted, so a deal Endur later refuses still shows as `Sent` here.
+Most customers already have something that consumes trades and maps them to Endur templates: ION's own gateway, a
+Kafka consumer or a mapping layer of their own. Use whichever of the two it takes.
+
+Kafka itself only confirms that a message reached the topic. Without `TRADE_REPLY_KAFKA_TOPIC`, a deal Endur later
+refuses still shows as `Sent` here and nobody is told.
 
 Trades already booked but not yet sent anywhere are sent as soon as this is switched on.
 
@@ -92,6 +96,8 @@ the whole period. Prices can be negative. `tradeDate` is the date in UTC, which 
 5. **`cancel`** finds the deal by `reference` and cancels it.
 6. **Refuse, never guess**, if there is no such deal, or someone has changed it in Endur since.
 
+### Answering over HTTP
+
 | Answer | Meaning here |
 |---|---|
 | `200` with `{"dealNumber": "100001"}` | Booked. The deal number is kept with the trade (`delivery_detail`) |
@@ -99,6 +105,31 @@ the whole period. Prices can be negative. `tradeDate` is the date in UTC, which 
 | Anything else, or no answer in 30 seconds | Endur is not working. Everything waits, in order, and is tried again |
 
 A `200` with no deal number does not count as booked.
+
+### Answering over Kafka
+
+One JSON message on `TRADE_REPLY_KAFKA_TOPIC` for every request, once Endur has booked or refused it:
+
+```json
+{"reference": "ORD-1A2B3C4D-F1", "version": 1, "status": "acknowledged", "dealNumber": "100001"}
+{"reference": "ORD-1A2B3C4D-F1", "version": 1, "status": "rejected", "error": "No template OMS NG FIXED FLOAT SWAP"}
+```
+
+| What happens | What this platform does |
+|---|---|
+| `acknowledged` | Keeps the deal number (`deal_number`) and shows the trade as `Acknowledged` |
+| `rejected` | Shows it as `Rejected` with the reason (`reply_detail`) and raises an alert. It is not sent again |
+| No answer in five minutes | Raises an alert. The trade may or may not be booked |
+| `rejected`, then `acknowledged` | Counts as booked: someone put it right and processed it again |
+| `acknowledged`, then `rejected` | Still counts as booked: only a repeat can have been refused |
+| `acknowledged` again with another deal number | Keeps the first, and says on the trade that it may be booked twice |
+| An answer that cannot be read, or is for a trade not here | Logged and passed over. The trade itself stays unanswered |
+
+A refused trade is put right on the Endur side, usually by application support: add what is missing, process the
+request again and answer again. If it should not be booked at all, cancel it here. Endur never had it, so refusing the
+cancellation as well settles it.
+
+Each customer needs their own pair of topics.
 
 ## Trying it without Endur
 
@@ -116,6 +147,7 @@ curl http://127.0.0.1:8095/    # the deals it holds
 
 - Only fixed-for-floating swaps: no options, physical deals or exchange-traded futures.
 - Volumes are the same in every period: no shaped volumes, and no peak or off-peak power.
-- A trade Endur refuses cannot be dropped by cancelling it here, because its cancellation waits behind it. Put right
-  what Endur refused, and both go through.
+- Over HTTP, a trade Endur refuses cannot be dropped by cancelling it here, because its cancellation waits behind
+  it. Put right what Endur refused, and both go through. Over Kafka it can.
+- A refused trade cannot be sent again from here: the Endur side processes its own copy again.
 - Nothing compares deals in Endur with trades here afterwards.

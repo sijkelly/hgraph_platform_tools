@@ -238,9 +238,12 @@ class TradeBookingResponse(BaseModel):
     ``version`` starts at 1 and goes up with each correction and when the trade is cancelled; ``changed_by``
     and ``change_reason`` say who made this version and why.
 
-    ``delivery_status`` is ``Sent`` once the downstream system acknowledged the trade, ``Pending``
+    ``delivery_status`` is ``Sent`` once the trade was accepted where it is sent, ``Pending``
     while it is waiting or being retried (``delivery_detail`` then holds the latest error), and
     empty when delivery is not configured.
+
+    ``reply_status`` is what the ETRM then said: ``Acknowledged`` with its ``deal_number``, ``Rejected`` with the
+    reason in ``reply_detail``, or ``Waiting`` for its answer.  It is empty when no answer is expected.
     """
 
     trade_id: str
@@ -262,6 +265,10 @@ class TradeBookingResponse(BaseModel):
     delivery_attempts: int = 0
     delivery_detail: str = ""
     delivery_updated_at: str = ""
+    reply_status: str = ""
+    deal_number: str = ""
+    reply_detail: str = ""
+    reply_updated_at: str = ""
 
 
 class ProposeOrderRequest(CreateOrderRequest):

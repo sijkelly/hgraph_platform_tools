@@ -48,6 +48,7 @@ class DeploymentState:
     allow_self_fill: bool = False
     own_products: bool = False
     delivers_trades: bool = False
+    confirms_trades: bool = False
     portfolios: frozenset[str] = frozenset()
     endur: EndurMapping | None = None
     limits_from_file: bool = False
@@ -162,6 +163,10 @@ def assess(state: DeploymentState, today: date) -> Readiness:
     if not state.delivers_trades:
         warnings.append(
             "Booked trades stay on this server: set ENDUR_URL or TRADE_KAFKA_TOPIC to send them to the ETRM"
+        )
+    elif not state.confirms_trades:
+        warnings.append(
+            "The ETRM has no way to say it refused a trade: set TRADE_REPLY_KAFKA_TOPIC to where it answers"
         )
     warnings += _endur(state)
     return Readiness(blockers=tuple(people_blockers + credit_blockers), warnings=tuple(warnings))
