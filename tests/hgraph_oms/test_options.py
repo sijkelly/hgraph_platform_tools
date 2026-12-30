@@ -222,8 +222,8 @@ def test_a_filled_option_still_counts_at_its_strike():
 def test_a_lower_premium_does_not_make_room_for_more():
     """Quantity times premium is less, but the credit it uses is not, so it must be checked again."""
     order = OrderSnapshot(order_id="O1", details=ORDERED, status=OrderStatus.PENDING)
-    assert not _reduces(order, replace(ORDERED, quantity=10.0, price=0.05))
-    assert _reduces(order, replace(ORDERED, quantity=4.0))
+    assert not _reduces(order, replace(ORDERED, quantity=10.0, price=0.05), PRODUCTS)
+    assert _reduces(order, replace(ORDERED, quantity=4.0), PRODUCTS)
 
 
 def test_options_are_kept_apart_by_type_and_strike():

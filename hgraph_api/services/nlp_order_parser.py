@@ -175,6 +175,8 @@ def review_parsed_order(parsed: dict[str, Any], products: Iterable[ProductSpec] 
         except ValueError as exc:
             warnings.append(f"{exc}; the credit check cannot value it, so the order will be refused")
         else:
+            if product.is_index_priced and value("price"):
+                warnings.append(f"The price is read as a differential to the index for {product.name}")
             if product.is_option:
                 warnings.append("The call or put and the strike of an option are not read yet; enter it by hand")
             try:

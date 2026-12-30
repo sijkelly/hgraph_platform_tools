@@ -125,7 +125,10 @@ def _unpriced(state: DeploymentState) -> list[str]:
     missing = [product.name for product in state.rules.products if product.name not in priced]
     if not missing:
         return []
-    return [f"Market orders will be refused for these, as they have no reference price: {', '.join(missing)}"]
+    problems = [f"Market orders will be refused for these, as they have no reference price: {', '.join(missing)}"]
+    if index_priced := [p.name for p in state.rules.products if p.is_index_priced and p.name in missing]:
+        problems.append(f"So will every order for these, whose price is a differential: {', '.join(index_priced)}")
+    return problems
 
 
 def _etrm(state: DeploymentState) -> list[str]:

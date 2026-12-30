@@ -234,6 +234,15 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   bought or sold at its strike times its quantity, as a swap at that price would. Options are apart in the desk's
   position, by strike: they are not turned into an equivalent in futures. They are entered by hand: typed messages and
   an AI agent's drafts cannot give a strike yet.
+- **Physical** — `"pricing_instrument": "physical"` is delivered at a fixed price. It needs a `delivery_point` and an
+  `asset` (`NaturalGas`, `Oil`, `Electricity` or `Coal`), and can state `delivery_terms` such as `"Firm"`. Each
+  delivery point is a product of its own, ordered in the units of a swap, over any period.
+
+  `"physical_index"` is priced against `commodity_reference` instead. The order's price is then a differential to that
+  index, such as `-0.05`, and can be zero. Set a reference price for the product, the index's own level: credit counts
+  the index with the usual buffer, plus any differential above zero, and orders are refused without one. The
+  position shows what is delivered, which for these is not a price risk. In a strip, the months can have different
+  volumes, but a differential of each month's own must be above zero.
 
 ### Database
 - **SQLite by default** — With nothing configured, each store is a SQLite file in the API's database

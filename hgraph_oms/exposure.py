@@ -94,6 +94,20 @@ def _price_at_risk(price: float, instrument: str, rules: CreditRules) -> float:
     return max(abs(price), _buffered_reference(instrument, rules) or 0.0)
 
 
+def _index_priced_at_risk(differential: float | None, instrument: str, rules: CreditRules) -> float:
+    """Return what one unit bought or sold at the index plus ``differential`` counts for.
+
+    :raises ValueError: If the instrument has no reference price: the index is most of what will be owed.
+    """
+    index = _buffered_reference(instrument, rules)
+    if index is None:
+        raise ValueError(f"an order priced against an index needs a reference price for {instrument}")
+    value = max(index + (differential or 0.0), abs(index), abs(differential or 0.0))
+    if not value:
+        raise ValueError(f"the reference price for {instrument} is zero, so the order cannot be valued")
+    return value
+
+
 def _option_at_risk(strike: float, premium: float | None) -> float:
     """Return what one unit of an option counts for: its strike, as a swap at that price would.
 
@@ -113,6 +127,8 @@ def assumed_price(details: OrderDetails, rules: CreditRules) -> float:
     """
     if details.strike is not None:
         return _option_at_risk(details.strike, details.price)
+    if find_product(details.instrument, rules.products).is_index_priced:
+        return _index_priced_at_risk(details.price, details.instrument, rules)
     if details.price is not None:
         value = _price_at_risk(details.price, details.instrument, rules)
         if not value:
@@ -147,15 +163,17 @@ def _unreported(fill: OrderFill, details: OrderDetails, rules: CreditRules, repo
     """
 
     def value(terms: OrderFill | FillTerms) -> float:
+        if find_product(details.instrument, rules.products).is_index_priced:
+            return terms.quantity * _index_priced_at_risk(terms.price, details.instrument, rules)
         if details.strike is not None:
             return terms.quantity * _option_at_risk(details.strike, terms.price)
         return terms.quantity * _price_at_risk(terms.price, details.instrument, rules)
 
-    now = 0.0 if fill.cancelled else value(fill)
     if reported_to is None or fill.at is None or fill.at > reported_to:
-        return now
+        return 0.0 if fill.cancelled else value(fill)
     if fill.changed_at is None or fill.changed_at <= reported_to:
-        return 0.0
+        return 0.0  # without valuing it, as its product may since have left the list
+    now = 0.0 if fill.cancelled else value(fill)
     known = [terms for terms in fill.earlier if terms.at is not None and terms.at <= reported_to]
     return max(now - value(known[-1]), 0.0) if known else now
 

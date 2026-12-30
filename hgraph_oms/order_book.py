@@ -48,6 +48,7 @@ from hgraph_oms.pre_trade import (
     check_override_decision,
     extension_terms,
 )
+from hgraph_oms.products import ProductSpec, find_product
 from hgraph_oms.state_machine import amended_details, apply_message
 
 __all__ = ("OrderBookOutput", "OrdersByCounterparty", "process_messages", "order_book")
@@ -80,13 +81,20 @@ class OrdersByCounterparty:
         return self._orders.get(counterparty, {}).values()
 
 
-def _reduces(current: OrderSnapshot, details: OrderDetails) -> bool:
+def _index_priced(instrument: str, products: Iterable[ProductSpec]) -> bool:
+    try:
+        return find_product(instrument, products).is_index_priced
+    except ValueError:
+        return False  # no longer in the product list
+
+
+def _reduces(current: OrderSnapshot, details: OrderDetails, products: Iterable[ProductSpec]) -> bool:
     """Whether amending an order to ``details`` leaves it taking no more credit than it does now."""
     if details.price is None or current.details.price is None:
         return details.price is current.details.price and details.quantity <= current.details.quantity
     if details.option_type:  # valued mainly by its strike, so a lower premium does not make room for more
         return details.price <= current.details.price and details.quantity <= current.details.quantity
-    if details.price <= 0 or current.details.price <= 0:
+    if details.price <= 0 or current.details.price <= 0 or _index_priced(details.instrument, products):
         # How these are valued depends on the reference price, so only a smaller quantity is sure to be less
         return details.price == current.details.price and details.quantity <= current.details.quantity
     remaining = max(details.quantity - current.filled_quantity, 0.0)
@@ -123,7 +131,7 @@ def _credit_checked(
         if current is not None and current.is_open:
             details = amended_details(current.details, message)
             # Taking risk off is always allowed, whatever has happened to the limit
-            order = None if _reduces(current, details) else replace(current, details=details)
+            order = None if _reduces(current, details, rules.products) else replace(current, details=details)
     elif isinstance(message, AcceptOrder):
         message = replace(message, credit_override=False)
         order = current if pending else None

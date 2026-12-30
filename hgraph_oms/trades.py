@@ -25,6 +25,7 @@ from hgraph_oms.model import CancelFill, CorrectFill, FillOrder, OrderMessage, O
 from hgraph_oms.power_hours import OFF_PEAK, PEAK
 from hgraph_oms.products import (
     DEFAULT_PRODUCTS,
+    PHYSICAL_ASSETS,
     ProductSpec,
     check_contract,
     check_option,
@@ -186,6 +187,7 @@ def ticket_to_trade_data(
     Orders are booked as fixed-for-floating swaps on the product's price index over the
     delivery period: the buyer pays the fill price and receives the index.  A product that is an exchange
     future is booked as one, in lots of its contract month, and an option as one, with the fill price as premium.
+    A physical product is booked as a delivery, for the fill price or for the index plus the fill price.
 
     :param internal_party: Our own legal entity on the trade.
     :raises ValueError: If the ticket cannot be booked as it stands — unknown instrument,
@@ -298,6 +300,45 @@ def ticket_to_trade_data(
             "qty": total,
             "unit": product.price_unit,
             "totalPremium": sum(premiums) if premiums else total * ticket.price,
+        }
+    if product.is_physical:
+        # The buyer pays for what the seller delivers
+        leg = "floatingLeg" if product.is_index_priced else "fixedLeg"
+        priced = (
+            {
+                "hasFloatingLeg": True,
+                "floatingLeg.instrumentId": product.commodity_reference,
+                "floatingLeg.specifiedPrice": "Settlement",
+                "floatingLeg.spreadCurrency": product.currency,
+                "floatingLeg.spreadAmount": ticket.price,
+            }
+            if product.is_index_priced
+            else {
+                "hasFixedLeg": True,
+                "fixedLeg.price": ticket.price,
+                "fixedLeg.priceCurrency": product.currency,
+                "fixedLeg.priceUnit": product.price_unit,
+            }
+        )
+        return common | {
+            "commodityReference": product.commodity_reference,
+            "sub_instrument_type": PHYSICAL_ASSETS[product.asset],
+            "delivery_point": product.delivery_point,
+            "delivery_location": product.delivery_point,
+            "deliveryTerms": product.delivery_terms,
+            "loadType": hours.get("settlementPeriods.loadType", ""),
+            "effectiveDate.unadjustedDate": start.isoformat(),
+            "terminationDate.unadjustedDate": end.isoformat(),
+            "settlementCurrency": product.currency,
+            "payerPartyReference": fixed_receiver,
+            "receiverPartyReference": fixed_payer,
+            **{key: leg_quantity[key] for key in ("quantity", "quantityUnit", "quantityFrequency")},
+            "totalQuantity": total,
+            "totalQuantityUnit": product.price_unit,
+            f"{leg}.payerPartyReference": fixed_payer,
+            f"{leg}.receiverPartyReference": fixed_receiver,
+            f"{leg}.quantityReference": "deliveryQuantity",
+            **priced,
         }
     return common | {
         "effective_date": start.isoformat(),
