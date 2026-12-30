@@ -46,6 +46,7 @@ _PUBLIC_PREFIXES = (
 
 _VIEW = frozenset({"view_data"})
 _STATUS = frozenset({"view_data", "view_system_status"})
+_MANAGE = frozenset({"manage_settings"})
 _ENTER = frozenset({"place_order"})
 _EXECUTE = frozenset({"execute_trade"})
 _CORRECT = frozenset({"correct_trade"})
@@ -86,6 +87,8 @@ def _required_actions(method: str, path: str) -> frozenset[str] | None:
     if method in _READ_METHODS:
         if path == "/api/v1/status":
             return _STATUS
+        if path.rstrip("/") == "/api/v1/settings/people":
+            return _MANAGE
         return _NOTHING if path.startswith(_ANY_USER_PREFIXES) else _VIEW
     for rule_method, pattern, actions in _WRITE_RULES:
         if method == rule_method and pattern.fullmatch(path):
