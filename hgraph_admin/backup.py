@@ -38,6 +38,7 @@ from hgraph_entitlements import get_db_connection, initialize_db
 from hgraph_oms.booking import init_booking_db
 from hgraph_oms.credit_messages import CreditMessageStore
 from hgraph_oms.db import SQLITE, Database, Transaction, get_database
+from hgraph_oms.engine_inputs import init_engine_inputs
 from hgraph_oms.event_log import init_event_log, message_from_dict, replay
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.market_rates import MarketRateStore
@@ -78,6 +79,11 @@ def _create_entitlements(target: str) -> None:
         connection.close()
 
 
+def _create_order_log(target: str) -> None:
+    init_event_log(target)
+    init_engine_inputs(target)
+
+
 # The order log comes last: see the module's description
 _STORES = (
     _Store(_ENTITLEMENTS_DB, ("user_entitlements",), _create_entitlements),
@@ -88,7 +94,7 @@ _STORES = (
     _Store(PROPOSALS_DB, ("order_proposals",), ProposalStore),
     _Store(CREDIT_MESSAGES_DB, ("credit_messages",), lambda target: CreditMessageStore(target, CreditRules())),
     _Store(TRADE_BOOKINGS_DB, ("trade_versions", "trade_version_deliveries"), init_booking_db),
-    _Store(ORDER_EVENTS_DB, ("order_events",), init_event_log),
+    _Store(ORDER_EVENTS_DB, ("order_events", "engine_inputs"), _create_order_log),
 )
 TABLES = tuple(table for store in _STORES for table in store.tables)
 # Copied into the tables above when the API starts

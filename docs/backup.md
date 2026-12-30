@@ -1,6 +1,7 @@
 # Backing up and restoring a deployment
 
-`hgraph-tools backup` writes everything a deployment holds to one file: the order log, trades and their booked
+`hgraph-tools backup` writes everything a deployment holds to one file: the order log and what its
+decisions were checked against, trades and their booked
 files, proposals, credit messages, people and roles, parties, portfolios, credit limits, and reference prices. It
 works the same on SQLite and PostgreSQL, and a backup of one can be restored to the other.
 

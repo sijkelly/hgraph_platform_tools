@@ -1,5 +1,5 @@
 """
-The ``hgraph-tools customer``, ``hgraph-tools prices`` and ``hgraph-tools backup`` commands.
+The ``hgraph-tools customer``, ``prices``, ``backup`` and ``replay`` commands.
 
 Imports happen inside the commands, so that ``hgraph-tools`` works without the API's
 optional dependencies when these are not used.
@@ -59,6 +59,12 @@ def add_admin_parsers(subparsers: argparse._SubParsersAction) -> None:
     removing.add_argument("name", help="A product, or a currency pair such as EUR/USD")
     _add_db_dir(removing)
     removing.set_defaults(func=_run_prices_remove)
+
+    replaying = subparsers.add_parser(
+        "replay", help="Decide every recorded order message again, and say where this version differs"
+    )
+    _add_db_dir(replaying)
+    replaying.set_defaults(func=_run_replay)
 
     backup = subparsers.add_parser("backup", help="Back a deployment up to one file, and restore it")
     backup_commands = backup.add_subparsers(dest="backup_command", required=True)
@@ -240,6 +246,27 @@ def _print_backup(summary) -> None:
     print(f"  All rows   {sum(summary.rows.values()):,}")
     if summary.left_out:
         print(f"  Left out   {', '.join(summary.left_out)}: not the platform's tables, or not used by the API")
+
+
+def _run_replay(args: argparse.Namespace) -> int:
+    from hgraph_api.services.order_engine import ORDER_EVENTS_DB, order_db_target
+    from hgraph_oms.decision_replay import replay_decisions
+
+    try:
+        report = replay_decisions(order_db_target(None, _db_dir(args), ORDER_EVENTS_DB))
+    except ValueError as exc:
+        return _fail(exc)
+    print(f"Decided {report.checked:,} order messages again.")
+    if report.hgraph_versions:
+        print(f"They were first decided on hgraph {', '.join(report.hgraph_versions)}.")
+    if report.not_recorded:
+        print(f"Left out {report.not_recorded:,} earlier ones: what they were checked against was not recorded yet.")
+    for difference in report.differences:
+        print(f"- {difference}")
+    if report.differences:
+        return _fail(f"{len(report.differences):,} would be decided differently by this version")
+    print("Every decision is the same.")
+    return 0
 
 
 def _run_backup_create(args: argparse.Namespace) -> int:

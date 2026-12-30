@@ -36,6 +36,7 @@ __all__ = (
     "CreditPosition",
     "CreditRemoved",
     "MarketRates",
+    "PermissionUpdate",
     "FillTerms",
     "OrderFill",
     "OrderSnapshot",
@@ -290,6 +291,14 @@ class MarketRates(OmsInput):
 
     reference_prices: tuple[tuple[str, float], ...] = ()
     fx_rates: tuple[tuple[str, float], ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class PermissionUpdate(OmsInput):
+    """The entitlement actions a user holds from now on."""
+
+    user_id: str
+    actions: frozenset[str]
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -170,17 +170,20 @@ def read_events(db: str | Database, *, order_id: str | None = None) -> list[Logg
     ]
 
 
-def replay(events: Iterable[LoggedEvent | tuple]) -> dict[str, OrderSnapshot]:
+def replay(
+    events: Iterable[LoggedEvent | tuple], *, onto: dict[str, OrderSnapshot] | None = None
+) -> dict[str, OrderSnapshot]:
     """Rebuild every order from logged events.
 
     Pre-trade checks are not re-run: the logged outcome is authoritative, because
     credit and entitlements may have changed since.  Accepted messages are re-applied
     through the state machine; a refused :class:`NewOrder` is restored as a ``Rejected`` order.
 
+    :param onto: The orders as they stood before these events.  They are not changed.
     :raises ValueError: If an accepted message can no longer be applied, which means the log
         and the state machine disagree.
     """
-    orders: dict[str, OrderSnapshot] = {}
+    orders: dict[str, OrderSnapshot] = dict(onto or {})
     for event in events:
         message, accepted, reason, at = LoggedEvent(*event)
         current = orders.get(message.order_id)

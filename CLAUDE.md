@@ -197,6 +197,8 @@ hgraph_platform_tools/
 │   ├── db.py                           # Database access: SQLite path or postgresql:// URL
 │   ├── settings.py                     # TENANT_ID, DATABASE_URL -> where a store keeps its data
 │   ├── event_log.py                    # Append-only event log and replay
+│   ├── engine_inputs.py                # Records the credit, permissions, rates and settings decisions used
+│   ├── decision_replay.py              # Decides recorded messages again and compares (docs/decision-replay.md)
 │   ├── proposals.py                    # Orders drafted by an agent, awaiting a person's decision
 │   ├── products.py                     # Product list (PRODUCTS_FILE), units, lots, delivery periods (pure)
 │   ├── trades.py                       # Fills -> trade tickets -> booking pipeline input (pure)
@@ -213,7 +215,7 @@ hgraph_platform_tools/
 │   ├── customer_setup.py               # Compares it with the stores and applies the differences
 │   ├── backup.py                       # One-file backup and restore; a new table must be added to its _STORES
 │   ├── readiness.py                    # What would stop a deployment from trading (pure)
-│   └── commands.py                     # hgraph-tools customer / prices / backup
+│   └── commands.py                     # hgraph-tools customer / prices / backup / replay
 ├── hgraph_oap_adapter/                 # hg_oap domain objects <-> pipeline dicts and stores
 ├── hgraph_entitlements/                # Role-based access control
 ├── hgraph_notification/                # Email notifications
@@ -271,6 +273,9 @@ hgraph-tools prices set "Henry Hub" 4.05
 
 # Backing a deployment up (docs/backup.md)
 hgraph-tools backup create --to backups/ --keep 30
+
+# Would this version decide any recorded order differently? (docs/decision-replay.md)
+hgraph-tools replay
 
 # Static data
 hgraph-tools static-admin --init-db --db-path static_data.db

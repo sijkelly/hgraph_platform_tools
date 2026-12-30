@@ -9,9 +9,23 @@ type and feed the order book.
 
 import threading
 from dataclasses import dataclass
-from typing import Callable
+from datetime import datetime, timedelta, timezone
+from typing import Callable, Sequence
 
-from hgraph import REMOVE_IF_EXISTS, TS, TSB, TSD, compute_node, graph, push_queue, sink_node, stop_engine
+from hgraph import (
+    REMOVE_IF_EXISTS,
+    TS,
+    TSB,
+    TSD,
+    GraphConfiguration,
+    compute_node,
+    evaluate_graph,
+    generator,
+    graph,
+    push_queue,
+    sink_node,
+    stop_engine,
+)
 
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.model import (
@@ -22,17 +36,12 @@ from hgraph_oms.model import (
     OrderMessage,
     OrderResponse,
     OrderSnapshot,
+    PermissionUpdate,
 )
 from hgraph_oms.order_book import OrderBookOutput, order_book
 from hgraph_oms.trades import TradeTicket, tickets_from_responses
 
-__all__ = ("PermissionUpdate", "Ping", "Stop", "Envelope", "build_engine_graph")
-
-
-@dataclass(frozen=True, kw_only=True)
-class PermissionUpdate(OmsInput):
-    user_id: str
-    actions: frozenset[str]
+__all__ = ("Ping", "Stop", "Envelope", "build_engine_graph", "replay_through_graph")
 
 
 @dataclass(frozen=True)
@@ -52,6 +61,10 @@ class Envelope:
     """Single concrete type carried by the push queue; the payload is any :class:`OmsInput`."""
 
     payload: object
+
+
+# The inputs, other than order messages, that a decision depends on
+_KNOWLEDGE = (CreditPosition, CreditRemoved, PermissionUpdate, MarketRates)
 
 
 @compute_node
@@ -102,10 +115,16 @@ def _fill_tickets(responses: TS[tuple[OrderResponse, ...]]) -> TS[tuple[TradeTic
     return tickets if tickets else None
 
 
+def _wire_order_book(received, **settings):
+    """The part of the graph that decides, which is the same live and in a replay."""
+    return order_book(_messages(received), _credit(received), _permissions(received), _rates(received), **settings)
+
+
 def build_engine_graph(
     *,
     on_ready: Callable[[Callable[[Envelope], bool]], None],
     on_output: Callable[[dict[str, OrderSnapshot], tuple[OrderResponse, ...], tuple[TradeTicket, ...]], None],
+    on_inputs: Callable[[tuple[OmsInput, ...], datetime], None] = lambda values, at: None,
     enforce_entitlements: bool = False,
     allow_self_fill: bool = False,
     initial_orders: tuple[OrderSnapshot, ...] = (),
@@ -116,6 +135,8 @@ def build_engine_graph(
     :param on_ready: Called once at graph start with the thread-safe sender for the input queue.
     :param on_output: Called on the graph thread for every processed batch with the orders that
         changed, the responses, and the trade tickets of any fills in the batch.
+    :param on_inputs: Called on the graph thread with the credit, permissions and rates that arrived in a
+        cycle, and the cycle's time, which is the time any order message in it is stamped with.
     :param enforce_entitlements: Passed to :func:`~hgraph_oms.order_book.order_book`.
     :param allow_self_fill: Likewise.
     :param initial_orders: Orders the book starts with.
@@ -134,14 +155,18 @@ def build_engine_graph(
             changed = {k: v.value for k, v in out.orders.modified_items()} if out.orders.modified else {}
             on_output(changed, out.responses.value, tickets.value if tickets.modified else ())
 
+    @sink_node
+    def note_inputs(received: TS[tuple[Envelope, ...]]):
+        found = tuple(e.payload for e in received.value if isinstance(e.payload, _KNOWLEDGE))
+        if found:
+            on_inputs(found, received.last_modified_time.replace(tzinfo=timezone.utc))
+
     @graph
     def order_engine_graph():
         received = inputs()
-        book = order_book(
-            _messages(received),
-            _credit(received),
-            _permissions(received),
-            _rates(received),
+        note_inputs(received)
+        book = _wire_order_book(
+            received,
             enforce_entitlements=enforce_entitlements,
             allow_self_fill=allow_self_fill,
             initial_orders=initial_orders,
@@ -152,3 +177,36 @@ def build_engine_graph(
         stop_engine(_stop_requested(received))
 
     return order_engine_graph
+
+
+def replay_through_graph(batches: Sequence[tuple[datetime, tuple[OmsInput, ...]]], **settings) -> list[OrderResponse]:
+    """Run recorded inputs through the order book in simulation, at the times they first arrived.
+
+    :param batches: What arrived in each engine cycle and when (UTC), oldest first, each time only once.
+    :param settings: As for :func:`~hgraph_oms.order_book.order_book`.
+    :returns: The response to every order message, in order.
+    """
+    if not batches:
+        return []
+    cycles = [
+        (at.astimezone(timezone.utc).replace(tzinfo=None), tuple(Envelope(value) for value in values))
+        for at, values in batches
+    ]
+    answered: list[OrderResponse] = []
+
+    @generator
+    def recorded() -> TS[tuple[Envelope, ...]]:  # type: ignore[misc]  # hgraph gives the type of what it yields
+        yield from cycles
+
+    @sink_node
+    def collect(responses: TS[tuple[OrderResponse, ...]]):
+        answered.extend(responses.value)
+
+    @graph
+    def replay_graph():
+        collect(_wire_order_book(recorded(), **settings).responses)
+
+    # The end is not itself evaluated
+    end = cycles[-1][0] + timedelta(seconds=1)
+    evaluate_graph(replay_graph, GraphConfiguration(start_time=cycles[0][0], end_time=end))
+    return answered

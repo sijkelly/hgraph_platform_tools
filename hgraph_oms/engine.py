@@ -22,13 +22,16 @@ import threading
 import uuid
 from concurrent.futures import Future
 from dataclasses import replace
+from datetime import datetime
+from importlib.metadata import version
 from typing import Callable
 
 from hgraph import EvaluationMode, run_graph
 
 from hgraph_oms.credit_messages import CreditNotice, notices_from_events, notices_from_responses
-from hgraph_oms.engine_graph import Envelope, PermissionUpdate, Ping, Stop, build_engine_graph
+from hgraph_oms.engine_graph import Envelope, Ping, Stop, build_engine_graph
 from hgraph_oms.db import get_database
+from hgraph_oms.engine_inputs import EngineStarted, InputRecorder
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.event_log import append_events, init_event_log, read_events, replay
 from hgraph_oms.trades import TradeTicket, tickets_from_events
@@ -40,6 +43,7 @@ from hgraph_oms.model import (
     OrderMessage,
     OrderResponse,
     OrderSnapshot,
+    PermissionUpdate,
 )
 
 __all__ = ("OrderEngine",)
@@ -88,6 +92,7 @@ class OrderEngine:
         self._ready = threading.Event()
         self._thread: threading.Thread | None = None
         self._error: BaseException | None = None
+        self._recorder: InputRecorder | None = None
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -109,6 +114,16 @@ class OrderEngine:
             events = read_events(self._db)
             self._orders = replay(events)
             logger.info("Order engine recovered %d order(s) from %s", len(self._orders), self._db.description)
+            self._recorder = InputRecorder(
+                self._db,
+                EngineStarted(
+                    events=len(events),
+                    hgraph_version=version("hgraph"),
+                    enforce_entitlements=self.enforce_entitlements,
+                    allow_self_fill=self.allow_self_fill,
+                    credit_rules=self.credit_rules,
+                ),
+            )
             # Re-offer every logged fill so a trade logged but not handed on before a crash is not lost
             self._send_trades(tickets_from_events(events))
             self._send_notices(notices_from_events(events))
@@ -268,6 +283,15 @@ class OrderEngine:
             # As for trades: they are in the event log and will be re-offered on the next start
             logger.exception("Credit sink failed for %d notice(s)", len(notices))
 
+    def _on_inputs(self, values: tuple[OmsInput, ...], at: datetime) -> None:
+        """Runs on the graph thread. Orders must go on even if what they were checked against cannot be recorded."""
+        if self._recorder is None:
+            return
+        try:
+            self._recorder.record(values, at)
+        except Exception:
+            logger.exception("Engine inputs could not be recorded; a decision replay may show differences")
+
     def _on_output(
         self,
         changed: dict[str, OrderSnapshot],
@@ -299,6 +323,7 @@ class OrderEngine:
         return build_engine_graph(
             on_ready=self._on_ready,
             on_output=self._on_output,
+            on_inputs=self._on_inputs,
             enforce_entitlements=self.enforce_entitlements,
             allow_self_fill=self.allow_self_fill,
             initial_orders=tuple(self._orders.values()),
