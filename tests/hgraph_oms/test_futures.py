@@ -1,4 +1,4 @@
-"""Tests for exchange futures: what can be ordered, how they book, what OpenLink is sent, credit and position."""
+"""Tests for exchange futures: what can be ordered, how they book, what the ETRM is sent, credit and position."""
 
 import json
 from dataclasses import asdict, replace
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hgraph_oms.endur import endur_gaps, endur_request, load_endur_mapping, parse_endur_mapping
+from hgraph_oms.etrm import etrm_gaps, deal_request, load_etrm_mapping, parse_etrm_mapping
 from hgraph_oms.exposure import CreditRules, order_value
 from hgraph_oms.model import OrderFill, OrderSnapshot, OrderStatus
 from hgraph_oms.positions import desk_positions
@@ -16,7 +16,7 @@ from hgraph_oms.trades import AMEND, ticket_to_trade_data
 from hgraph_trade.hgraph_trade_booker.trade_mapper import map_trade_to_model
 from tests.hgraph_oms.test_trades import DETAILS, TICKET
 
-EXAMPLE = Path(__file__).parents[2] / "docs" / "endur-mapping.example.json"
+EXAMPLE = Path(__file__).parents[2] / "docs" / "etrm-mapping.example.json"
 FUTURE = ProductSpec(
     name="Henry Hub Future",
     pricing_instrument="future",
@@ -96,12 +96,12 @@ def test_a_future_books_as_a_future_in_lots(unit):
     }
 
 
-def test_openlink_is_sent_the_holding_instrument_month_and_lots():
-    request = endur_request(_message(replace(LOTS, version=2, trade_type=AMEND)), load_endur_mapping(str(EXAMPLE)))
+def test_the_etrm_is_sent_the_holding_instrument_month_and_lots():
+    request = deal_request(_message(replace(LOTS, version=2, trade_type=AMEND)), load_etrm_mapping(str(EXAMPLE)))
     assert (request["action"], request["version"], request["reference"]) == ("amend", 2, "ORD-1-F1")
     assert "template" not in request and "index" not in request
     wanted = {
-        "holdingInstrument": "NG FUTURE NYMEX",
+        "instrument": "NG FUTURE NYMEX",
         "contractMonth": "2027-01",
         "buySell": "Buy",
         "lots": 5,
@@ -110,16 +110,16 @@ def test_openlink_is_sent_the_holding_instrument_month_and_lots():
         "priceUnit": "MMBTU",
         "totalQuantity": 50_000.0,
         "totalQuantityUnit": "MMBTU",
-        "externalBusinessUnit": "ACME ENERGY BU",
+        "counterparty": "ACME ENERGY BU",
     }
     assert {name: request[name] for name in wanted} == wanted
 
 
 def test_a_future_that_is_not_mapped_is_never_guessed():
-    mapping = parse_endur_mapping({**json.loads(EXAMPLE.read_text()), "futures": {}})
+    mapping = parse_etrm_mapping({**json.loads(EXAMPLE.read_text()), "futures": {}})
     with pytest.raises(ValueError, match="no future 'NYMEX NG'"):
-        endur_request(_message(LOTS), mapping)
-    gaps = endur_gaps(mapping, counterparties=(), portfolios=(), products=PRODUCTS, traders=())
+        deal_request(_message(LOTS), mapping)
+    gaps = etrm_gaps(mapping, counterparties=(), portfolios=(), products=PRODUCTS, traders=())
     assert gaps == {"futures": ("ICE Endex TFM", "NYMEX NG")}
 
 

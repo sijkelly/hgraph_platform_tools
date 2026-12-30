@@ -16,7 +16,7 @@ Copy `.env.example` to `.env` and set at least:
 | `AUTH_MODE=oidc` and the `OIDC_*` settings | The customer's sign-in provider: see [Signing people in](sign-in.md). Without this, anyone who can reach the API can act as anyone |
 | `INTERNAL_PARTY_ID` | The symbol of the customer's own legal entity, as in step 2 |
 | `PRODUCTS_FILE` | What the desk trades (see "Products" in the README) |
-| `TRADE_KAFKA_TOPIC`, `TRADE_REPLY_KAFKA_TOPIC`, `KAFKA_BOOTSTRAP_SERVERS` | Where booked trades go, and where the ETRM answers. For Openlink Endur, see [Sending trades to Endur](endur.md) |
+| `TRADE_KAFKA_TOPIC`, `TRADE_REPLY_KAFKA_TOPIC`, `KAFKA_BOOTSTRAP_SERVERS` | Where booked trades go, and where the ETRM answers. For the ETRM, see [Sending trades to the ETRM](etrm.md) |
 | `CREDIT_LIMITS_FROM_FILE=true` | Only until the customer's credit system is connected (step 3) |
 
 ## 2. The customer file

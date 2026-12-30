@@ -1,6 +1,6 @@
 {
   "deal_status": "Validated",
-  "internal_business_unit": "OURCO TRADING BU",
+  "our_party": "OURCO TRADING BU",
   "counterparties": {
     "ACME": "ACME ENERGY BU"
   },
@@ -28,7 +28,7 @@
   "traders": {
     "trader1": "TRADER ONE"
   },
-  "info_fields": {
+  "extra_fields": {
     "OMS Trade ID": "tradeId",
     "OMS Version": "version",
     "OMS Book": "book"

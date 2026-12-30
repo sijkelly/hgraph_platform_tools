@@ -1,10 +1,10 @@
 """
-Stands in for the customer's Endur side, to try the connector without an Endur system.
+Stands in for the customer's ETRM side, to try the connector without an ETRM.
 
-It keeps the rules in ``docs/endur.md`` and nothing more: it is not Endur, does not check names against any
+It keeps the rules in ``docs/etrm.md`` and nothing more: it is not the ETRM, does not check names against any
 reference data, and forgets every deal when it stops.
 
-    python scripts/endur_stand_in.py --port 8095
+    python scripts/etrm_stand_in.py --port 8095
 """
 
 import argparse
@@ -13,12 +13,12 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-__all__ = ("EndurStandIn", "serve")
+__all__ = ("EtrmStandIn", "serve")
 
 _FIRST_DEAL = 100001
 
 
-class EndurStandIn:
+class EtrmStandIn:
     """The deals booked so far, by reference."""
 
     def __init__(self) -> None:
@@ -52,9 +52,9 @@ class EndurStandIn:
         return 200, {"dealNumber": deal["dealNumber"]}
 
 
-def serve(port: int, token: str = "") -> tuple[ThreadingHTTPServer, EndurStandIn]:
+def serve(port: int, token: str = "") -> tuple[ThreadingHTTPServer, EtrmStandIn]:
     """Return a server on this machine, not yet running, and the deals behind it. Port 0 picks a free one."""
-    stand_in = EndurStandIn()
+    stand_in = EtrmStandIn()
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -86,7 +86,7 @@ def serve(port: int, token: str = "") -> tuple[ThreadingHTTPServer, EndurStandIn
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Stand in for the Endur side of the connector")
+    parser = argparse.ArgumentParser(description="Stand in for the ETRM side of the connector")
     parser.add_argument("--port", type=int, default=8095)
     parser.add_argument("--token", default="", help="Refuse requests without this bearer token")
     args = parser.parse_args()

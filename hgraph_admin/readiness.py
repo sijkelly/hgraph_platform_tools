@@ -13,7 +13,7 @@ from hg_oap.credit.credit_limit import CreditLimit
 
 from hgraph_api.services.order_engine import governing_limit, in_force
 from hgraph_entitlements import get_allowed_actions
-from hgraph_oms.endur import EndurMapping, endur_gaps
+from hgraph_oms.etrm import EtrmMapping, etrm_gaps
 from hgraph_oms.exposure import CreditRules, convert
 from hgraph_oms.pre_trade import OVERRIDE_ACTIONS
 from hgraph_oms.products import find_product
@@ -33,7 +33,7 @@ class DeploymentState:
     :param reported: Counterparties the credit system has reported utilisation for.
     :param rules: The credit rules in force, including prices set while running.
     :param portfolios: Symbols of the portfolios.
-    :param endur: The Endur names in use, if trades are sent to Endur.
+    :param etrm: The names in use, if trades are sent as deal requests.
     :param internal_party: Our own legal entity on trades (``INTERNAL_PARTY_ID``).
     """
 
@@ -50,7 +50,7 @@ class DeploymentState:
     delivers_trades: bool = False
     confirms_trades: bool = False
     portfolios: frozenset[str] = frozenset()
-    endur: EndurMapping | None = None
+    etrm: EtrmMapping | None = None
     limits_from_file: bool = False
 
 
@@ -128,18 +128,18 @@ def _unpriced(state: DeploymentState) -> list[str]:
     return [f"Market orders will be refused for these, as they have no reference price: {', '.join(missing)}"]
 
 
-def _endur(state: DeploymentState) -> list[str]:
-    if state.endur is None:
+def _etrm(state: DeploymentState) -> list[str]:
+    if state.etrm is None:
         return []
-    gaps = endur_gaps(
-        state.endur,
+    gaps = etrm_gaps(
+        state.etrm,
         counterparties={limit.counterparty_symbol for limit in state.limits},
         portfolios=state.portfolios,
         products=state.rules.products,
         traders={user for user, role in state.users.items() if "place_order" in get_allowed_actions(role)},
     )
     return [
-        f"Trades with these {kind} will not reach Endur, as ENDUR_MAPPING_FILE does not name them: {', '.join(names)}"
+        f"Trades with these {kind} will not reach the ETRM, as ETRM_MAPPING_FILE does not name them: {', '.join(names)}"
         for kind, names in gaps.items()
     ]
 
@@ -161,12 +161,10 @@ def assess(state: DeploymentState, today: date) -> Readiness:
     elif state.internal_party not in state.entities:
         warnings.append(f"INTERNAL_PARTY_ID is '{state.internal_party}', which is not one of the legal entities")
     if not state.delivers_trades:
-        warnings.append(
-            "Booked trades stay on this server: set ENDUR_URL or TRADE_KAFKA_TOPIC to send them to the ETRM"
-        )
+        warnings.append("Booked trades stay on this server: set ETRM_URL or TRADE_KAFKA_TOPIC to send them to the ETRM")
     elif not state.confirms_trades:
         warnings.append(
             "The ETRM has no way to say it refused a trade: set TRADE_REPLY_KAFKA_TOPIC to where it answers"
         )
-    warnings += _endur(state)
+    warnings += _etrm(state)
     return Readiness(blockers=tuple(people_blockers + credit_blockers), warnings=tuple(warnings))

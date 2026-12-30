@@ -40,7 +40,9 @@ The project consumes hgraph as a dependency and follows its coding conventions.
 12. **Nothing per order may get slower as orders build up.** Work done for each message must not go through every
     order held; keep an index or a running figure instead, and test it against the simple full calculation.
 13. **A mistake made twice gets a test, not a reminder.** ``tests/test_project_rules.py`` checks principles 4, 6, 7,
-    9 and the way databases are opened. Its lists of existing exceptions may only get shorter.
+    9, 14 and the way databases are opened. Its lists of existing exceptions may only get shorter.
+14. **No ETRM is hard-wired.** A customer may use any of them, so code, settings, messages and API say "ETRM". One may
+    only be named in ``docs/``, and OpenLink is called that, not by its product name.
 
 Before changing hgraph nodes or the engine's wiring, read ``.claude/skills/hgraph-nodes/SKILL.md``.
 
@@ -208,8 +210,8 @@ hgraph_platform_tools/
 │   ├── credit_messages.py              # Overrides and limit extensions, as messages for credit
 │   ├── delivery.py                     # Sends booked trades and credit messages, with retry
 │   ├── trade_replies.py                # The ETRM's answers: booked with a deal number, or refused
-│   ├── endur.py                        # Trade message -> Endur deal request, in the customer's names (docs/endur.md)
-│   ├── endur_sender.py                 # Sends deal requests over HTTP or Kafka
+│   ├── etrm.py                        # Trade message -> deal request, in the customer's names (docs/etrm.md)
+│   ├── etrm_sender.py                 # Sends deal requests over HTTP or Kafka
 │   ├── market_rates.py                 # Reference prices and FX rates set while running
 │   ├── settings_log.py                 # Who changed a price, rate or role on screen
 │   ├── engine_graph.py                 # hgraph wiring for the real-time engine
@@ -228,7 +230,7 @@ hgraph_platform_tools/
 ├── monitoring/                         # Example Prometheus settings and alerts
 ├── compose.demo.yaml, scripts/demo/    # Scripted demo (scripts/demo/run.sh; see its README)
 ├── scripts/seed_demo_data.py           # Demo data for the API
-├── scripts/endur_stand_in.py           # Stands in for the Endur side, for tests and trying the connector
+├── scripts/etrm_stand_in.py           # Stands in for the ETRM side, for tests and trying the connector
 ├── scripts/eval_order_parser.py        # Order parser evaluation (cases in evals/order_parser/)
 │
 └── tests/                              # pytest suite (mirrors source layout)

@@ -1,4 +1,4 @@
-"""Tests for peak and off-peak power: its hours, value, position, booking and OpenLink request."""
+"""Tests for peak and off-peak power: its hours, value, position, booking and the ETRM request."""
 
 import json
 from dataclasses import replace
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from hgraph_oms.endur import endur_gaps, endur_request, load_endur_mapping, parse_endur_mapping
+from hgraph_oms.etrm import etrm_gaps, deal_request, load_etrm_mapping, parse_etrm_mapping
 from hgraph_oms.model import OrderFill, OrderSnapshot, OrderStatus
 from hgraph_oms.positions import desk_positions
 from hgraph_oms.power_hours import delivery_hours, nerc_holidays, parse_peak_hours
@@ -16,7 +16,7 @@ from hgraph_oms.trades import ticket_to_trade_data
 from hgraph_trade.hgraph_trade_booker.trade_mapper import map_trade_to_model
 from tests.hgraph_oms.test_trades import DETAILS, TICKET
 
-EXAMPLE = Path(__file__).parents[2] / "docs" / "endur-mapping.example.json"
+EXAMPLE = Path(__file__).parents[2] / "docs" / "etrm-mapping.example.json"
 BASE = find_product("PJM West")
 PEAK = replace(
     BASE,
@@ -89,10 +89,10 @@ def test_peak_hours_that_make_no_sense_are_refused(text):
     assert parse_peak_hours("00:00-24:00") == (0, 24)
 
 
-def test_a_missing_openlink_name_is_listed_before_a_trade_finds_it():
+def test_a_missing_etrm_name_is_listed_before_a_trade_finds_it():
     mapping = json.loads(EXAMPLE.read_text())
     del mapping["products"][f"{BASE.commodity_reference}/off-peak"]
-    gaps = endur_gaps(parse_endur_mapping(mapping), counterparties=(), portfolios=(), products=PRODUCTS, traders=())
+    gaps = etrm_gaps(parse_etrm_mapping(mapping), counterparties=(), portfolios=(), products=PRODUCTS, traders=())
     assert gaps == {"products": (f"{BASE.commodity_reference}/off-peak",)}
 
 
@@ -105,7 +105,7 @@ def test_a_quantity_a_day_is_not_offered_or_accepted():
 @pytest.mark.parametrize(
     "instrument,load,hours", [("PJM West Peak", "Peak", 320), ("PJM West Off-Peak", "OffPeak", 424)]
 )
-def test_the_trade_and_openlink_say_which_hours(instrument, load, hours):
+def test_the_trade_and_etrm_say_which_hours(instrument, load, hours):
     message = _message(instrument)
     swap = message["tradeEconomics"]["commoditySwap"]
     periods = {
@@ -117,7 +117,7 @@ def test_the_trade_and_openlink_say_which_hours(instrument, load, hours):
     assert swap["settlementPeriods"] == periods
     assert swap["fixedLeg"]["totalNotionalQuantity"] == 50 * hours
 
-    request = endur_request(message, load_endur_mapping(str(EXAMPLE)))
+    request = deal_request(message, load_etrm_mapping(str(EXAMPLE)))
     assert request["settlementPeriods"] == periods
     assert request["template"] == f"OMS POWER {'PEAK' if load == 'Peak' else 'OFF-PEAK'} SWAP"
     assert (request["quantity"], request["quantityFrequency"], request["totalQuantity"]) == (50, "PerHour", 50 * hours)
@@ -126,14 +126,14 @@ def test_the_trade_and_openlink_say_which_hours(instrument, load, hours):
 def test_round_the_clock_power_is_sent_as_before():
     message = _message("PJM West")
     assert "settlementPeriods" not in message["tradeEconomics"]["commoditySwap"]
-    assert "settlementPeriods" not in endur_request(message, load_endur_mapping(str(EXAMPLE)))
+    assert "settlementPeriods" not in deal_request(message, load_etrm_mapping(str(EXAMPLE)))
 
 
 def test_peak_is_never_booked_on_the_round_the_clock_template():
     mapping = json.loads(EXAMPLE.read_text())
     mapping["products"] = {k: v for k, v in mapping["products"].items() if "/" not in k}
     with pytest.raises(ValueError, match="no product 'ELECTRICITY-PJM-WESTERN HUB-REAL TIME/peak'"):
-        endur_request(_message("PJM West Peak"), parse_endur_mapping(mapping))
+        deal_request(_message("PJM West Peak"), parse_etrm_mapping(mapping))
 
 
 def test_a_total_is_spread_over_the_hours_it_is_delivered_in():
