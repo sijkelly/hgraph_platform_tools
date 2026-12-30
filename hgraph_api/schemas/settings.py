@@ -57,6 +57,7 @@ class RulesResponse(BaseModel):
     :param self_fill_allowed: Whether one person may enter and fill the same order.
     :param trade_correct_allowed: Whether a trade the ETRM has can be corrected here, not only in the ETRM.
     :param trade_cancel_allowed: Likewise for cancelling one.
+    :param trade_resend_allowed: Whether a trade the ETRM refused can be sent to it again from here.
     :param entitlements_enforced: Whether people are held to their roles.
     :param ai_reading: Whether an AI model is set up to read orders the fixed rules cannot.
     """
@@ -67,6 +68,7 @@ class RulesResponse(BaseModel):
     self_fill_allowed: bool
     trade_correct_allowed: bool
     trade_cancel_allowed: bool
+    trade_resend_allowed: bool
     entitlements_enforced: bool
     ai_reading: bool
 

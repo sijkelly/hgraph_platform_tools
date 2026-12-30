@@ -381,6 +381,9 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   `hgraph_entitlements/example_code.py`. For a customer who only makes such changes in the ETRM, set
   `TRADE_CORRECT_ALLOWED=false`, `TRADE_CANCEL_ALLOWED=false` or both. Whoever entered or amended the order cannot do it, unless
   `ORDER_ALLOW_SELF_FILL=true`. An AI agent never can.
+- **Sending a refused trade again** — Needs `resend_trade`, which the Production Support and Middle Office roles and
+  `Super User` have, and `TRADE_RESEND_ALLOWED=true`. It also lets them see the trades, but no orders. See
+  [docs/etrm.md](docs/etrm.md#sending-a-refused-trade-again).
 - **Fill price** — A fill above a Buy order's limit, or below a Sell order's, is refused. If the desk did agree
   to it, amend the order's price first; someone else then records the fill.
 - **On by default** — `API_ENFORCE_ENTITLEMENTS=false` switches role checks off for development. The rules for

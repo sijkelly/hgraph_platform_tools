@@ -130,6 +130,7 @@ def get_settings(request: Request) -> SettingsResponse:
             self_fill_allowed=state.allow_self_fill,
             trade_correct_allowed=state.trade_correct_allowed,
             trade_cancel_allowed=state.trade_cancel_allowed,
+            trade_resend_allowed=state.trade_resend_allowed,
             entitlements_enforced=state.enforce_entitlements,
             ai_reading=_ai_is_set_up(),
         ),

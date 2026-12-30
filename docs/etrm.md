@@ -226,7 +226,7 @@ One JSON message on `TRADE_REPLY_KAFKA_TOPIC` for every request, once the ETRM h
 | What happens | What this platform does |
 |---|---|
 | `acknowledged` | Keeps the deal number (`deal_number`) and shows the trade as `Acknowledged` |
-| `rejected` | Shows it as `Rejected` with the reason (`reply_detail`) and raises an alert. It is not sent again |
+| `rejected` | Shows it as `Rejected` with the reason (`reply_detail`) and raises an alert. It is not sent again unless someone asks for that |
 | No answer in five minutes | Raises an alert. The trade may or may not be booked |
 | `rejected`, then `acknowledged` | Counts as booked: someone put it right and processed it again |
 | `acknowledged`, then `rejected` | Still counts as booked: only a repeat can have been refused |
@@ -238,6 +238,28 @@ request again and answer again. If it should not be booked at all, cancel it her
 cancellation as well settles it.
 
 Each customer needs their own topics.
+
+### Sending a refused trade again
+
+Where the ETRM side keeps no copy it can process again, `TRADE_RESEND_ALLOWED=true` lets support send one from here:
+
+```bash
+curl -X POST http://localhost:8000/api/v1/trades/ORD-1A2B3C4D-F1/resend -H "X-User-Id: support1" \
+    -H "Content-Type: application/json" -d '{"reason": "Template added", "not_in_etrm": true}'
+```
+
+It needs `resend_trade`, which the Production Support and Middle Office roles have. So that it cannot book a deal twice:
+
+- **It keeps its `reference` and `version`.** This rests on rule 2 above: if the ETRM side has booked it since, it must
+  change nothing and answer with the deal number. **Test that before switching this on**: process a refused request
+  there, then send it again from here, and check there is one deal.
+- Only a trade the ETRM refused is sent. One it has booked, or has not answered for, is not.
+- Asking twice sends it once. It cannot be asked for again until the ETRM has refused it again.
+- `not_in_etrm` is the person's word that nobody has booked it there by hand, without our reference. Nothing here can
+  check that.
+
+If a correction was refused as well, both go, in order. `GET /api/v1/trades/{trade_id}/resends` says who asked, when and
+why. This is for answers over Kafka. Over HTTP a refused trade is already tried again by itself.
 
 ## The firm's position
 
@@ -308,5 +330,4 @@ curl http://127.0.0.1:8095/    # the deals it holds
 - An option's premium has no payment date, and its exercise or expiry is not followed here.
 - Over HTTP, a trade the ETRM refuses cannot be dropped by cancelling it here, because its cancellation waits behind
   it. Put right what the ETRM refused, and both go through. Over Kafka it can.
-- A refused trade cannot be sent again from here: the ETRM side processes its own copy again.
 - Nothing compares deals in the ETRM with trades here afterwards.

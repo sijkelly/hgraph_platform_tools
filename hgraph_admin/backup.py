@@ -107,7 +107,11 @@ _STORES = (
     _Store(PRICE_REQUESTS_DB, ("price_requests",), PriceRequestStore),
     _Store(CREDIT_MESSAGES_DB, ("credit_messages",), lambda target: CreditMessageStore(target, CreditRules())),
     _Store(FIRM_POSITION_DB, ("firm_position", "firm_limits"), _create_firm_stores),
-    _Store(TRADE_BOOKINGS_DB, ("trade_versions", "trade_version_deliveries", "trade_version_replies"), init_booking_db),
+    _Store(
+        TRADE_BOOKINGS_DB,
+        ("trade_versions", "trade_version_deliveries", "trade_version_replies", "trade_version_resends"),
+        init_booking_db,
+    ),
     _Store(ORDER_EVENTS_DB, ("order_events", "engine_inputs"), _create_order_log),
 )
 TABLES = tuple(table for store in _STORES for table in store.tables)
