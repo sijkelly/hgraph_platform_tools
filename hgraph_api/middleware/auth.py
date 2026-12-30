@@ -49,6 +49,7 @@ _STATUS = frozenset({"view_data", "view_system_status"})
 _MANAGE = frozenset({"manage_settings"})
 _ENTER = frozenset({"place_order"})
 _EXECUTE = frozenset({"execute_trade"})
+_PROFIT = _EXECUTE | {"view_financials"}
 _CORRECT = frozenset({"correct_trade"})
 _ENTER_OR_EXECUTE = _ENTER | _EXECUTE
 _DRAFT = frozenset({"place_order", "propose_order"})
@@ -76,7 +77,7 @@ _WRITE_RULES = tuple(
         ("POST", r"/api/v1/price-requests/[^/]+/(ask-again|order|withdraw)", _ENTER),
         ("POST", r"/api/v1/price-requests/[^/]+/(quote|decline)", _EXECUTE),
         ("POST", r"/api/v1/overrides/[^/]+/request-extension", _ENTER),
-        ("POST", r"/api/v1/settings/(prices|fx-rates|people)", _MANAGE),
+        ("POST", r"/api/v1/settings/(prices|month-prices|fx-rates|people)", _MANAGE),
         # The engine always checks these, against the approvals this deployment needs
         ("POST", r"/api/v1/overrides/[^/]+/(approve|decline)(-extension)?", _NOTHING),
     )
@@ -93,6 +94,8 @@ def _required_actions(method: str, path: str) -> frozenset[str] | None:
             return _STATUS
         if path.rstrip("/") in ("/api/v1/settings/people", "/api/v1/settings/changes"):
             return _MANAGE
+        if path.rstrip("/") == "/api/v1/positions/profit":
+            return _PROFIT
         return _NOTHING if path.startswith(_ANY_USER_PREFIXES) else _VIEW
     for rule_method, pattern, actions in _WRITE_RULES:
         if method == rule_method and pattern.fullmatch(path):

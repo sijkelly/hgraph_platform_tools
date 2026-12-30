@@ -203,3 +203,51 @@ def test_a_trader_does_not_see_the_changes(make_client):
 def test_the_rules_cannot_be_changed(make_client, users, method):
     users(admin="Super User")
     assert make_client().request(method, "/api/v1/settings", headers=ADMIN).status_code == 403
+
+
+def test_a_price_for_one_month_is_set_and_taken_away(admin_client):
+    for month, value in (("January 2090", 4.0), ("2090-01", 4.5)):
+        response = admin_client.post(
+            "/api/v1/settings/month-prices", json={"name": "HH", "month": month, "value": value}
+        )
+        assert response.status_code == 200, response.text
+    (price,) = response.json()["month_prices"]
+    assert price.pop("updated_at")
+    assert price == {
+        "name": "Henry Hub Natural Gas",
+        "month": "2090-01",
+        "value": 4.5,
+        "unit": "USD per MMBtu",
+        "set_by": "admin",
+    }
+    # The price the credit check uses is another one
+    assert _by_name(response.json()["reference_prices"])["Henry Hub Natural Gas"]["value"] is None
+
+    for _ in range(2):  # the second time there is nothing to take away, and nothing to record
+        response = admin_client.post(
+            "/api/v1/settings/month-prices", json={"name": "HH", "month": "2090-01", "value": None}
+        )
+        assert response.json()["month_prices"] == []
+    name = "Henry Hub Natural Gas 2090-01"
+    assert _changes(admin_client) == [
+        ("month price", name, "4.5", "", "admin"),
+        ("month price", name, "4", "4.5", "admin"),
+        ("month price", name, "", "4", "admin"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "name,month,value", [("HH", "Q1 2090", 4), ("HH", "soon", 4), ("Coal", "2090-01", 4), ("HH", "2090-01", 0)]
+)
+def test_a_month_price_that_makes_no_sense_is_refused(admin_client, name, month, value):
+    response = admin_client.post("/api/v1/settings/month-prices", json={"name": name, "month": month, "value": value})
+    assert response.status_code == 400
+    assert _changes(admin_client) == []
+
+
+@pytest.mark.parametrize("user", ["trader1", "ai-agent"])
+def test_only_an_administrator_sets_a_month_price(make_client, user):
+    body = {"name": "HH", "month": "2090-01", "value": 4}
+    assert (
+        make_client().post("/api/v1/settings/month-prices", json=body, headers={"X-User-Id": user}).status_code == 403
+    )

@@ -6,6 +6,9 @@ the credit limit's at an exchange rate.  Both can be given in the settings, whic
 are read when the API starts; a value stored here is used in place of the setting
 from the next order on.  Each records who set it and when, because an old price
 understates or overstates what an order takes from a credit limit.
+
+A product can also have a price for one delivery month.  Those only value the desk's trades
+(:mod:`hgraph_oms.profit`): the credit check keeps to the product's one reference price.
 """
 
 import math
@@ -16,9 +19,10 @@ from datetime import datetime, timezone
 from hgraph_oms.db import Database, get_database
 from hgraph_oms.model import MarketRates
 
-__all__ = ("PRICE", "FX", "MarketRate", "MarketRateStore", "currency_pair")
+__all__ = ("PRICE", "MONTH_PRICE", "FX", "MarketRate", "MarketRateStore", "currency_pair", "month_price_name")
 
 PRICE = "price"
+MONTH_PRICE = "month price"
 FX = "fx"
 
 _PAIR = re.compile(r"^([A-Za-z]{3})/([A-Za-z]{3})$")
@@ -39,8 +43,9 @@ CREATE TABLE IF NOT EXISTS market_rates (
 class MarketRate:
     """One stored value.
 
-    :param kind: ``PRICE`` or ``FX``.
-    :param name: The product's name, or a currency pair such as ``EUR/USD``.
+    :param kind: ``PRICE``, ``MONTH_PRICE`` or ``FX``.
+    :param name: The product's name, that and a month (:func:`month_price_name`), or a currency pair such as
+        ``EUR/USD``.
     """
 
     kind: str
@@ -48,6 +53,14 @@ class MarketRate:
     value: float
     set_by: str = ""
     updated_at: str = ""
+
+
+def month_price_name(product: str, month: str) -> str:
+    """Return what the price for a delivery month is stored under.
+
+    :param month: Such as ``2027-01``.
+    """
+    return f"{product} {month}"
 
 
 def currency_pair(text: str) -> str:
@@ -85,7 +98,7 @@ class MarketRateStore:
                 # The rate works both ways, so keeping EUR/USD and USD/EUR would let them disagree
                 base, _, quote = name.partition("/")
                 tx.execute("DELETE FROM market_rates WHERE kind = ? AND name = ?", (FX, f"{quote}/{base}"))
-            elif kind != PRICE:
+            elif kind not in (PRICE, MONTH_PRICE):
                 raise ValueError(f"unknown kind of rate '{kind}'")
             tx.execute(
                 "INSERT INTO market_rates (kind, name, value, set_by, updated_at) VALUES (?, ?, ?, ?, ?) "

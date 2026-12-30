@@ -62,6 +62,12 @@ notification pipelines for commodity and financial trade processing.
   booked or not, but knows nothing of trades entered straight into the ETRM. A quarter or year is split into its
   months; a total volume is spread evenly over the days. The current month counts in full, and past months are left
   out. Trades that cannot be counted are listed in `uncounted` with the reason.
+- **Profit and loss** — `GET /api/v1/positions/profit` gives what the desk has made or lost in each product and
+  delivery month, in the product's currency: each trade made here against the price now. That is the price set for the
+  month, or else the product's reference price, and `price_set_at` says how old it is. It counts the same trades and
+  months as the desk position, so a month's profit goes once the month is over. Options, trades priced against an
+  index, and products with no price are not valued, and are listed or left empty. Nothing is discounted, and there are
+  no fees. It needs `execute_trade` or `view_financials`.
 - **Position against limits** — `GET /api/v1/positions/limits` gives, for each exchange contract with a position limit,
   the lots held in each month and in all, the most that could be if open orders fill, and the limit. The sums are those
   of the check on orders. It is the whole firm's position where the ETRM reports it, and `whole_firm` says which.
@@ -309,6 +315,8 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   each and when, and the rules in force. Any role that can read may ask.
 - **People** — `GET /api/v1/settings/people` lists who has which role. It needs `manage_settings`, which only
   `Super User` has.
+- **Prices by month** — `POST /api/v1/settings/month-prices` sets a product's price for one delivery month, or takes
+  it away with an empty `value`. It only values the desk's trades: credit keeps to the product's reference price.
 - **Changing them** — With `manage_settings`, `POST /api/v1/settings/prices`, `/fx-rates` and `/people` set a
   reference price, an exchange rate or someone's role, from the next order on. Nobody can change their own role,
   and an AI agent's cannot be changed here. `GET /api/v1/settings/changes` says who changed what, from what and

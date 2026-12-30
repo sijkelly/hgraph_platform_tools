@@ -7,10 +7,13 @@ from pydantic import BaseModel, ConfigDict
 __all__ = (
     "ContractUseResponse",
     "LimitUseResponse",
+    "MonthProfitResponse",
+    "NotValuedResponse",
     "OptionPositionResponse",
     "PositionLimitsResponse",
     "PositionResponse",
     "PositionsResponse",
+    "ProfitResponse",
     "UncountedTradeResponse",
 )
 
@@ -101,3 +104,37 @@ class PositionLimitsResponse(BaseModel):
     limits_as_of: datetime | None
     missing: str
     contracts: list[ContractUseResponse]
+
+
+class MonthProfitResponse(BaseModel):
+    """What the desk's trades in one product for one delivery month have made.
+
+    :param price: The price they are compared with, or ``None`` if there is none.
+    :param is_month_price: Whether that is the month's own price, not the product's reference price.
+    :param price_set_at: When it was set while running, or ``None`` if it comes from the deployment's settings.
+    :param profit: Below zero for a loss, in ``currency``; ``None`` without a price.
+    """
+
+    instrument: str
+    month: str
+    currency: str
+    price: float | None
+    is_month_price: bool
+    price_set_at: datetime | None
+    profit: float | None
+
+
+class NotValuedResponse(BaseModel):
+    """A product with trades that are not in the profit at all, and why."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    instrument: str
+    reason: str
+
+
+class ProfitResponse(BaseModel):
+    """What the desk has made or lost, on trades made on this platform only."""
+
+    months: list[MonthProfitResponse]
+    not_valued: list[NotValuedResponse]

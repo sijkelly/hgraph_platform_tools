@@ -5,6 +5,8 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 __all__ = (
+    "MonthPriceRequest",
+    "MonthPriceResponse",
     "PersonResponse",
     "RateRequest",
     "RateResponse",
@@ -32,6 +34,20 @@ class RateResponse(BaseModel):
     updated_at: str = ""
 
 
+class MonthPriceResponse(BaseModel):
+    """The price of a product for one delivery month, used to value the desk's trades and nothing else.
+
+    :param month: Such as ``2027-01``.
+    """
+
+    name: str
+    month: str
+    value: float
+    unit: str
+    set_by: str
+    updated_at: str
+
+
 class RulesResponse(BaseModel):
     """What the platform does by itself.
 
@@ -57,6 +73,7 @@ class RulesResponse(BaseModel):
 
 class SettingsResponse(BaseModel):
     reference_prices: list[RateResponse]
+    month_prices: list[MonthPriceResponse]
     fx_rates: list[RateResponse]
     rules: RulesResponse
 
@@ -72,6 +89,15 @@ class RateRequest(BaseModel):
 
     name: str = Field(min_length=1, max_length=200)
     value: float
+
+
+class MonthPriceRequest(BaseModel):
+    """:param month: A delivery month, such as ``2027-01`` or ``January 2027``.
+    :param value: ``None`` to take the month's price away, so that the product's reference price is used."""
+
+    name: str = Field(min_length=1, max_length=200)
+    month: str = Field(min_length=1, max_length=50)
+    value: float | None
 
 
 class RoleRequest(BaseModel):

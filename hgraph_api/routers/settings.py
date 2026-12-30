@@ -9,6 +9,8 @@ from dataclasses import asdict
 from fastapi import APIRouter, HTTPException, Request
 
 from hgraph_api.schemas.settings import (
+    MonthPriceRequest,
+    MonthPriceResponse,
     PersonResponse,
     RateRequest,
     RateResponse,
@@ -19,27 +21,23 @@ from hgraph_api.schemas.settings import (
 )
 from hgraph_api.services.language_model import ModelUnavailableError, configured_model
 from hgraph_api.services.order_engine import (
-    MARKET_RATES_DB,
     SETTINGS_LOG_DB,
     credit_rules_in_use,
     format_number,
+    market_rate_store,
     order_db_target,
 )
 from hgraph_entitlements import STATIC_ROLES, get_db_connection, get_user_role, initialize_db, update_user_role
 from hgraph_entitlements.checker import get_allowed_actions
 from hgraph_entitlements.example_code import list_user_roles, remove_user
 from hgraph_oms.exposure import CreditRules, reference_price
-from hgraph_oms.market_rates import FX, PRICE, MarketRate, MarketRateStore, currency_pair
-from hgraph_oms.products import find_product
+from hgraph_oms.market_rates import FX, MONTH_PRICE, PRICE, MarketRate, currency_pair, month_price_name
+from hgraph_oms.products import ProductSpec, find_product, months_in
 from hgraph_oms.settings_log import SettingChange, SettingsLog
 
 __all__ = ("router",)
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
-
-
-def _rate_store(request: Request) -> MarketRateStore:
-    return MarketRateStore(order_db_target(request.app, request.app.state.db_dir, MARKET_RATES_DB))
 
 
 def _settings_log(request: Request) -> SettingsLog:
@@ -71,6 +69,31 @@ def _prices_by_product(stored: list[MarketRate], rules: CreditRules) -> dict[str
     return found
 
 
+def _price_unit(product: ProductSpec) -> str:
+    return f"{product.currency} per {product.price_unit}"
+
+
+def _month_prices(stored: list[MarketRate], rules: CreditRules) -> list[MonthPriceResponse]:
+    """Return the prices for a delivery month, by product and month, leaving out products no longer in the list."""
+    by_product: dict[str, list[tuple[str, MarketRate]]] = {}
+    for rate in stored:
+        if rate.kind == MONTH_PRICE:
+            name, _, month = rate.name.rpartition(" ")
+            by_product.setdefault(name, []).append((month, rate))
+    return [
+        MonthPriceResponse(
+            name=product.name,
+            month=month,
+            value=rate.value,
+            unit=_price_unit(product),
+            set_by=rate.set_by,
+            updated_at=rate.updated_at,
+        )
+        for product in rules.products
+        for month, rate in by_product.get(product.name, ())
+    ]
+
+
 def _ai_is_set_up() -> bool:
     try:
         configured_model()
@@ -83,7 +106,7 @@ def _ai_is_set_up() -> bool:
 def get_settings(request: Request) -> SettingsResponse:
     """Return the prices and rates orders are valued with, and the rules in force."""
     state = request.app.state
-    store = _rate_store(request)
+    store = market_rate_store(request.app)
     rules = credit_rules_in_use(request.app)
     stored = store.all()
     prices = _prices_by_product(stored, rules)
@@ -94,10 +117,11 @@ def get_settings(request: Request) -> SettingsResponse:
                 product.name,
                 reference_price(product.name, rules),
                 prices.get(product.name),
-                f"{product.currency} per {product.price_unit}",
+                _price_unit(product),
             )
             for product in rules.products
         ],
+        month_prices=_month_prices(stored, rules),
         fx_rates=[_in_use(pair, value, rates.get(pair)) for pair, value in rules.fx_rates],
         rules=RulesResponse(
             override_approvals=list(rules.override_approvals),
@@ -140,7 +164,7 @@ def _set_rate(request: Request, kind: str, setting: str, name: str, old: float |
     )
     try:
         with _settings_log(request).recording(change):
-            _rate_store(request).set(kind, name, value, set_by=user_id)
+            market_rate_store(request.app).set(kind, name, value, set_by=user_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -154,6 +178,37 @@ def set_reference_price(body: RateRequest, request: Request) -> SettingsResponse
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     _set_rate(request, PRICE, "reference price", product.name, reference_price(product.name, rules), body.value)
+    return get_settings(request)
+
+
+@router.post("/month-prices", response_model=SettingsResponse)
+def set_month_price(body: MonthPriceRequest, request: Request) -> SettingsResponse:
+    """Set or take away a product's price for one delivery month. Needs ``manage_settings``.
+
+    It values the desk's trades (``GET /positions/profit``).  The credit check does not use it.
+    """
+    try:
+        product = find_product(body.name, credit_rules_in_use(request.app).products)
+        months = months_in(body.month)
+        if len(months) != 1:
+            raise ValueError(f"'{body.month}' is not a single month")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    name = month_price_name(product.name, months[0])
+    store = market_rate_store(request.app)
+    old = next((rate.value for rate in store.all() if (rate.kind, rate.name) == (MONTH_PRICE, name)), None)
+    if body.value is not None:
+        _set_rate(request, MONTH_PRICE, MONTH_PRICE, name, old, body.value)
+    elif old is not None:
+        change = SettingChange(
+            setting=MONTH_PRICE,
+            name=name,
+            old_value=format_number(old),
+            new_value="",
+            changed_by=request.state.user_id,
+        )
+        with _settings_log(request).recording(change):
+            store.remove(MONTH_PRICE, name)
     return get_settings(request)
 
 
