@@ -2,7 +2,7 @@
 
 from typing import Any, Optional
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel
 
 __all__ = (
     "ApproveOverrideRequest",
@@ -306,7 +306,7 @@ class TradeBookingResponse(BaseModel):
     reply_updated_at: str = ""
 
 
-class ProposeOrderRequest(OrderTerms):
+class ProposeOrderRequest(CreateOrderRequest):
     """A drafted order for a person to confirm. Nothing is submitted until they do.
 
     ``source_text`` is the message the order was drafted from and ``rationale`` is the
@@ -315,16 +315,6 @@ class ProposeOrderRequest(OrderTerms):
 
     source_text: str = ""
     rationale: str = ""
-
-    @model_validator(mode="before")
-    @classmethod
-    def _can_be_shown(cls, data: Any) -> Any:
-        """Refuse what whoever confirms a draft is not shown yet: the months of a strip and an option's terms."""
-        if isinstance(data, dict) and data.get("months"):
-            raise ValueError("A draft cannot vary by month yet; enter the order instead")
-        if isinstance(data, dict) and (data.get("option_type") or data.get("strike")):
-            raise ValueError("A draft cannot be for an option yet; enter the order instead")
-        return data
 
 
 class ProposalDecisionRequest(BaseModel):
@@ -337,11 +327,12 @@ class ProposalResponse(BaseModel):
     """An order proposal and what was decided about it.
 
     ``status`` is ``Proposed``, ``Confirmed`` or ``Dismissed``.  ``order_id`` is set once confirmed.
+    A strip's ``order`` has its ``months``, and the quantity and average price that follow from them.
     """
 
     proposal_id: str
     status: str
-    order: OrderTerms
+    order: CreateOrderRequest
     proposed_by: str
     source_text: str
     rationale: str

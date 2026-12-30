@@ -165,7 +165,7 @@ already seen.
 - **Proposals, confirmed by a person** — An agent drafts an order with `POST /api/v1/proposals`, which changes
   nothing in the order book. A person confirms it (`POST /api/v1/proposals/{id}/confirm`), which submits the
   order under their name through the normal credit check, or dismisses it. The author of a proposal cannot
-  confirm it.
+  confirm it. It can be for an option, or a strip that varies by month.
 - **Price requests** — Sales asks the desk for a price with `POST /api/v1/price-requests`. A trader answers with a
   price and how many minutes it stands (`/{id}/quote`), and can change it or decline. Sales can ask again
   (`/{id}/ask-again`) or place the order at that price (`/{id}/order`), which goes through the normal credit
@@ -254,8 +254,7 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
 
   An order needs `option_type` (`Call` or `Put`) and `strike`, and its price is the premium. Credit counts an
   over-the-counter option bought or sold at its strike times its quantity, as a swap at that price would. Options are apart in the desk's
-  position, by strike: they are not turned into an equivalent in futures. An AI
-  agent's drafts cannot give a strike yet.
+  position, by strike: they are not turned into an equivalent in futures.
 - **Physical** — `"pricing_instrument": "physical"` is delivered at a fixed price. It needs a `delivery_point` and an
   `asset` (`NaturalGas`, `Oil`, `Electricity` or `Coal`), and can state `delivery_terms` such as `"Firm"`. Each
   delivery point is a product of its own, ordered in the units of a swap, over any period.

@@ -64,7 +64,7 @@ def test_server_exposes_read_tools_and_propose_but_nothing_that_changes_an_order
     # The model chooses tools from these descriptions, so they must be there and say what matters
     assert all(tool.description for tool in listed.values())
     assert "does not place the order" in listed["propose_order"].description
-    assert {"instrument", "side", "quantity", "counterparty", "delivery_period", "rationale"} <= set(
+    assert {"instrument", "side", "counterparty", "delivery_period", "rationale"} <= set(
         listed["propose_order"].input_schema["required"]
     )
 
@@ -87,6 +87,20 @@ def test_agent_can_draft_but_the_order_only_exists_once_a_person_confirms(api, t
     assert [o["order_id"] for o in tools.list_orders(status="Pending", counterparty="ACME")] == [order["order_id"]]
     assert tools.list_orders(status="Filled") == []
     assert tools.list_proposals(status="Proposed") == []
+
+
+def test_agent_can_draft_a_strip_that_varies_by_month(tools):
+    months = [{"month": f"2090-0{n}", "quantity": str(n * 1000), "price": str(3 + n)} for n in (1, 2, 3)]
+    strip = {**_ORDER, "delivery_period": "Q1 2090", "months": months, "price": "", "rationale": "As the client listed"}
+    del strip["quantity"]
+    drafted = _call(build_server(tools), "propose_order", strip)["order"]
+    assert (drafted["months"], drafted["quantity"], drafted["order_type"]) == (months, "6000", "Limit")
+
+
+def test_agent_gives_an_options_terms(tools):
+    """The product is a swap, so the API refuses it: the terms must reach the API for it to know."""
+    with pytest.raises(OmsApiError, match="is a swap, so it cannot be a Call"):
+        tools.propose_order(**_ORDER, rationale="?", option_type="Call", strike="4")
 
 
 def test_proposal_without_a_price_is_a_market_order(tools):
