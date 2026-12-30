@@ -1,6 +1,6 @@
 # AI Helper
 
-**Last Updated:** 2026-12-29
+**Last Updated:** 2026-12-30
 **Purpose:** Quick-start reference for initialising debugging/development sessions on the hgraph_platform_tools project.
 
 ---
@@ -34,6 +34,15 @@ The project consumes hgraph as a dependency and follows its coding conventions.
 9. **No AI vendor is hard-wired.** Customers choose the model, or none. Only ``hgraph_api/services/language_model.py``
    may name a vendor or import its package, and the platform must work with no model set.
 10. **Black, mypy and pytest must all pass** — CI (``.github/workflows/ci.yml``) runs them on every pull request.
+11. **One purpose per pull request, small enough for a person to read.** Aim for under about 400 changed lines, not
+    counting tests and ``uv.lock``; split larger work into steps that each work alone, or say in the description why
+    it can't be split. Finish or close what is open before starting more: aim for no more than three open at once.
+12. **Nothing per order may get slower as orders build up.** Work done for each message must not go through every
+    order held; keep an index or a running figure instead, and test it against the simple full calculation.
+13. **A mistake made twice gets a test, not a reminder.** ``tests/test_project_rules.py`` checks principles 4, 6, 7,
+    9 and the way databases are opened. Its lists of existing exceptions may only get shorter.
+
+Before changing hgraph nodes or the engine's wiring, read ``.claude/skills/hgraph-nodes/SKILL.md``.
 
 ---
 
@@ -102,6 +111,7 @@ Tests live in ``tests/`` and mirror the source directory structure:
 | ``hgraph_oap_adapter/`` | ``tests/hgraph_oap_adapter/`` |
 | ``hgraph_static_admin/`` | ``tests/hgraph_static_admin/`` |
 | ``scripts/demo/`` | ``tests/scripts/demo/`` |
+| The rules in this file | ``tests/test_project_rules.py`` |
 
 ```bash
 # Run all tests
@@ -144,6 +154,7 @@ hgraph_platform_tools/
 ├── Dockerfile, compose.yaml            # Container image for the API (needs ../hg_oap as a build context)
 ├── compose.postgres.yaml, compose.kafka.yaml  # Optional PostgreSQL and Kafka broker for the above
 ├── CLAUDE.md                           # This file
+├── .claude/skills/hgraph-nodes/        # Guide to writing hgraph nodes here, adapted from hgraph's own
 │
 ├── hgraph_trade/                       # Core trade processing
 │   ├── logging_config/                 # Centralised logging setup
