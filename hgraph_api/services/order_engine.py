@@ -15,13 +15,14 @@ import uuid
 from dataclasses import asdict, replace
 from datetime import date, datetime, timezone
 from functools import partial
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 from fastapi import FastAPI
 
 from hg_oap.credit.credit_limit import CreditLimit, CreditLimitType, CreditStatus
 
 from hgraph_api.config import api_config
+from hgraph_api.schemas.orders import StripMonthField
 from hgraph_api.services.credit_email import credit_email_sender, email_settings
 from hgraph_api.services.credit_rules import credit_rules_from_settings
 from hgraph_api.services.trade_delivery import trade_destination, trade_reply_topic
@@ -31,10 +32,11 @@ from hgraph_oms.delivery import CreditMessagePublisher, TradePublisher, TradeSen
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.exposure import CreditRules, with_market_rates
 from hgraph_oms.market_rates import MarketRateStore
-from hgraph_oms.products import ProductSpec, products_from_settings
+from hgraph_oms.products import ProductSpec, find_product, products_from_settings
 from hgraph_oms.settings import database_target, tenant_id
+from hgraph_oms.strips import with_months
 from hgraph_oms.trade_replies import TradeReplyListener, kafka_reply_receiver
-from hgraph_oms.model import CreditExtension, CreditPosition, OrderDetails, OrderSnapshot
+from hgraph_oms.model import CreditExtension, CreditPosition, OrderDetails, OrderSnapshot, StripMonth
 
 __all__ = (
     "ORDER_EVENTS_DB",
@@ -53,6 +55,7 @@ __all__ = (
     "parse_number",
     "format_number",
     "details_from_fields",
+    "strip_from_fields",
     "order_to_dict",
     "booking_to_dict",
     "orders_to_dicts",
@@ -350,6 +353,34 @@ def details_from_fields(
     )
 
 
+def strip_from_fields(
+    rows: Iterable[StripMonthField], fields: Mapping[str, str], products: Iterable[ProductSpec]
+) -> OrderDetails:
+    """Build an order whose volume, and perhaps price, varies by month.
+
+    :param fields: The rest of the order, as :func:`details_from_fields` takes it.
+    :raises ValueError: If a field is wrong, or is given both for the order and by month.
+    """
+    months = tuple(
+        StripMonth(
+            month=row.month.strip(),
+            quantity=parse_number(row.quantity, f"The quantity for {row.month}"),
+            price=parse_number(row.price, f"The price for {row.month}") if row.price.strip() else None,
+        )
+        for row in rows
+    )
+    if fields["quantity"].strip():
+        raise ValueError("Give the quantity by month or for the whole order, not both")
+    # Both are worked out from the months, so what stands in for them here is not used
+    fields = {**fields, "quantity": "1"}
+    if any(month.price is not None for month in months):
+        if fields["price"].strip():
+            raise ValueError("Give the price by month or for the whole order, not both")
+        fields["price"] = "1"
+    details = details_from_fields(**fields)
+    return with_months(details, months, find_product(details.instrument, products))
+
+
 def _extension_to_dict(extension: CreditExtension | None) -> dict[str, Any] | None:
     if extension is None:
         return None
@@ -380,6 +411,10 @@ def order_to_dict(order: OrderSnapshot) -> dict[str, Any]:
         "order_type": details.order_type,
         "portfolio": details.portfolio,
         "book": details.book,
+        "months": [
+            {"month": m.month, "quantity": format_number(m.quantity), "price": format_number(m.price)}
+            for m in details.months
+        ],
         "status": order.status.value,
         "filled_quantity": format_number(order.filled_quantity) if order.filled_quantity else "",
         "average_price": format_number(order.average_price),

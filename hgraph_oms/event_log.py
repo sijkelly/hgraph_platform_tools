@@ -31,6 +31,7 @@ from hgraph_oms.model import (
     OrderSnapshot,
     RejectOrder,
     RequestCreditExtension,
+    StripMonth,
 )
 from hgraph_oms.state_machine import apply_message
 
@@ -118,7 +119,10 @@ def message_from_dict(data: dict[str, Any]) -> OrderMessage:
     if cls is None:
         raise ValueError(f"Unknown message type: {type_name!r}")
     if "details" in fields:
-        fields["details"] = OrderDetails(**fields["details"])
+        details = dict(fields["details"])
+        # Not on orders entered before strips could vary by month
+        months = tuple(StripMonth(**month) for month in details.pop("months", ()))
+        fields["details"] = OrderDetails(**details, months=months)
     if fields.get("terms"):
         fields["terms"] = ExtensionTerms(**fields["terms"])
     return cls(**fields)

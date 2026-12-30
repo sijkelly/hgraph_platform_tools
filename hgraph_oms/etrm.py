@@ -184,6 +184,7 @@ def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: 
         "totalQuantity": fixed["totalNotionalQuantity"],
         "totalQuantityUnit": _lookup(mapping.units, fixed["totalNotionalQuantityUnit"], "unit"),
         **({"settlementPeriods": dict(periods)} if periods else {}),
+        **({"months": [dict(month) for month in swap["deliveryMonths"]]} if swap.get("deliveryMonths") else {}),
     }
 
 

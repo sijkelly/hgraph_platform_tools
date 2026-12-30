@@ -14,11 +14,13 @@ from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from hgraph_oms.model import OrderSnapshot
+from hgraph_oms.strips import month_amounts
 from hgraph_oms.products import (
     TERM,
     ProductSpec,
     find_product,
     hours_delivered,
+    months_in,
     parse_delivery_period,
     priced_quantity,
     quantity_terms,
@@ -71,9 +73,7 @@ def _monthly_amounts(unit: str, delivery_period: str, product: ProductSpec) -> t
     A total for a period longer than a month is spread evenly over its days, as the order does not say more.
     Peak and off-peak power is spread over its hours instead.
     """
-    start, end = parse_delivery_period(delivery_period)
-    first, last = start.year * 12 + start.month - 1, end.year * 12 + end.month - 1
-    months = [f"{number // 12:04d}-{number % 12 + 1:02d}" for number in range(first, last + 1)]
+    months = months_in(delivery_period)
     terms = quantity_terms(unit, product)
     if terms.frequency != TERM:
         return tuple((month, priced_quantity(1.0, unit, month, product)) for month in months)
@@ -110,6 +110,9 @@ def desk_positions(
         try:
             product = find_product(details.instrument, products)
             amounts = _monthly_amounts(details.unit, details.delivery_period, product)
+            if details.months:
+                strip = month_amounts(details.months, details.unit, product)
+                amounts = tuple((month, amount / details.quantity) for month, amount in strip.items() if amount)
             if details.side not in ("Buy", "Sell"):
                 raise ValueError(f"Side '{details.side}' is neither Buy nor Sell")
         except ValueError as exc:

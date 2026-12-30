@@ -200,6 +200,10 @@ def _amend(
         return current, _wrong_state("amend", current)
     if message.quantity is None and message.price is None:
         return current, "Amendment changes nothing"
+    if current.details.months and message.quantity is not None:
+        return current, "The quantity varies by month, so it cannot be amended: cancel the order and enter it again"
+    if current.details.has_month_prices:
+        return current, "The price varies by month, so it cannot be amended: cancel the order and enter it again"
 
     details = amended_details(current.details, message)
     reason = validate_details(details)
@@ -327,6 +331,8 @@ def _fill(current: OrderSnapshot, message: FillOrder, at: datetime | None) -> tu
         return current, "Fill quantity must be greater than zero"
     if not math.isfinite(message.price):
         return current, "Fill price must be a number"
+    if reason := _not_month_prices(current, message.price):
+        return current, reason
     if message.quantity > current.remaining_quantity + _QTY_EPSILON:
         return current, f"Fill of {message.quantity:g} exceeds remaining quantity {current.remaining_quantity:g}"
 
@@ -340,6 +346,13 @@ def _fill(current: OrderSnapshot, message: FillOrder, at: datetime | None) -> tu
     )
     fill_ids = current.fill_ids + (message.fill_id,)
     return _next(current, message, at, fill_ids=fill_ids, **_with_fills(current, current.fills + (fill,))), ""
+
+
+def _not_month_prices(order: OrderSnapshot, price: float) -> str:
+    """Return why an order with a price for each month cannot trade at ``price``, or an empty string if it can."""
+    if not order.details.has_month_prices or price == order.details.price:
+        return ""
+    return f"The price varies by month, so the order can only trade at those: an average of {order.details.price:.15g}"
 
 
 def _with_fills(current: OrderSnapshot, fills: tuple[OrderFill, ...]) -> dict[str, Any]:
@@ -390,6 +403,8 @@ def _change_fill(
             return current, "Quantity must be greater than zero; cancel the trade if it did not happen"
         if not math.isfinite(changed.price):
             return current, "Price must be a number"
+        if reason := _not_month_prices(current, changed.price):
+            return current, reason
         room = current.details.quantity - sum(f.quantity for f in current.fills if f is not fill and not f.cancelled)
         if changed.quantity > room + _QTY_EPSILON:
             return current, f"Quantity {changed.quantity:g} is more than the {room:g} the order has room for"

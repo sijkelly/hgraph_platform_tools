@@ -14,6 +14,7 @@ from enum import Enum
 __all__ = (
     "OPEN_STATUSES",
     "OrderStatus",
+    "StripMonth",
     "OrderDetails",
     "OmsInput",
     "OrderMessage",
@@ -59,10 +60,26 @@ OPEN_STATUSES = frozenset({OrderStatus.PENDING, OrderStatus.WORKING, OrderStatus
 
 
 @dataclass(frozen=True, kw_only=True)
+class StripMonth:
+    """One month of a strip.
+
+    :param month: The delivery month, as ``2027-01``.
+    :param quantity: In the order's unit: ``MW`` or ``bbl/day`` is the rate in this month, ``bbl`` its total.
+    :param price: The month's own price, or ``None`` if the order has one price for all of them.
+    """
+
+    month: str
+    quantity: float
+    price: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class OrderDetails:
     """The economic terms of an order.
 
     :param price: Limit price per unit, or ``None`` for a market order.
+    :param months: The volume, and perhaps the price, of each month of a strip that is not the same throughout.
+        ``quantity`` and ``price`` are then what it comes to if it were: see :mod:`hgraph_oms.strips`.
     """
 
     instrument: str
@@ -74,6 +91,12 @@ class OrderDetails:
     delivery_period: str = ""
     portfolio: str = ""
     book: str = ""
+    months: tuple[StripMonth, ...] = ()
+
+    @property
+    def has_month_prices(self) -> bool:
+        """Whether the months have prices of their own, which are then the only ones it can trade at."""
+        return any(month.price is not None for month in self.months)
 
     @property
     def order_type(self) -> str:
