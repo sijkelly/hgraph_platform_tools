@@ -16,7 +16,7 @@ from hgraph_oms.products import DEFAULT_PRODUCTS
 from hgraph_oms.trade_replies import DealBooked
 from hgraph_oms.trades import AMEND, CANCEL
 from scripts.endur_stand_in import serve
-from tests.hgraph_oms.test_trades import TICKET
+from tests.hgraph_oms.test_trades import AT, TICKET
 
 EXAMPLE = Path(__file__).parents[2] / "docs" / "endur-mapping.example.json"
 AMENDED = replace(TICKET, version=2, trade_type=AMEND, price=3.41, changed_by="desk", change_reason="Wrong price")
@@ -80,6 +80,8 @@ def test_a_trade_becomes_a_deal_request_in_the_customers_names(message):
         "dealStatus": "Validated",
         "template": "OMS NG FIXED FLOAT SWAP",
         "tradeDate": "2026-11-13",
+        "executedAt": AT.isoformat(),
+        "exchange": "NYMEX",
         "internalBusinessUnit": "OURCO TRADING BU",
         "externalBusinessUnit": "ACME ENERGY BU",
         "internalPortfolio": "US GAS FINANCIAL",
@@ -98,6 +100,14 @@ def test_a_trade_becomes_a_deal_request_in_the_customers_names(message):
         "totalQuantityUnit": "MMBTU",
         "infoFields": {"OMS Trade ID": "ORD-1-F1", "OMS Version": "1", "OMS Book": "GAS-BOOK-1"},
     }
+
+
+def test_a_trade_booked_before_it_carried_its_time_can_still_go(message):
+    old = message(TICKET)
+    for name in ("executedAt", "exchange"):
+        del old["tradeHeader"]["tradeHeader"][name]
+    request = endur_request(old, load_endur_mapping(str(EXAMPLE)))
+    assert (request["executedAt"], request["exchange"], request["tradeDate"]) == ("", "", "2026-11-13")
 
 
 def test_a_sale_of_power_by_the_hour(message):

@@ -46,7 +46,7 @@ the customer's counterparties, so **keep it out of this repository**.
 | `products` | A product's `commodity_reference` → the deal template to book from, and the price index |
 | `units` | `MMBtu`, `MWh`, `MW`, `bbl` → Endur's units |
 | `traders` | User ID → Endur trader. Leave it out to send no trader |
-| `info_fields` | Extra fields to fill on the deal → one of `tradeId`, `version`, `portfolio`, `book`, `trader`, `changeReason` |
+| `info_fields` | Extra fields to fill on the deal → one of `tradeId`, `version`, `portfolio`, `book`, `trader`, `changeReason`, `executedAt`, `exchange` |
 
 Nothing is guessed. A trade that needs a name the file does not have stays `Pending`, says which name is missing,
 and does not hold up other trades. The file is read again for each trade, so adding the name is enough: the trade goes
@@ -66,6 +66,8 @@ It receives one JSON object per request, by HTTP `POST` or as a Kafka message ke
   "dealStatus": "Validated",
   "template": "OMS NG FIXED FLOAT SWAP",
   "tradeDate": "2026-11-13",
+  "executedAt": "2026-11-13T14:30:00+00:00",
+  "exchange": "NYMEX",
   "internalBusinessUnit": "OURCO TRADING BU",
   "externalBusinessUnit": "ACME ENERGY BU",
   "internalPortfolio": "US GAS FINANCIAL",
@@ -88,7 +90,11 @@ It receives one JSON object per request, by HTTP `POST` or as a Kafka message ke
 
 Every trade is a fixed-for-floating swap. The buyer pays `fixedPrice` and receives `index`. `quantity` is per
 `quantityFrequency` (`Term` for the whole period, `PerMonth`, `PerCalendarDay` or `PerHour`), and `totalQuantity` is
-the whole period. Prices can be negative. `tradeDate` is the date in UTC, which late in a US trading day is tomorrow's.
+the whole period. Prices can be negative.
+
+`tradeDate` is the date in UTC, which late in a US trading day is tomorrow's. Where the business day matters, work it
+out from `executedAt`, when the fill was recorded here, and `exchange`, the one whose price the product settles
+against. `exchange` is empty if the product list does not give one.
 
 1. **Keep `reference` and `version` on the deal**, where they can be searched.
 2. **Ignore repeats.** A request can arrive twice. If the deal already has that version or a later one, change nothing

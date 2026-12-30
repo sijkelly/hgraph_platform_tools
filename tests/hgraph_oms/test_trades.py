@@ -137,6 +137,7 @@ def test_ticket_to_trade_data_carries_the_fill_not_the_order():
     assert trade["trade_id"] == "ORD-1-F1"
     assert (trade["qty"], trade["price"]) == (20_000.0, 3.40)  # the fill, not the 50,000 @ 3.45 order
     assert trade["trade_date"] == "2026-11-13"
+    assert (trade["executed_at"], trade["exchange"]) == (AT.isoformat(), "NYMEX")
     assert (trade["effective_date"], trade["termination_date"]) == ("2027-01-01", "2027-01-31")
     assert trade["counterparty"] == {"internal": "OURCO", "external": "ACME"}
     assert trade["traders"]["internal"] == "trader1"

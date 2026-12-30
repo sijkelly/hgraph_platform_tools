@@ -178,6 +178,7 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
     "aliases": ["Henry Hub", "HH"],
     "tickers": ["NG"],
     "timezone": "America/Chicago",
+    "exchange": "NYMEX",
     "lot_size": 10000,
     "lot_unit": "MMBtu/month"
   }

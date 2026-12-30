@@ -211,6 +211,8 @@ def ticket_to_trade_data(
         "order_id": ticket.order_id,
         "fill_id": ticket.fill_id,
         "trade_date": trade_date,
+        "executed_at": ticket.executed_at.isoformat() if ticket.executed_at else "",
+        "exchange": product.exchange,
         "counterparty": {"internal": internal_party, "external": ticket.counterparty},
         "portfolio": {"internal": ticket.portfolio, "external": ""},
         "book": {"internal": ticket.book, "external": ""},
