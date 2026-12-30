@@ -44,6 +44,8 @@ class ProductSpec:
     :param tickers: Futures roots for it, so that ``NG`` lets ``NGG27`` be read as February 2027.
     :param timezone: Where the commodity is delivered, as an IANA name.  A month in which the clocks change
         there has an hour more or less of delivery.
+    :param exchange: The exchange whose settlement prices it, if there is one.  It goes with each trade, because
+        exchanges end their business day at different times.
     :param lot_size: How much one lot is, in ``lot_unit``.  Without it, orders in lots are refused.
     :param lot_unit: The unit of ``lot_size``.  A lot is normally per month of delivery (``MMBtu/month``) or a
         rate (``MW``), so that 10 lots of a quarter are three times 10 lots of a month.
@@ -60,6 +62,7 @@ class ProductSpec:
     timezone: str = "UTC"
     lot_size: float = 0.0
     lot_unit: str = ""
+    exchange: str = ""
 
 
 # Demo reference data, used until a deployment gives its own list in PRODUCTS_FILE
@@ -73,6 +76,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         asset="NaturalGas",
         aliases=("Henry Hub", "Henry Hub gas", "HH", "HH gas"),
         tickers=("NG", "HH"),
+        exchange="NYMEX",
         lot_size=10_000.0,
         lot_unit="MMBtu/month",
     ),
@@ -85,6 +89,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         asset="Oil",
         aliases=("WTI", "WTI crude"),
         tickers=("CL", "WTI"),
+        exchange="NYMEX",
         lot_size=1_000.0,
         lot_unit="bbl/month",
     ),
@@ -97,6 +102,7 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
         asset="NaturalGas",
         aliases=("TTF", "TTF gas"),
         tickers=("TTF", "TFM"),
+        exchange="ICE Endex",
         lot_size=1.0,
         lot_unit="MW",
         timezone="Europe/Amsterdam",

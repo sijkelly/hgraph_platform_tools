@@ -1,5 +1,5 @@
 {
-  "deal_status": "Pending",
+  "deal_status": "Validated",
   "internal_business_unit": "OURCO TRADING BU",
   "counterparties": {
     "ACME": "ACME ENERGY BU"

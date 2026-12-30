@@ -121,6 +121,9 @@ def create_app() -> FastAPI:
         logger.warning("API_ENFORCE_ENTITLEMENTS=false: any caller can enter and change orders. Development use only.")
     # Whether one person may both enter and fill an order, for desks too small to split the two
     app.state.allow_self_fill = switch("ORDER_ALLOW_SELF_FILL", default=False)
+    # Whether a trade the ETRM may have can be changed from here, or only in the ETRM itself
+    app.state.trade_correct_allowed = switch("TRADE_CORRECT_ALLOWED", default=True)
+    app.state.trade_cancel_allowed = switch("TRADE_CANCEL_ALLOWED", default=True)
 
     # How orders are valued for the credit check; a setting that makes no sense stops the start
     app.state.credit_rules = credit_rules_from_settings()

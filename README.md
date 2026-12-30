@@ -178,6 +178,7 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
     "aliases": ["Henry Hub", "HH"],
     "tickers": ["NG"],
     "timezone": "America/Chicago",
+    "exchange": "NYMEX",
     "lot_size": 10000,
     "lot_unit": "MMBtu/month"
   }
@@ -294,7 +295,8 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   too small to split the two can set `ORDER_ALLOW_SELF_FILL=true`.
 - **Correcting and cancelling trades** — Needs `correct_trade`, which `Trader`, `Trading Manager` and
   `Super User` have. To let another role do it, add the action to that role in
-  `hgraph_entitlements/example_code.py`. Whoever entered or amended the order cannot do it, unless
+  `hgraph_entitlements/example_code.py`. For a customer who only makes such changes in the ETRM, set
+  `TRADE_CORRECT_ALLOWED=false`, `TRADE_CANCEL_ALLOWED=false` or both. Whoever entered or amended the order cannot do it, unless
   `ORDER_ALLOW_SELF_FILL=true`. An AI agent never can.
 - **Fill price** — A fill above a Buy order's limit, or below a Sell order's, is refused. If the desk did agree
   to it, amend the order's price first; someone else then records the fill.

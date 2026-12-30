@@ -39,6 +39,8 @@ class RulesResponse(BaseModel):
     :param limit_extensions: Whether an order too big for its limit is held while credit is asked for more.
     :param market_order_buffer: Added to the reference price of a market order, as a fraction.
     :param self_fill_allowed: Whether one person may enter and fill the same order.
+    :param trade_correct_allowed: Whether a trade the ETRM has can be corrected here, not only in the ETRM.
+    :param trade_cancel_allowed: Likewise for cancelling one.
     :param entitlements_enforced: Whether people are held to their roles.
     :param ai_reading: Whether an AI model is set up to read orders the fixed rules cannot.
     """
@@ -47,6 +49,8 @@ class RulesResponse(BaseModel):
     limit_extensions: bool
     market_order_buffer: float
     self_fill_allowed: bool
+    trade_correct_allowed: bool
+    trade_cancel_allowed: bool
     entitlements_enforced: bool
     ai_reading: bool
 

@@ -24,7 +24,7 @@ REQUEST_VERSION = "1"
 _ACTIONS = {NEW: "new", AMEND: "amend", CANCEL: "cancel"}
 
 # What an info field on the deal can be filled with
-_INFO_VALUES = ("tradeId", "version", "portfolio", "book", "trader", "changeReason")
+_INFO_VALUES = ("tradeId", "version", "portfolio", "book", "trader", "changeReason", "executedAt", "exchange")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -169,6 +169,9 @@ def endur_request(message: Mapping[str, Any], mapping: EndurMapping) -> dict[str
             "book": book,
             "trader": header["trader"]["internalTrader"],
             "changeReason": header.get("changeReason", ""),
+            # Not on trades booked before they were added
+            "executedAt": header.get("executedAt", ""),
+            "exchange": header.get("exchange", ""),
         }
         price, quantity = fixed["fixedPrice"], fixed["notionalQuantity"]
         payer = fixed["payerPartyReference"]["href"]
@@ -184,6 +187,8 @@ def endur_request(message: Mapping[str, Any], mapping: EndurMapping) -> dict[str
             "dealStatus": mapping.deal_status,
             "template": product.template,
             "tradeDate": header["tradeDate"],
+            "executedAt": values["executedAt"],
+            "exchange": values["exchange"],
             "internalBusinessUnit": mapping.internal_business_unit,
             "externalBusinessUnit": _lookup(mapping.counterparties, external, "counterparty"),
             "internalPortfolio": _portfolio(mapping, portfolio, book),

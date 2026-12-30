@@ -12,6 +12,8 @@ from hgraph_trade.hgraph_trade_mapping.fpml_mappings import get_global_mapping, 
 
 __all__ = ("create_trade_header",)
 
+_DAY_FIELDS = (("executed_at", "executedAt"), ("exchange", "exchange"))
+
 
 def map_hgraph_to_fpml(trade_data: Dict[str, Any], mapping: Dict[str, str]) -> Dict[str, Any]:
     """
@@ -71,6 +73,8 @@ def create_trade_header(trade_data: Dict[str, Any]) -> Dict[str, Any]:
             },
             **({"changeReason": trade_data["change_reason"]} if trade_data.get("change_reason") else {}),
             "tradeDate": fpml_data.get("tradeDate", ""),
+            # Ours, not FpML: what a receiver needs to work out its own business day
+            **{key: trade_data[name] for name, key in _DAY_FIELDS if trade_data.get(name)},
             "parties": [{"internalParty": internal_party}, {"externalParty": external_party}],
             "portfolio": {"internalPortfolio": internal_portfolio, "externalPortfolio": external_portfolio},
             "book": {"internalBook": book.get("internal", ""), "externalBook": book.get("external", "")},
