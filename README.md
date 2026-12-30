@@ -242,8 +242,9 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   limit starts; without a date it always applies. Every trade and open order counts, as if none on the other side
   filled, and an order that brings the position down is never refused. A mini or an option with the same `exchange`
   and `commodity_reference` counts by size towards the one product that has the limits, an option at its full size
-  because its delta is not known. **Only trades made on this platform are counted**, so if the firm also trades these
-  contracts elsewhere, give only the part of the limit this desk may use.
+  because its delta is not known. Only trades made on this platform are counted unless the ETRM reports
+  [the firm's position](docs/etrm.md#the-firms-position). Without that, if the firm also trades these contracts
+  elsewhere, give only the part of the limit this desk may use.
 
   Futures and listed options do not use credit limits, as margin covers them. For a desk with a clearing broker, set
   `CLEARING_BROKER_CREDIT_CHECK=true` to check them against the broker's credit limit as well, at full value.

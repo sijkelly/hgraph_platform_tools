@@ -358,6 +358,17 @@ class TradeBooker:
             )
         return True
 
+    def held_by_etrm(self, at: datetime) -> list[tuple[str, float]]:
+        """Return the order and quantity of each trade the ETRM had acknowledged by then, as it was then."""
+        rows = self._db.query(
+            "SELECT b.trade_id, b.order_id, b.trade_type, b.quantity FROM trade_versions b "
+            "JOIN trade_version_replies r ON r.trade_id = b.trade_id AND r.version = b.version "
+            "WHERE r.status = ? AND r.updated_at <= ? ORDER BY b.version",
+            (ACKNOWLEDGED, at.astimezone(timezone.utc).isoformat()),
+        )
+        latest = {row["trade_id"]: row for row in rows}
+        return [(row["order_id"], row["quantity"]) for row in latest.values() if row["trade_type"] != CANCEL]
+
     def unconfirmed(self) -> list[TradeBooking]:
         """Return every version the ETRM rejected or has not answered for, unless a later answer settled it."""
         versions: dict[str, list[TradeBooking]] = {}

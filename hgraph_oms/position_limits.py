@@ -4,7 +4,7 @@ The desk's position in exchange contracts against its position limits (pure).
 An exchange limits how much of a contract one firm may hold, long or short: in one contract month, in the
 month about to expire, and in all months together.  The product list gives the limits the desk may use here.
 The check counts every trade made on this platform and every open order, as if each order filled and none on
-the other side did.  Trades made elsewhere are not known here.
+the other side did.  Trades made elsewhere count if the ETRM reports them (:mod:`hgraph_oms.firm_position`).
 """
 
 from collections import defaultdict
@@ -13,7 +13,7 @@ from datetime import date, datetime
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
-from hgraph_oms.model import OrderDetails, OrderSnapshot
+from hgraph_oms.model import FirmPosition, OrderDetails, OrderSnapshot
 from hgraph_oms.products import (
     ALL_MONTHS,
     SINGLE_MONTH,
@@ -71,14 +71,19 @@ def _series(details: OrderDetails, products: Iterable[ProductSpec]) -> _Series:
     return _Series(product, months_in(details.delivery_period)[0], details.option_type, details.strike)
 
 
+def _ratio(unit: str, series: _Series, base: ProductSpec) -> float:
+    """Return how many lots of ``base`` one ``unit`` of a series is."""
+    size = priced_quantity(1.0, unit, series.month, series.product)
+    return size / priced_quantity(1.0, "lots", series.month, base)
+
+
 def _held(order: OrderSnapshot, series: _Series, base: ProductSpec) -> _Held:
     """Return what an order has filled and still has open.
 
     :raises ValueError: If its quantity cannot be put in lots of ``base``.
     """
     details = order.details
-    lot = priced_quantity(1.0, details.unit, series.month, series.product)
-    ratio = lot / priced_quantity(1.0, "lots", series.month, base)
+    ratio = _ratio(details.unit, series, base)
     is_up = (details.side == "Buy") != (series.option_type == "Put")
     filled = order.filled_quantity * ratio
     still_open = order.remaining_quantity * ratio if order.is_open else 0.0
@@ -94,11 +99,34 @@ class ListedPositions:
     """Running positions in exchange contracts, so that a check does not go through every order held.
 
     :param products: The product list.  Orders for a product that is not in it are left out.
+    :param needs_firm: Whether nothing can be checked until the firm's position is known.
     """
 
     products: tuple[ProductSpec, ...]
+    needs_firm: bool = False
+    _elsewhere: dict[str, dict[_Series, _Held]] | None = None
     _by_base: dict[str, dict[_Series, _Held]] = field(default_factory=lambda: defaultdict(dict))
     _by_order: dict[str, tuple[str, _Series, _Held]] = field(default_factory=dict)
+
+    @property
+    def is_known(self) -> bool:
+        return self._elsewhere is not None or not self.needs_firm
+
+    def set_firm(self, firm: FirmPosition) -> None:
+        """Count what the firm holds beyond the orders here, in place of what was reported before."""
+        found: dict[str, dict[_Series, _Held]] = defaultdict(dict)
+        for row in firm.elsewhere:
+            try:
+                product = find_product(row.instrument, self.products)
+                series = _Series(product, row.month, row.option_type, row.strike)
+                base = limited_with(product, self.products)
+                if base is None:
+                    continue
+                lots = row.lots * _ratio("lots", series, base)
+            except ValueError:
+                continue  # no longer in the product list
+            found[base.name].setdefault(series, _Held()).net += -lots if row.option_type == "Put" else lots
+        self._elsewhere = found
 
     def update(self, order: OrderSnapshot) -> None:
         """Record an order as it now stands.  One held for credit does not count until it is accepted."""
@@ -130,10 +158,12 @@ class ListedPositions:
         if known := self._by_order.get(order.order_id):
             changed.add(known[2], -1)
         rows = self._by_base.get(base.name, {})
+        elsewhere = (self._elsewhere or {}).get(base.name, {})
         in_month = in_all = 0.0
-        for each in {**rows, series: _Held()}:
+        for each in {**rows, **elsewhere, series: _Held()}:
             total = _Held()
             total.add(rows.get(each, _Held()))
+            total.add(elsewhere.get(each, _Held()))
             if each == series:
                 total.add(changed)
             elif not _is_trading(each, at):
@@ -170,6 +200,8 @@ def check_position_limits(order: OrderSnapshot, positions: ListedPositions, *, a
         base = limited_with(product, positions.products)
         if base is None:
             return f"No position limit is set for {product.name}"
+        if not positions.is_known:
+            return "The firm's position has not arrived from the ETRM yet, so the position limit cannot be checked"
         series = _series(order.details, positions.products)
         in_month, in_all = positions.most(order, series, base, at=at)
     except ValueError as exc:

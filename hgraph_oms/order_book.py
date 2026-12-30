@@ -29,6 +29,7 @@ from hgraph_oms.model import (
     DeclineCredit,
     FillOrder,
     ExtensionStatus,
+    FirmPosition,
     MarketRates,
     NewOrder,
     OrderDetails,
@@ -224,7 +225,7 @@ def _accepted_without_room(
 
 
 def _positions_from(orders: Iterable[OrderSnapshot], rules: CreditRules) -> ListedPositions:
-    positions = ListedPositions(rules.products)
+    positions = ListedPositions(rules.products, needs_firm=rules.needs_firm_position)
     for order in orders:
         positions.update(order)
     return positions
@@ -307,6 +308,7 @@ class _OrderBookState:
     orders: dict[str, OrderSnapshot] = field(default_factory=dict)
     by_counterparty: OrdersByCounterparty = field(default_factory=OrdersByCounterparty)
     positions: ListedPositions | None = None
+    firm_set_at: datetime | None = None
     seeded: bool = False
 
 
@@ -328,6 +330,7 @@ def order_book(
     credit: TSD[str, TS[CreditPosition]],
     permissions: TSD[str, TS[frozenset[str]]],
     rates: TS[MarketRates] = None,
+    firm: TS[FirmPosition] = None,
     enforce_entitlements: bool = False,
     allow_self_fill: bool = False,
     initial_orders: tuple[OrderSnapshot, ...] = (),
@@ -336,7 +339,7 @@ def order_book(
 ) -> TSB[OrderBookOutput]:
     """Check and apply order messages, publishing order snapshots and responses.
 
-    Only ``messages`` triggers evaluation; ``credit``, ``permissions`` and ``rates`` are read at
+    Only ``messages`` triggers evaluation; ``credit``, ``permissions``, ``rates`` and ``firm`` are read at
     their latest values when a message arrives.  Orders and responses are stamped with
     the engine time of the cycle, so a simulation run reproduces the same timestamps.
 
@@ -345,6 +348,7 @@ def order_book(
         unknown and its orders are refused.
     :param permissions: Allowed entitlement actions per user.
     :param rates: Reference prices and exchange rates used ahead of those in ``rules``.
+    :param firm: What the firm holds in exchange contracts beyond these orders.
     :param enforce_entitlements: When ``True``, every message's user must hold the action it needs
         (see :func:`~hgraph_oms.pre_trade.check_order_permission`).
     :param allow_self_fill: When ``True``, whoever entered or amended an order may also fill it.
@@ -356,6 +360,10 @@ def order_book(
         _state.orders.update({o.order_id: o for o in initial_orders})
         _state.by_counterparty = OrdersByCounterparty(_state.orders.values())
         _state.positions = _positions_from(_state.orders.values(), rules)
+
+    if firm is not None and firm.valid and firm.last_modified_time != _state.firm_set_at:
+        _state.firm_set_at = firm.last_modified_time
+        _state.positions.set_firm(firm.value)
 
     credit_now = dict(credit.value) if credit.valid else {}
     held = dict(permissions.value) if permissions.valid else {}

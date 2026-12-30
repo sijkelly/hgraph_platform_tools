@@ -30,6 +30,7 @@ from hgraph_api.routers.price_requests import PRICE_REQUESTS_DB
 from hgraph_api.routers.proposals import PROPOSALS_DB
 from hgraph_api.services.order_engine import (
     CREDIT_MESSAGES_DB,
+    FIRM_POSITION_DB,
     MARKET_RATES_DB,
     ORDER_EVENTS_DB,
     SETTINGS_LOG_DB,
@@ -43,6 +44,7 @@ from hgraph_oms.db import SQLITE, Database, Transaction, get_database
 from hgraph_oms.engine_inputs import init_engine_inputs
 from hgraph_oms.event_log import init_event_log, message_from_dict, replay
 from hgraph_oms.exposure import CreditRules
+from hgraph_oms.firm_position import FirmPositionStore
 from hgraph_oms.market_rates import MarketRateStore
 from hgraph_oms.price_requests import PriceRequestStore
 from hgraph_oms.proposals import ProposalStore
@@ -99,6 +101,7 @@ _STORES = (
     _Store(PROPOSALS_DB, ("order_proposals",), ProposalStore),
     _Store(PRICE_REQUESTS_DB, ("price_requests",), PriceRequestStore),
     _Store(CREDIT_MESSAGES_DB, ("credit_messages",), lambda target: CreditMessageStore(target, CreditRules())),
+    _Store(FIRM_POSITION_DB, ("firm_position",), FirmPositionStore),
     _Store(TRADE_BOOKINGS_DB, ("trade_versions", "trade_version_deliveries", "trade_version_replies"), init_booking_db),
     _Store(ORDER_EVENTS_DB, ("order_events", "engine_inputs"), _create_order_log),
 )

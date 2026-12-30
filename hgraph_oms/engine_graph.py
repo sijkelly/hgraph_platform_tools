@@ -32,6 +32,7 @@ from hgraph_oms.exposure import CreditRules
 from hgraph_oms.model import (
     CreditPosition,
     CreditRemoved,
+    FirmPosition,
     MarketRates,
     OmsInput,
     OrderMessage,
@@ -65,7 +66,7 @@ class Envelope:
 
 
 # The inputs, other than order messages, that a decision depends on
-_KNOWLEDGE = (CreditPosition, CreditRemoved, PermissionUpdate, MarketRates)
+_KNOWLEDGE = (CreditPosition, CreditRemoved, PermissionUpdate, MarketRates, FirmPosition)
 
 
 @compute_node
@@ -98,6 +99,12 @@ def _rates(inputs: TS[tuple[Envelope, ...]]) -> TS[MarketRates]:
 
 
 @compute_node
+def _firm(inputs: TS[tuple[Envelope, ...]]) -> TS[FirmPosition]:
+    found = [e.payload for e in inputs.value if isinstance(e.payload, FirmPosition)]
+    return found[-1] if found else None
+
+
+@compute_node
 def _stop_requested(inputs: TS[tuple[Envelope, ...]]) -> TS[bool]:
     return True if any(isinstance(e.payload, Stop) for e in inputs.value) else None
 
@@ -118,7 +125,14 @@ def _fill_tickets(responses: TS[tuple[OrderResponse, ...]]) -> TS[tuple[TradeTic
 
 def _wire_order_book(received, **settings):
     """The part of the graph that decides, which is the same live and in a replay."""
-    return order_book(_messages(received), _credit(received), _permissions(received), _rates(received), **settings)
+    return order_book(
+        _messages(received),
+        _credit(received),
+        _permissions(received),
+        _rates(received),
+        _firm(received),
+        **settings,
+    )
 
 
 def build_engine_graph(
@@ -136,7 +150,7 @@ def build_engine_graph(
     :param on_ready: Called once at graph start with the thread-safe sender for the input queue.
     :param on_output: Called on the graph thread for every processed batch with the orders that
         changed, the responses, and the trade tickets of any fills in the batch.
-    :param on_inputs: Called on the graph thread with the credit, permissions and rates that arrived in a
+    :param on_inputs: Called on the graph thread with the credit, positions, permissions and rates that arrived in a
         cycle, and the cycle's time, which is the time any order message in it is stamped with.
     :param enforce_entitlements: Passed to :func:`~hgraph_oms.order_book.order_book`.
     :param allow_self_fill: Likewise.

@@ -38,6 +38,7 @@ customer that calls the ETRM's own API, is then the likely way in.
 | `ETRM_TOKEN` | Sent as a bearer token, if the address needs one |
 | `TRADE_KAFKA_TOPIC` | Instead of `ETRM_URL`: put the same requests on this topic |
 | `TRADE_REPLY_KAFKA_TOPIC` | With `TRADE_KAFKA_TOPIC`: the topic the ETRM side answers on |
+| `FIRM_POSITION_KAFKA_TOPIC` | The topic [the firm's position](#the-firms-position) in exchange contracts arrives on |
 
 Most customers already have something that consumes trades and maps them to their ETRM's templates: the
 vendor's own gateway, a Kafka consumer or a mapping layer of their own. Use whichever of the two it takes.
@@ -235,7 +236,35 @@ A refused trade is put right on the ETRM side, usually by application support: a
 request again and answer again. If it should not be booked at all, cancel it here. The ETRM never had it, so refusing the
 cancellation as well settles it.
 
-Each customer needs their own pair of topics.
+Each customer needs their own topics.
+
+## The firm's position
+
+An exchange's position limit covers the whole firm, and this platform only knows its own trades. With
+`FIRM_POSITION_KAFKA_TOPIC` set, the ETRM side sends everything the firm holds in futures and listed options, and the
+position limit check counts it. Send the whole position each time, every few minutes or whenever it changes:
+
+```json
+{
+  "asOf": "2027-01-04T15:30:00Z",
+  "positions": [
+    {"instrument": "NG FUTURE NYMEX", "contractMonth": "2027-02", "lots": 40},
+    {"instrument": "NG EUROPEAN OPTION NYMEX", "contractMonth": "2027-02", "optionType": "Call", "strike": 4, "lots": -5}
+  ]
+}
+```
+
+- `lots` is above zero if the firm has bought and below if it has sold. Several rows for one contract, such as one for
+  each portfolio, are added up. A contract that is left out is taken as not held.
+- `instrument` is the name in the mapping file's `futures`, or `NYMEX NG` and `NYMEX LN/option` without a mapping file.
+  Contracts that are not in the product list are not counted.
+- **`asOf` must mean "has every deal booked up to this time", and trades made here must be in it.** They are taken out
+  again, going by which ones the ETRM had acknowledged by then, so that none counts twice. That is why this needs
+  `ETRM_URL` or `TRADE_REPLY_KAFKA_TOPIC`.
+- If the ETRM refuses a trade and someone books it there by hand, answer `acknowledged` for it. Otherwise it counts twice.
+- A trade booked just before `asOf` whose answer arrives just after it counts twice until the next report.
+- A report that cannot be read, or is no newer than the last, is passed over whole and the last one stands. Until
+  the first arrives, orders for futures and listed options are refused.
 
 ## Trying it without the ETRM
 
