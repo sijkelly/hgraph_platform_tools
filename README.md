@@ -198,7 +198,21 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
 - **Time zone** — Where the product is delivered, for counting the hours of a `MW` quantity.
 - **Changing the list** — Keep a product while any order or recent fill uses it. Without it those cannot be
   valued, and new orders for the same counterparty are refused.
-- Everything still books as a fixed-for-floating swap on `commodity_reference`.
+- **Swap or future** — A product books as a fixed-for-floating swap on `commodity_reference`, unless it is an
+  exchange future. A future also needs `exchange`, `contract_code` and a lot size:
+
+  ```json
+  {
+    "name": "Henry Hub Future", "pricing_instrument": "future", "exchange": "NYMEX", "contract_code": "NG",
+    "commodity_reference": "NATURAL GAS-HENRY HUB-NYMEX", "currency": "USD", "price_unit": "MMBtu",
+    "lot_size": 10000, "lot_unit": "MMBtu/month", "tickers": ["NG"]
+  }
+  ```
+
+  It is ordered in whole lots of one contract month, and has its own row in the desk's position. Its counterparty is
+  the clearing broker, whose credit limit it uses at full value: margin is not modelled. Orders are not sent to the
+  exchange; a person records the fill. A ticker such as `NG` can belong to the swap or the future, not both. The
+  platform does not know when a contract stops trading, so it does not refuse an expired one.
 
 ### Database
 - **SQLite by default** — With nothing configured, each store is a SQLite file in the API's database

@@ -58,7 +58,10 @@ def test_the_demo_list_is_used_without_a_file_and_is_itself_valid(write, monkeyp
         ({"lot_unit": "lots"}, "unit 'lots' cannot be used"),
         ({"timezone": "London"}, "timezone 'London' is not known"),
         ({"aliases": "Brent"}, "aliases must be a list"),
-        ({"pricing_instrument": "option"}, "fixed-for-floating swap"),
+        ({"pricing_instrument": "option"}, "must be 'future' or a fixed-for-floating swap"),
+        ({"pricing_instrument": "future_spread"}, "must be 'future' or a fixed-for-floating swap"),
+        ({"pricing_instrument": "future"}, "a future also needs exchange, contract_code"),
+        ({"contract_code": "B"}, "contract_code is only for a future"),
         ({"name": 5}, "name must be text"),
     ],
 )

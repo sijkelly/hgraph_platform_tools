@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Iterable
 
-from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, parse_delivery_period
+from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, parse_delivery_period, usable_units
 
 __all__ = ("RulesReading", "read_with_rules")
 
@@ -351,9 +351,9 @@ def read_with_rules(
     if quantity and not unit:
         product = next((product for product in products if product.name == instrument), None)
         if product and product.price_unit:
-            unit = product.price_unit
+            unit = usable_units(product)[0]
             notes.append(f"No unit was given, so {unit} is assumed")
-            if float(quantity) < 1_000:
+            if float(quantity) < 1_000 and not product.is_future:
                 doubts.append(f"{quantity} with no unit could mean {quantity} lots")
     traded_in = next((product.currency for product in products if product.name == instrument), "")
     if traded_in and currencies - {traded_in}:

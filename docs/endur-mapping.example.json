@@ -14,6 +14,9 @@
     "NATURAL GAS-TTF-ICE ENDEX": {"template": "OMS TTF FIXED FLOAT SWAP", "index": "TTF_ICE"},
     "ELECTRICITY-PJM-WESTERN HUB-REAL TIME": {"template": "OMS POWER FIXED FLOAT SWAP", "index": "PJM_WH_RT"}
   },
+  "futures": {
+    "NYMEX NG": "NG FUTURE NYMEX"
+  },
   "units": {
     "MMBtu": "MMBTU",
     "MWh": "MWH",

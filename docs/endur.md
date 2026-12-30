@@ -44,6 +44,7 @@ the customer's counterparties, so **keep it out of this repository**.
 | `counterparties` | Counterparty symbol → Endur business unit |
 | `portfolios` | Portfolio → Endur portfolio. `PORTFOLIO/BOOK` wins over `PORTFOLIO` where one book goes elsewhere |
 | `products` | A product's `commodity_reference` → the deal template to book from, and the price index |
+| `futures` | Exchange and contract code of each future, such as `NYMEX NG` → holding instrument. Only needed for futures |
 | `units` | `MMBtu`, `MWh`, `MW`, `bbl` → Endur's units |
 | `traders` | User ID → Endur trader. Leave it out to send no trader |
 | `info_fields` | Extra fields to fill on the deal → one of `tradeId`, `version`, `portfolio`, `book`, `trader`, `changeReason`, `executedAt`, `exchange` |
@@ -88,9 +89,24 @@ It receives one JSON object per request, by HTTP `POST` or as a Kafka message ke
 }
 ```
 
-Every trade is a fixed-for-floating swap. The buyer pays `fixedPrice` and receives `index`. `quantity` is per
+This one is a fixed-for-floating swap. The buyer pays `fixedPrice` and receives `index`. `quantity` is per
 `quantityFrequency` (`Term` for the whole period, `PerMonth`, `PerCalendarDay` or `PerHour`), and `totalQuantity` is
 the whole period. Prices can be negative.
+
+An exchange future has these instead of `template`, `startDate`, `endDate`, `index`, `fixedPrice` and the three
+`quantity` fields:
+
+```json
+{
+  "holdingInstrument": "NG FUTURE NYMEX",
+  "contractMonth": "2027-01",
+  "lots": 5,
+  "price": 3.4
+}
+```
+
+`holdingInstrument` is one name for every month, so the Endur side finds the contract from it and `contractMonth`.
+`totalQuantity` is the lots in the price unit, and `externalBusinessUnit` is the clearing broker.
 
 `tradeDate` is the date in UTC, which late in a US trading day is tomorrow's. Where the business day matters, work it
 out from `executedAt`, when the fill was recorded here, and `exchange`, the one whose price the product settles
@@ -99,7 +115,7 @@ against. `exchange` is empty if the product list does not give one.
 1. **Keep `reference` and `version` on the deal**, where they can be searched.
 2. **Ignore repeats.** A request can arrive twice. If the deal already has that version or a later one, change nothing
    and answer with its deal number again.
-3. **`new`** books a deal from `template`. The first one a deal gets is not always version 1.
+3. **`new`** books a deal from `template`, or on `holdingInstrument`. The first one a deal gets is not always version 1.
 4. **`amend`** finds the deal by `reference` and changes it. Only quantity, price, portfolio or book can differ, but the
    full terms are sent.
 5. **`cancel`** finds the deal by `reference` and cancels it.

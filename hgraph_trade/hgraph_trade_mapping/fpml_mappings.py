@@ -86,6 +86,10 @@ HGRAPH_TO_FPML_INSTRUMENT_MAPPING = {
     },
     "future": {
         "contract_price": "contractPrice",
+        "contract_code": "contractCode",
+        "contract_month": "contractMonth",
+        "lots": "numberOfLots",
+        "price_unit": "priceUnit",
         "expiry_date": "expiryDate",
         "exchange": "exchange",
         "delivery_location": "deliveryLocation",

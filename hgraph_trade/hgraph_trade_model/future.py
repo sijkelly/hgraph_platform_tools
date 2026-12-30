@@ -29,6 +29,9 @@ def create_commodity_future(trade_data: Dict[str, Any]) -> list:
     future = {
         "buySell": fpml_data.get("buySell", ""),
         "tradeDate": fpml_data.get("tradeDate", ""),
+        "contractCode": fpml_data.get("contractCode", ""),
+        "contractMonth": fpml_data.get("contractMonth", ""),
+        "numberOfLots": fpml_data.get("numberOfLots", ""),
         "expiryDate": fpml_data.get("expiryDate", ""),
         "underlyer": fpml_data.get("underlyer", ""),
         "notionalQuantity": {"quantity": fpml_data.get("quantity", ""), "unit": fpml_data.get("unit", "")},
