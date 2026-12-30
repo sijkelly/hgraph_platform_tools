@@ -339,6 +339,15 @@ class ProposeOrderRequest(CreateOrderRequest):
     rationale: str = ""
 
 
+class ConfirmProposalRequest(BaseModel):
+    """What to order instead of the terms proposed, if the person confirming changed any.
+
+    :param order: Every term, not only those that changed.
+    """
+
+    order: CreateOrderRequest | None = None
+
+
 class ProposalDecisionRequest(BaseModel):
     """Optional reason when dismissing a proposal."""
 
@@ -350,11 +359,13 @@ class ProposalResponse(BaseModel):
 
     ``status`` is ``Proposed``, ``Confirmed`` or ``Dismissed``.  ``order_id`` is set once confirmed.
     A strip's ``order`` has its ``months``, and the quantity and average price that follow from them.
+    ``confirmed_order`` is what was ordered if whoever confirmed it changed the terms; ``order`` stays as drafted.
     """
 
     proposal_id: str
     status: str
     order: CreateOrderRequest
+    confirmed_order: CreateOrderRequest | None
     proposed_by: str
     source_text: str
     rationale: str

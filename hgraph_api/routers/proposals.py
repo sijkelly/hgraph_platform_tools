@@ -2,7 +2,8 @@
 
 Creating a proposal changes nothing in the order book.  Confirming one submits the order as
 the confirming user, through the same checks as any other order, and the person confirming
-must not be the one who drafted it.
+must not be the one who drafted it.  They can change the terms as they confirm, and the draft
+stays on record as it was.
 """
 
 import logging
@@ -13,6 +14,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from hgraph_api.routers.orders import order_details_from_request, submit_new_order
 from hgraph_api.schemas.orders import (
+    ConfirmProposalRequest,
     CreateOrderRequest,
     OrderResponse,
     ProposalDecisionRequest,
@@ -20,6 +22,7 @@ from hgraph_api.schemas.orders import (
     ProposeOrderRequest,
 )
 from hgraph_api.services.order_engine import format_number, new_order_id, order_db_target
+from hgraph_oms.model import OrderDetails
 from hgraph_oms.proposals import CONFIRMED, DISMISSED, PROPOSED, OrderProposal, ProposalStore
 
 __all__ = ("router", "PROPOSALS_DB")
@@ -51,6 +54,9 @@ def _response(proposal: OrderProposal) -> ProposalResponse:
         proposal_id=proposal.proposal_id,
         status=proposal.status,
         order=CreateOrderRequest(**proposal.fields),
+        confirmed_order=(
+            CreateOrderRequest(**proposal.confirmed_fields) if proposal.confirmed_fields is not None else None
+        ),
         proposed_by=proposal.proposed_by,
         source_text=proposal.source_text,
         rationale=proposal.rationale,
@@ -60,6 +66,14 @@ def _response(proposal: OrderProposal) -> ProposalResponse:
         order_id=proposal.order_id,
         reason=proposal.reason,
     )
+
+
+def _to_show(order: CreateOrderRequest, details: OrderDetails) -> dict[str, Any]:
+    """The terms to keep: those given, with the quantity and price that follow from a strip's months."""
+    fields = order.model_dump(include=set(CreateOrderRequest.model_fields))
+    if details.months:
+        fields |= {"quantity": format_number(details.quantity), "price": format_number(details.price)}
+    return fields
 
 
 def _as_order(fields: dict[str, Any]) -> CreateOrderRequest:
@@ -84,11 +98,8 @@ def _open_proposal(store: ProposalStore, proposal_id: str) -> OrderProposal:
 def propose_order(request_body: ProposeOrderRequest, request: Request) -> ProposalResponse:
     """Draft an order for a person to confirm. A malformed order is refused with 400."""
     details = order_details_from_request(request_body, request)  # refuse what could never be submitted
-    fields = request_body.model_dump(include=set(CreateOrderRequest.model_fields))
-    if details.months:
-        fields |= {"quantity": format_number(details.quantity), "price": format_number(details.price)}
     proposal = _store(request).create(
-        fields,
+        _to_show(request_body, details),
         proposed_by=_user_id(request),
         source_text=request_body.source_text,
         rationale=request_body.rationale,
@@ -112,8 +123,10 @@ def get_proposal(proposal_id: str, request: Request) -> ProposalResponse:
 
 
 @router.post("/{proposal_id}/confirm", response_model=OrderResponse, status_code=201)
-def confirm_proposal(proposal_id: str, request: Request) -> OrderResponse:
-    """Submit the proposed order as the confirming user.
+def confirm_proposal(
+    proposal_id: str, request: Request, request_body: ConfirmProposalRequest | None = None
+) -> OrderResponse:
+    """Submit the proposed order as the confirming user, or the terms they give in its place.
 
     Refused with 403 if the confirming user drafted the proposal.  If a pre-trade check refuses
     the order, the proposal stays confirmed and points at the ``Rejected`` order.
@@ -124,10 +137,16 @@ def confirm_proposal(proposal_id: str, request: Request) -> OrderResponse:
     if user_id == proposal.proposed_by:
         raise HTTPException(status_code=403, detail="A proposal must be confirmed by someone other than its author")
 
-    details = order_details_from_request(_as_order(proposal.fields), request)
+    drafted = _as_order(proposal.fields)
+    order = (request_body.order if request_body else None) or drafted
+    details = order_details_from_request(order, request)
+    confirmed_fields = None if order == drafted else _to_show(order, details)
     order_id = new_order_id()
     # Claim the proposal first so two people confirming at once cannot both submit an order
-    if store.decide(proposal_id, CONFIRMED, decided_by=user_id, order_id=order_id) is None:
+    decided = store.decide(
+        proposal_id, CONFIRMED, decided_by=user_id, order_id=order_id, confirmed_fields=confirmed_fields
+    )
+    if decided is None:
         raise HTTPException(status_code=409, detail=f"Proposal {proposal_id} has already been decided")
     try:
         return submit_new_order(request, details, order_id=order_id)

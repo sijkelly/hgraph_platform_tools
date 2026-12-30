@@ -174,7 +174,8 @@ already seen.
 - **Proposals, confirmed by a person** — An agent drafts an order with `POST /api/v1/proposals`, which changes
   nothing in the order book. A person confirms it (`POST /api/v1/proposals/{id}/confirm`), which submits the
   order under their name through the normal credit check, or dismisses it. The author of a proposal cannot
-  confirm it. It can be for an option, or a strip that varies by month.
+  confirm it. Whoever confirms can send changed terms as `order`: the draft stays as it was, and `confirmed_order`
+  says what was ordered. It can be for an option, or a strip that varies by month.
 - **Price requests** — Sales asks the desk for a price with `POST /api/v1/price-requests`. A trader answers with a
   price and how many minutes it stands (`/{id}/quote`), and can change it or decline. Sales can ask again
   (`/{id}/ask-again`) or place the order at that price (`/{id}/order`), which goes through the normal credit
