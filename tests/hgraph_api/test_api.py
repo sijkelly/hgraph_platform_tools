@@ -1239,6 +1239,35 @@ def test_fill_books_a_trade_through_the_pipeline(client, db_dir):
     assert client.get("/api/v1/orders/ORD-NONEXIST/trades").status_code == 404
 
 
+def test_positions_follow_the_trades(client):
+    """They count a fill at once, follow a correction, and say which trades they leave out."""
+    order_id = _working_order(client, delivery_period="February 2090")
+    unclear = _working_order(client, delivery_period="next winter")
+    assert client.get("/api/v1/positions").json() == {"positions": [], "uncounted": []}
+
+    client.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "20000", "price": "3.40"})
+    client.post(f"/api/v1/orders/{unclear}/fills", json={"quantity": "100", "price": "3.40"})
+    found = client.get("/api/v1/positions").json()
+    assert found["positions"] == [
+        {
+            "instrument": "Henry Hub Natural Gas",
+            "month": "2090-02",
+            "unit": "MMBtu",
+            "bought": 20000,
+            "sold": 0,
+            "net": 20000,
+            "trades": 1,
+        }
+    ]
+    (left_out,) = found["uncounted"]
+    assert left_out["trade_id"] == f"{unclear}-F1"
+    assert "not understood" in left_out["reason"]
+
+    corrected = client.post(f"/api/v1/trades/{order_id}-F1/correct", json={"quantity": "12000", "reason": "Typo"})
+    assert corrected.status_code == 200
+    assert client.get("/api/v1/positions").json()["positions"][0]["net"] == 12000
+
+
 def test_fill_that_cannot_be_booked_is_still_filled_and_reported_as_failed(client):
     """The execution happened, so the order fills; the booking failure is visible, not swallowed."""
     order_id = _working_order(client, delivery_period="next winter")
