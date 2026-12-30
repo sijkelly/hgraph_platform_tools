@@ -1,0 +1,119 @@
+"""Tests for ordering an option through the API, up to the booked trade, the position and a restart."""
+
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from hgraph_api.app import create_app
+from hgraph_oms.products import DEFAULT_PRODUCTS
+from tests.credit_lines import grant_credit
+from tests.hgraph_oms.test_options import LISTED, OTC
+
+ORDER = {
+    "instrument": LISTED.name,
+    "side": "Buy",
+    "quantity": "5",
+    "unit": "lots",
+    "price": "0.25",
+    "counterparty": "ACME",
+    "delivery_period": "February 2090",
+    "portfolio": "GAS",
+    "book": "B1",
+    "option_type": "Call",
+    "strike": "4",
+}
+
+
+def _client(path) -> TestClient:
+    app = create_app()
+    app.state.db_dir = str(path)
+    return TestClient(app, headers={"X-User-Id": "test-user"})
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    products = tmp_path / "products.json"
+    products.write_text(json.dumps([asdict(product) for product in (*DEFAULT_PRODUCTS, LISTED, OTC)]))
+    monkeypatch.setenv("PRODUCTS_FILE", str(products))
+    grant_credit(str(tmp_path / "credit_data.db"), amount=300_000.0)
+    with _client(tmp_path) as c:
+        yield c
+
+
+def test_an_option_is_entered_filled_booked_and_kept(client, tmp_path):
+    entered = client.post("/api/v1/orders", json=ORDER).json()
+    assert (entered["option_type"], entered["strike"], entered["price"]) == ("Call", "4", "0.25")
+    order = f"/api/v1/orders/{entered['order_id']}"
+    client.patch(order, json={"status": "Working"})
+    for price in ("0", "-1"):
+        refused = client.post(f"{order}/fills", json={"quantity": "5", "price": price})
+        assert refused.status_code >= 400 and "premium" in refused.json()["detail"]
+    assert client.post(f"{order}/fills", json={"quantity": "5", "price": "0.24"}).status_code < 300
+    (trade,) = client.get("/api/v1/trades").json()
+    assert trade["status"] == "Booked"
+    (option,) = json.loads(Path(trade["detail"]).read_text())["tradeEconomics"].values()
+    assert (option["optionType"], option["strikePrice"], option["premium"]["premiumPerUnit"]) == ("Call", 4, 0.24)
+    position = client.get("/api/v1/positions").json()
+    assert position["positions"] == []
+    assert [(p["option_type"], p["strike"], p["net_lots"]) for p in position["options"]] == [("Call", 4.0, 5.0)]
+
+
+def test_an_option_survives_a_restart(client, tmp_path):
+    order_id = client.post("/api/v1/orders", json=ORDER).json()["order_id"]
+    client.__exit__(None, None, None)
+    with _client(tmp_path) as again:
+        order = again.get(f"/api/v1/orders/{order_id}").json()
+        assert (order["option_type"], order["strike"]) == ("Call", "4")
+
+
+@pytest.mark.parametrize(
+    "changes,problem",
+    [
+        ({"option_type": "", "strike": ""}, "must be a Call or a Put with a strike"),
+        ({"strike": ""}, "needs a strike"),
+        ({"strike": "four"}, "Strike must be a number"),
+        ({"price": "-1"}, "premium, which must be above zero"),
+        ({"quantity": "0.5"}, "whole lots"),
+        ({"instrument": "Henry Hub Natural Gas"}, "is a swap, so it cannot be a Call"),
+    ],
+)
+def test_an_option_without_proper_terms_is_refused(client, changes, problem):
+    refused = client.post("/api/v1/orders", json={**ORDER, **changes})
+    assert refused.status_code == 400 and problem in refused.json()["detail"]
+
+
+def test_an_option_is_checked_against_credit_at_its_strike(client):
+    """10 lots at a strike of 4 is $400,000, over the $300,000 limit, though the premium is only $25,000."""
+    assert client.post("/api/v1/orders", json={**ORDER, "quantity": "10"}).status_code == 422
+
+
+def test_an_agent_cannot_draft_an_option_yet(client):
+    """The person confirming it is not shown the strike."""
+    assert client.post("/api/v1/proposals", json=ORDER).status_code == 422
+    drafted = client.post("/api/v1/proposals", json={**ORDER, "option_type": "", "strike": ""})
+    assert drafted.status_code == 400
+
+
+def test_an_option_over_the_counter_uses_the_units_of_a_swap(client):
+    order = {**ORDER, "instrument": OTC.name, "quantity": "3000", "unit": "bbl", "price": "2", "strike": "60"}
+    assert client.post("/api/v1/orders", json={**order, "delivery_period": "Q1 2090"}).status_code == 201
+
+
+def test_an_option_strip_keeps_its_strike(client):
+    months = [
+        {"month": f"2090-0{i}", "quantity": "1000", "price": premium} for i, premium in ((1, "2"), (2, "3"), (3, "4"))
+    ]
+    changes = {"instrument": OTC.name, "unit": "bbl", "strike": "60", "delivery_period": "Q1 2090"}
+    entered = client.post(
+        "/api/v1/orders", json={**ORDER, **changes, "months": months, "quantity": "", "price": ""}
+    ).json()
+    assert (entered["strike"], entered["price"], entered["months"]) == ("60", "3", months)
+
+
+def test_the_screens_are_told_which_products_are_options(client):
+    products = {p["instrument"]: p for p in client.get("/api/v1/products").json()}
+    assert (products[OTC.name]["kind"], products[OTC.name]["exercise_style"]) == ("option", "European")
+    assert (products["WTI Crude Oil"]["kind"], products["WTI Crude Oil"]["exercise_style"]) == ("swap", "")

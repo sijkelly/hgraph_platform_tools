@@ -181,6 +181,7 @@ def notice_message(notice: CreditNotice, rules: CreditRules) -> dict[str, Any]:
         "unit": details.unit,
         "price": details.price,
         "delivery_period": details.delivery_period,
+        **({"option_type": details.option_type, "strike": details.strike} if details.option_type else {}),
         "entered_by": order.created_by,
     }
     if notice.event == OVERRIDE:

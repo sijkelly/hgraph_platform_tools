@@ -221,6 +221,15 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   the clearing broker, whose credit limit it uses at full value: margin is not modelled. Orders are not sent to the
   exchange; a person records the fill. A ticker such as `NG` can belong to the swap or the future, not both. The
   platform does not know when a contract stops trading, so it does not refuse an expired one.
+- **Option** — `"pricing_instrument": "option"` and `"exercise_style": "European"` (or `"American"`). With an
+  `exchange`, `contract_code` and lot size it is a listed option, ordered in whole lots of one contract month like a
+  future. Without a `contract_code` it is over the counter: ordered in the units of a swap, over any period, and
+  `pricing` says what it settles on (`"average"` makes it an average-price option).
+
+  An order needs `option_type` (`Call` or `Put`) and `strike`, and its price is the premium. Credit counts an option
+  bought or sold at its strike times its quantity, as a swap at that price would. Options are apart in the desk's
+  position, by strike: they are not turned into an equivalent in futures. They are entered by hand: typed messages and
+  an AI agent's drafts cannot give a strike yet.
 
 ### Database
 - **SQLite by default** — With nothing configured, each store is a SQLite file in the API's database

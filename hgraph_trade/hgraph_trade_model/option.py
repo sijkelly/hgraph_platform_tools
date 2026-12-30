@@ -9,6 +9,7 @@ Bermudan) and calculates premiums if they are not explicitly provided.
 
 from typing import Dict, Any
 from hgraph_trade.hgraph_trade_mapping.fpml_mappings import get_global_mapping, get_instrument_mapping
+from hgraph_trade.hgraph_trade_model.swap import build_settlement_periods
 
 __all__ = ("create_commodity_option",)
 
@@ -53,6 +54,23 @@ def create_commodity_option(trade_data: Dict[str, Any]) -> list:
         },
         "exerciseStyle": fpml_data.get("exerciseStyle", ""),
     }
+
+    # What only some options have: a listed one its contract, one over the counter its delivery
+    for name in (
+        "optionType",
+        "exchange",
+        "contractCode",
+        "contractMonth",
+        "numberOfLots",
+        "terminationDate",
+        "deliveryQuantity",
+        "deliveryMonths",
+        "pricing",
+    ):
+        if fpml_data.get(name):
+            option[name] = fpml_data[name]
+    if settlement_periods := build_settlement_periods(fpml_data):
+        option["settlementPeriods"] = settlement_periods
 
     if fpml_data.get("exerciseStyle") == "Bermudan":
         option["exerciseDates"] = fpml_data.get("exerciseDates", [])

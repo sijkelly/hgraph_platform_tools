@@ -49,8 +49,9 @@ class EtrmMapping:
     :param portfolios: The ETRM portfolio for each ``portfolio`` or, more precisely, ``portfolio/book``.
     :param products: Template and index for each product's ``commodity_reference``, followed by ``/peak`` or
         ``/off-peak`` for power delivered only in those hours, and then by its ``pricing`` if it has one
-        (``/average``).
-    :param futures: The instrument for each future, by exchange and contract code (``NYMEX NG``).
+        (``/average``).  An option over the counter ends in ``/option``.
+    :param futures: The instrument for each future and listed option, by exchange and contract code: ``NYMEX NG``,
+        or ``NYMEX LN/option`` for an option.
     :param units: The ETRM's name for each unit.
     :param traders: The ETRM name for each user ID.  Empty: deals are sent without a trader.
     :param extra_fields: Extra fields to fill on the deal: the ETRM field name, and which of our values goes in it.
@@ -156,8 +157,10 @@ def _portfolio(mapping: EtrmMapping, portfolio: str, book: str) -> str:
     return in_book or _lookup(mapping.portfolios, portfolio, "portfolio")
 
 
-def _product_key(reference: str, load: str, pricing: str) -> str:
-    return "/".join(part for part in (reference, load, pricing) if part) if reference else ""
+def _product_key(reference: str, load: str, pricing: str, option: bool = False) -> str:
+    return (
+        "/".join(part for part in (reference, load, pricing, "option" if option else "") if part) if reference else ""
+    )
 
 
 def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: EtrmMapping) -> dict[str, Any]:
@@ -192,6 +195,52 @@ def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: 
     }
 
 
+def _contract_key(exchange: str, contract_code: str, *, option: bool = False) -> str:
+    """Return what an exchange's contract is mapped by.  An option can have the same code as its future."""
+    return f"{exchange} {contract_code}{'/option' if option else ''}"
+
+
+def _option_terms(option: Mapping[str, Any], mapping: EtrmMapping) -> dict[str, Any]:
+    if option["buySell"] not in ("buy", "sell"):
+        raise ValueError("The trade does not say which side we are on")
+    terms = {
+        "optionType": option["optionType"],
+        "exerciseStyle": option["exerciseStyle"],
+        "strike": option["strikePrice"],
+        "buySell": option["buySell"].capitalize(),
+        "premium": option["premium"]["premiumPerUnit"],
+        "totalPremium": option["premium"]["totalPremium"],
+        "currency": option["paymentCurrency"],
+        "priceUnit": _lookup(mapping.units, option["priceUnit"], "unit"),
+        "totalQuantity": option["notionalQuantity"]["quantity"],
+        "totalQuantityUnit": _lookup(mapping.units, option["notionalQuantity"]["unit"], "unit"),
+    }
+    if "contractCode" in option:
+        return terms | {
+            "instrument": _lookup(
+                mapping.futures, _contract_key(option["exchange"], option["contractCode"], option=True), "listed option"
+            ),
+            "contractMonth": option["contractMonth"],
+            "lots": option["numberOfLots"],
+        }
+    periods, pricing = option.get("settlementPeriods"), option.get("pricing", "")
+    key = _product_key(option["underlyer"], _LOADS[periods["loadType"]] if periods else "", pricing, option=True)
+    product = _lookup(mapping.products, key, "product")
+    quantity = option["deliveryQuantity"]
+    return terms | {
+        "template": product.template,
+        "index": product.index,
+        "startDate": option["effectiveDate"],
+        "endDate": option["terminationDate"],
+        "quantity": quantity["quantity"],
+        "quantityUnit": _lookup(mapping.units, quantity["quantityUnit"], "unit"),
+        "quantityFrequency": quantity["quantityFrequency"],
+        **({"pricing": pricing} if pricing else {}),
+        **({"settlementPeriods": dict(periods)} if periods else {}),
+        **({"months": [dict(month) for month in option["deliveryMonths"]]} if option.get("deliveryMonths") else {}),
+    }
+
+
 def _future_terms(future: Mapping[str, Any], mapping: EtrmMapping) -> dict[str, Any]:
     if future["buySell"] not in ("buy", "sell"):
         raise ValueError("The trade does not say which side we are on")
@@ -214,7 +263,7 @@ def deal_request(message: Mapping[str, Any], mapping: EtrmMapping) -> dict[str, 
 
     ``reference`` is the same on every version of a trade, so the ETRM side can find the deal again.
 
-    :raises ValueError: If the trade is not a commodity swap or future, or needs a name the mapping does not have.
+    :raises ValueError: If the trade is not a commodity swap, future or option, or needs a name the mapping does not have.
     """
     try:
         action = _ACTIONS[message["messageHeader"]["messageType"]]
@@ -235,6 +284,8 @@ def deal_request(message: Mapping[str, Any], mapping: EtrmMapping) -> dict[str, 
         }
         if "commodityFuture" in economics:
             terms = _future_terms(economics["commodityFuture"], mapping)
+        elif "commodityOption" in economics:
+            terms = _option_terms(economics["commodityOption"], mapping)
         else:
             terms = _swap_terms(economics["commoditySwap"], internal, external, mapping)
         request = {
@@ -270,8 +321,8 @@ def etrm_gaps(
 ) -> dict[str, tuple[str, ...]]:
     """Return the names this deployment uses that the mapping does not have, by kind."""
     products = tuple(products)
-    swaps = [product for product in products if not product.is_future]
-    futures = [product for product in products if product.is_future]
+    swaps = [product for product in products if not product.is_listed]  # and options over the counter
+    futures = [product for product in products if product.is_listed]
     units = {quantity_terms(unit, product).unit for product in swaps for unit in usable_units(product)}
     units |= {product.price_unit for product in futures}
     # A portfolio may be mapped book by book instead
@@ -279,9 +330,13 @@ def etrm_gaps(
     gaps = {
         "counterparties": set(counterparties) - set(mapping.counterparties),
         "portfolios": set(portfolios) - mapped_portfolios,
-        "products": {_product_key(product.commodity_reference, product.load, product.pricing) for product in swaps}
+        "products": {
+            _product_key(product.commodity_reference, product.load, product.pricing, product.is_option)
+            for product in swaps
+        }
         - set(mapping.products),
-        "futures": {f"{product.exchange} {product.contract_code}" for product in futures} - set(mapping.futures),
+        "futures": {_contract_key(p.exchange, p.contract_code, option=p.is_option) for p in futures}
+        - set(mapping.futures),
         "units": units - set(mapping.units),
         "traders": set(traders) - set(mapping.traders) if mapping.traders else set(),
     }

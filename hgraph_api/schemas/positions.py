@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel
 
-__all__ = ("PositionResponse", "PositionsResponse", "UncountedTradeResponse")
+__all__ = ("OptionPositionResponse", "PositionResponse", "PositionsResponse", "UncountedTradeResponse")
 
 
 class PositionResponse(BaseModel):
@@ -25,6 +25,13 @@ class PositionResponse(BaseModel):
     trades: int
 
 
+class OptionPositionResponse(PositionResponse):
+    """The same for the calls or puts at one strike."""
+
+    option_type: str
+    strike: float
+
+
 class UncountedTradeResponse(BaseModel):
     """A trade that is in no position, and why."""
 
@@ -36,4 +43,5 @@ class PositionsResponse(BaseModel):
     """The desk's positions, from trades made on this platform only."""
 
     positions: list[PositionResponse]
+    options: list[OptionPositionResponse]
     uncounted: list[UncountedTradeResponse]

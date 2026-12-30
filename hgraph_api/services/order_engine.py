@@ -323,6 +323,8 @@ def details_from_fields(
     order_type: str = "Limit",
     portfolio: str = "",
     book: str = "",
+    option_type: str = "",
+    strike: str = "",
 ) -> OrderDetails:
     """Build :class:`OrderDetails` from the API's string fields.
 
@@ -350,6 +352,8 @@ def details_from_fields(
         delivery_period=delivery_period,
         portfolio=portfolio,
         book=book,
+        option_type=option_type,
+        strike=parse_number(strike, "Strike") if strike.strip() else None,
     )
 
 
@@ -415,6 +419,8 @@ def order_to_dict(order: OrderSnapshot) -> dict[str, Any]:
             {"month": m.month, "quantity": format_number(m.quantity), "price": format_number(m.price)}
             for m in details.months
         ],
+        "option_type": details.option_type,
+        "strike": format_number(details.strike),
         "status": order.status.value,
         "filled_quantity": format_number(order.filled_quantity) if order.filled_quantity else "",
         "average_price": format_number(order.average_price),

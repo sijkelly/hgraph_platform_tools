@@ -80,6 +80,8 @@ class OrderDetails:
     :param price: Limit price per unit, or ``None`` for a market order.
     :param months: The volume, and perhaps the price, of each month of a strip that is not the same throughout.
         ``quantity`` and ``price`` are then what it comes to if it were: see :mod:`hgraph_oms.strips`.
+    :param option_type: ``Call`` or ``Put`` for an option, whose ``price`` is its premium.  Empty for anything else.
+    :param strike: An option's strike, in the product's currency and price unit.
     """
 
     instrument: str
@@ -92,6 +94,8 @@ class OrderDetails:
     portfolio: str = ""
     book: str = ""
     months: tuple[StripMonth, ...] = ()
+    option_type: str = ""
+    strike: float | None = None
 
     @property
     def has_month_prices(self) -> bool:

@@ -94,6 +94,14 @@ def _price_at_risk(price: float, instrument: str, rules: CreditRules) -> float:
     return max(abs(price), _buffered_reference(instrument, rules) or 0.0)
 
 
+def _option_at_risk(strike: float, premium: float | None) -> float:
+    """Return what one unit of an option counts for: its strike, as a swap at that price would.
+
+    The premium alone would hide what the other side may owe once the market has moved.
+    """
+    return max(strike, premium or 0.0)
+
+
 def assumed_price(details: OrderDetails, rules: CreditRules) -> float:
     """Return the price per unit an order is valued at, which is always above zero.
 
@@ -103,6 +111,8 @@ def assumed_price(details: OrderDetails, rules: CreditRules) -> float:
     :raises ValueError: If the instrument is not known, or has no reference price and the order needs one
         because it is a market order or at a price of zero.
     """
+    if details.strike is not None:
+        return _option_at_risk(details.strike, details.price)
     if details.price is not None:
         value = _price_at_risk(details.price, details.instrument, rules)
         if not value:
@@ -129,7 +139,7 @@ def convert(amount: float, currency: str, to_currency: str, rules: CreditRules) 
     raise ValueError(f"no exchange rate is configured from {currency} to {to_currency}")
 
 
-def _unreported(fill: OrderFill, instrument: str, rules: CreditRules, reported_to: datetime | None) -> float:
+def _unreported(fill: OrderFill, details: OrderDetails, rules: CreditRules, reported_to: datetime | None) -> float:
     """Return what a fill takes from credit beyond what the credit system knows of it.
 
     If the credit system had the fill before it was corrected, only an increase counts.  After a decrease
@@ -137,7 +147,9 @@ def _unreported(fill: OrderFill, instrument: str, rules: CreditRules, reported_t
     """
 
     def value(terms: OrderFill | FillTerms) -> float:
-        return terms.quantity * _price_at_risk(terms.price, instrument, rules)
+        if details.strike is not None:
+            return terms.quantity * _option_at_risk(details.strike, terms.price)
+        return terms.quantity * _price_at_risk(terms.price, details.instrument, rules)
 
     now = 0.0 if fill.cancelled else value(fill)
     if reported_to is None or fill.at is None or fill.at > reported_to:
@@ -164,7 +176,7 @@ def order_exposure(
     if order.is_open:
         amount += order.remaining_quantity * assumed_price(order.details, rules)
     for fill in order.fills:
-        unreported = _unreported(fill, order.details.instrument, rules, reported_to)
+        unreported = _unreported(fill, order.details, rules, reported_to)
         if unreported:
             amount += unreported
             counts = True

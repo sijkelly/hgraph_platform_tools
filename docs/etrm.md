@@ -61,8 +61,8 @@ the customer's counterparties, so **keep it out of this repository**.
 | `our_party` | Our side of every deal |
 | `counterparties` | Counterparty symbol → its name in the ETRM |
 | `portfolios` | Portfolio → the ETRM portfolio. `PORTFOLIO/BOOK` wins over `PORTFOLIO` where one book goes elsewhere |
-| `products` | A product's `commodity_reference` → the deal template or trade type to book, and the price index. Peak and off-peak power add `/peak` or `/off-peak` to it, and a product with a `pricing` adds that last: `/average`, `/last-day` or `/penultimate-day` |
-| `futures` | Exchange and contract code of each future, such as `NYMEX NG` → the instrument it is booked on. Only needed for futures |
+| `products` | A product's `commodity_reference` → the deal template or trade type to book, and the price index. Peak and off-peak power add `/peak` or `/off-peak` to it, and a product with a `pricing` adds that last: `/average`, `/last-day` or `/penultimate-day`. An option over the counter ends in `/option`, after those |
+| `futures` | Exchange and contract code of each future, such as `NYMEX NG` → the instrument it is booked on. A listed option adds `/option`: `NYMEX LN/option`. Only needed for these |
 | `units` | `MMBtu`, `MWh`, `MW`, `bbl` → the ETRM's units |
 | `traders` | User ID → the ETRM trader. Leave it out to send no trader |
 | `extra_fields` | Extra fields to fill on the deal → one of `tradeId`, `version`, `portfolio`, `book`, `trader`, `changeReason`, `executedAt`, `exchange` |
@@ -159,6 +159,24 @@ An exchange future has these instead of `template`, `startDate`, `endDate`, `ind
 `instrument` is one name for every month, so the ETRM side finds the contract from it and `contractMonth`.
 `totalQuantity` is the lots in the price unit, and `counterparty` is the clearing broker.
 
+An option says so with `optionType`, and has these in place of `fixedPrice` or `price`:
+
+```json
+{
+  "optionType": "Call",
+  "exerciseStyle": "European",
+  "strike": 4.0,
+  "premium": 0.25,
+  "totalPremium": 12500.0
+}
+```
+
+`optionType` is `Call` or `Put`, and `buySell` is our side of the option. `premium` is per `priceUnit` and the buyer
+pays it. An option listed on an exchange otherwise looks like a future, with `instrument`, `contractMonth` and `lots`.
+One over the counter looks like a swap, with `template`, `index`, dates and `quantity`; in its `months`, `price` is that
+month's premium, and every month has the same strike. No expiry date is sent: the ETRM side finds it from the contract
+month and the instrument or template.
+
 `tradeDate` is the date in UTC, which late in a US trading day is tomorrow's. Where the business day matters, work it
 out from `executedAt`, when the fill was recorded here, and `exchange`, the one whose price the product settles
 against. `exchange` is empty if the product list does not give one.
@@ -166,7 +184,7 @@ against. `exchange` is empty if the product list does not give one.
 1. **Keep `reference` and `version` on the deal**, where they can be searched.
 2. **Ignore repeats.** A request can arrive twice. If the deal already has that version or a later one, change nothing
    and answer with its deal number again.
-3. **`new`** books a deal from `template`, or on `instrument` for a future. The first one a deal gets is not always version 1.
+3. **`new`** books a deal from `template`, or on `instrument` for a future or listed option. The first one a deal gets is not always version 1.
 4. **`amend`** finds the deal by `reference` and changes it. Only quantity, price, portfolio or book can differ, but the
    full terms are sent, `months` included.
 5. **`cancel`** finds the deal by `reference` and cancels it.
@@ -221,7 +239,8 @@ curl http://127.0.0.1:8095/    # the deals it holds
 
 ## Known limits
 
-- Only fixed-for-floating swaps and exchange futures: no options or physical deals.
+- Only fixed-for-floating swaps, exchange futures and options on either: no physical deals.
+- An option's premium has no payment date, and its exercise or expiry is not followed here.
 - Over HTTP, a trade the ETRM refuses cannot be dropped by cancelling it here, because its cancellation waits behind
   it. Put right what the ETRM refused, and both go through. Over Kafka it can.
 - A refused trade cannot be sent again from here: the ETRM side processes its own copy again.

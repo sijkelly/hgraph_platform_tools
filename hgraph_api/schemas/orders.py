@@ -72,7 +72,10 @@ class StripMonthField(BaseModel):
 
 
 class OrderTerms(BaseModel):
-    """The terms of an order that is the same throughout its delivery period."""
+    """The terms of an order that is the same throughout its delivery period.
+
+    An option needs ``option_type`` (``Call`` or ``Put``) and ``strike``, and its ``price`` is the premium.
+    """
 
     instrument: str
     side: str
@@ -84,6 +87,8 @@ class OrderTerms(BaseModel):
     order_type: str = "Limit"
     portfolio: str = ""
     book: str = ""
+    option_type: str = ""
+    strike: str = ""
 
 
 class CreateOrderRequest(OrderTerms):
@@ -237,6 +242,8 @@ class OrderResponse(BaseModel):
     portfolio: str
     book: str
     months: list[StripMonthField] = []
+    option_type: str = ""
+    strike: str = ""
     status: str
     filled_quantity: str
     average_price: str = ""
@@ -307,10 +314,12 @@ class ProposeOrderRequest(OrderTerms):
 
     @model_validator(mode="before")
     @classmethod
-    def _same_every_month(cls, data: Any) -> Any:
-        """Refuse a strip that varies by month: whoever confirms a draft is not shown its months yet."""
+    def _can_be_shown(cls, data: Any) -> Any:
+        """Refuse what whoever confirms a draft is not shown yet: the months of a strip and an option's terms."""
         if isinstance(data, dict) and data.get("months"):
             raise ValueError("A draft cannot vary by month yet; enter the order instead")
+        if isinstance(data, dict) and (data.get("option_type") or data.get("strike")):
+            raise ValueError("A draft cannot be for an option yet; enter the order instead")
         return data
 
 
