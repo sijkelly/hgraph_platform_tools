@@ -204,6 +204,7 @@ hgraph_platform_tools/
 │   ├── proposals.py                    # Orders drafted by an agent, awaiting a person's decision
 │   ├── products.py                     # Product list (PRODUCTS_FILE), units, lots, delivery periods (pure)
 │   ├── power_hours.py                  # Peak and off-peak hours, NERC holidays (pure)
+│   ├── strips.py                      # A volume and price for each month of a swap (pure)
 │   ├── positions.py                    # Trades -> long or short by product and delivery month (pure)
 │   ├── trades.py                       # Fills -> trade tickets -> booking pipeline input (pure)
 │   ├── booking.py                      # TradeBooker: books tickets, records the outcome

@@ -120,6 +120,20 @@ Peak and off-peak power also has `settlementPeriods`, and `PerHour` then means e
 `loadType` is `Peak` or `OffPeak`; off-peak is every hour that is not peak. Peak is on weekdays only. An empty
 `peakHolidays` means that holidays make no difference.
 
+A strip whose volume or price is not the same in every month also has `months`, one entry for each month of the period.
+**Book from these.** `quantity` and `fixedPrice` above are then only averages, and a deal booked from them would be wrong
+in every month:
+
+```json
+"months": [
+  {"month": "2027-01", "quantity": 10000.0, "totalQuantity": 10000.0, "price": 70.5},
+  {"month": "2027-02", "quantity": 15000.0, "totalQuantity": 15000.0, "price": 70.1}
+]
+```
+
+A month's `quantity` is in `quantityUnit`, per `quantityFrequency` (`Term` is that month's total), and can be zero. Refuse
+the request if the ETRM side cannot book deals that vary by month.
+
 An exchange future has these instead of `template`, `startDate`, `endDate`, `index`, `fixedPrice` and the three
 `quantity` fields:
 
@@ -144,7 +158,7 @@ against. `exchange` is empty if the product list does not give one.
    and answer with its deal number again.
 3. **`new`** books a deal from `template`, or on `instrument` for a future. The first one a deal gets is not always version 1.
 4. **`amend`** finds the deal by `reference` and changes it. Only quantity, price, portfolio or book can differ, but the
-   full terms are sent.
+   full terms are sent, `months` included.
 5. **`cancel`** finds the deal by `reference` and cancels it.
 6. **Refuse, never guess**, if there is no such deal, or someone has changed it in the ETRM since.
 
@@ -198,7 +212,6 @@ curl http://127.0.0.1:8095/    # the deals it holds
 ## Known limits
 
 - Only fixed-for-floating swaps and exchange futures: no options or physical deals.
-- Volumes are the same in every period: no shaped volumes.
 - Over HTTP, a trade the ETRM refuses cannot be dropped by cancelling it here, because its cancellation waits behind
   it. Put right what the ETRM refused, and both go through. Over Kafka it can.
 - A refused trade cannot be sent again from here: the ETRM side processes its own copy again.

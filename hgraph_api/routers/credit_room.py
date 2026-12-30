@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from hgraph_api.routers.orders import order_details_from_request
 from hgraph_api.schemas.credit import CreditRoomResponse
-from hgraph_api.schemas.orders import CreateOrderRequest
+from hgraph_api.schemas.orders import OrderTerms
 from hgraph_api.services.order_engine import (
     credit_position,
     credit_rules_in_use,
@@ -59,7 +59,7 @@ def _room(request: Request, engine: OrderEngine, order: OrderSnapshot) -> Credit
 
 
 @router.get("/check", response_model=CreditRoomResponse)
-def check_new_order(terms: Annotated[CreateOrderRequest, Query()], request: Request) -> CreditRoomResponse:
+def check_new_order(terms: Annotated[OrderTerms, Query()], request: Request) -> CreditRoomResponse:
     """Work out what an order would take from credit, and what it would leave, without entering it.
 
     Nothing is recorded or reserved, so the check when it is entered can still come out differently.

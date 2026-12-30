@@ -59,6 +59,9 @@ def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str |
             for name in ("loadType", "peakHours", "peakHolidays", "timeZone")
         }
 
+    if fpml_data.get("deliveryMonths"):  # a strip whose volume or price is not the same in every month
+        swap["deliveryMonths"] = fpml_data["deliveryMonths"]
+
     def build_relative_payment_dates(leg_prefix: str) -> Dict[str, Any]:
         if fpml_data.get(f"{leg_prefix}.payRelativeTo"):
             return {

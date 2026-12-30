@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Any, Iterable
 
 from hgraph_oms.event_log import LoggedEvent
-from hgraph_oms.model import CancelFill, CorrectFill, FillOrder, OrderMessage, OrderResponse, OrderSnapshot
+from hgraph_oms.model import CancelFill, CorrectFill, FillOrder, OrderMessage, OrderResponse, OrderSnapshot, StripMonth
 from hgraph_oms.power_hours import OFF_PEAK, PEAK
 from hgraph_oms.products import (
     DEFAULT_PRODUCTS,
@@ -33,6 +33,7 @@ from hgraph_oms.products import (
     quantity_terms,
 )
 from hgraph_oms.state_machine import apply_message
+from hgraph_oms.strips import filled_months, month_amounts
 
 __all__ = (
     "NEW",
@@ -68,6 +69,7 @@ class TradeTicket:
     :param version: 1 for the fill, then one more for each correction, and for a cancellation.
     :param trade_type: :data:`NEW`, :data:`AMEND` or :data:`CANCEL`.  Every ticket has the trade's full
         terms: a cancellation has the last ones.
+    :param months: What was traded in each month of a strip that varies by month, each with its price.
     :param changed_by: Who corrected or cancelled the trade; empty on version 1, as is ``change_reason``.
     """
 
@@ -89,6 +91,7 @@ class TradeTicket:
     trade_type: str = NEW
     changed_by: str = ""
     change_reason: str = ""
+    months: tuple[StripMonth, ...] = ()
 
 
 # ---------------------------------------------------------------------------
@@ -120,6 +123,7 @@ def ticket_for_message(order: OrderSnapshot, message: OrderMessage) -> TradeTick
         book=fill.book,
         trader=order.created_by,
         executed_at=fill.at,
+        months=filled_months(details, fill.quantity, fill.price),
     )
     if isinstance(message, FillOrder):
         return ticket
@@ -232,6 +236,9 @@ def ticket_to_trade_data(
         (internal_party, ticket.counterparty) if buying else (ticket.counterparty, internal_party)
     )
     terms = quantity_terms(ticket.unit, product)
+    amounts = month_amounts(ticket.months, ticket.unit, product)
+    if amounts:
+        total = sum(amounts.values())
     leg_quantity: dict[str, Any] = {
         "quantityUnit": terms.unit,
         "quantityFrequency": terms.frequency,
@@ -251,6 +258,16 @@ def ticket_to_trade_data(
         if product.load
         else {}
     )
+    if ticket.months:
+        common["deliveryMonths"] = [
+            {
+                "month": month.month,
+                "quantity": month.quantity * terms.size,
+                "totalQuantity": amounts[month.month],
+                "price": month.price,
+            }
+            for month in ticket.months
+        ]
     return common | {
         **hours,
         "effective_date": start.isoformat(),

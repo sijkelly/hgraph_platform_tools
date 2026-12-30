@@ -18,6 +18,7 @@ from hgraph_api.schemas.orders import (
     CancelTradeRequest,
     CorrectTradeRequest,
     CreateOrderRequest,
+    OrderTerms,
     FillRequest,
     NLPParseRequest,
     NLPParseResponse,
@@ -39,6 +40,7 @@ from hgraph_api.services.order_engine import (
     products_in_use,
     sync_credit,
     sync_market_rates,
+    strip_from_fields,
     sync_permissions,
     order_db_target,
 )
@@ -241,7 +243,7 @@ def _fill_message(order: OrderSnapshot, user_id: str, quantity: float, price_tex
 # ---------------------------------------------------------------------------
 
 
-def order_details_from_request(request_body: CreateOrderRequest, request: Request) -> OrderDetails:
+def order_details_from_request(request_body: OrderTerms, request: Request) -> OrderDetails:
     """Convert and validate the order fields of a request, raising 400 if they are malformed.
 
     A product given by another of its names (``HH``) is put on the order under its own.
@@ -251,7 +253,12 @@ def order_details_from_request(request_body: CreateOrderRequest, request: Reques
     if request_body.side not in ("Buy", "Sell"):
         raise HTTPException(status_code=400, detail="Side must be 'Buy' or 'Sell'")
     try:
-        details = details_from_fields(**request_body.model_dump(include=set(CreateOrderRequest.model_fields)))
+        fields = request_body.model_dump(include=set(CreateOrderRequest.model_fields))
+        if fields.pop("months", None):
+            assert isinstance(request_body, CreateOrderRequest)
+            details = strip_from_fields(request_body.months, fields, products_in_use(request.app))
+        else:
+            details = details_from_fields(**fields)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     invalid = validate_details(details)

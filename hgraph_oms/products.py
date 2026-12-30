@@ -26,6 +26,7 @@ __all__ = (
     "DEFAULT_PRODUCTS",
     "find_product",
     "parse_delivery_period",
+    "months_in",
     "QuantityTerms",
     "usable_units",
     "check_contract",
@@ -194,6 +195,16 @@ def parse_delivery_period(text: str) -> tuple[date, date]:
         return _month_range(int(match.group(1)), 1, 12)
 
     raise ValueError(f"Delivery period '{text}' is not understood (use e.g. 'January 2027', 'Q3 2026', 'Cal 2027')")
+
+
+def months_in(delivery_period: str) -> tuple[str, ...]:
+    """Return the months of a delivery period, as ``2027-01``.
+
+    :raises ValueError: If the period is not understood.
+    """
+    start, end = parse_delivery_period(delivery_period)
+    first, last = start.year * 12 + start.month - 1, end.year * 12 + end.month - 1
+    return tuple(f"{number // 12:04d}-{number % 12 + 1:02d}" for number in range(first, last + 1))
 
 
 # ---------------------------------------------------------------------------

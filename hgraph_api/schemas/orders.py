@@ -2,7 +2,7 @@
 
 from typing import Any, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 __all__ = (
     "ApproveOverrideRequest",
@@ -16,10 +16,12 @@ __all__ = (
     "NLPParseResponse",
     "OrderField",
     "OrderResponse",
+    "OrderTerms",
     "OverridesResponse",
     "ProposalDecisionRequest",
     "ProposalResponse",
     "ProposeOrderRequest",
+    "StripMonthField",
     "TradeBookingResponse",
     "UpdateOrderRequest",
 )
@@ -61,8 +63,16 @@ class NLPParseRequest(BaseModel):
     context: Optional[str] = None
 
 
-class CreateOrderRequest(BaseModel):
-    """Request to create a new order."""
+class StripMonthField(BaseModel):
+    """One month (``2027-01``) of a strip. ``price`` is empty if the order has one price for every month."""
+
+    month: str
+    quantity: str
+    price: str = ""
+
+
+class OrderTerms(BaseModel):
+    """The terms of an order that is the same throughout its delivery period."""
 
     instrument: str
     side: str
@@ -74,6 +84,17 @@ class CreateOrderRequest(BaseModel):
     order_type: str = "Limit"
     portfolio: str = ""
     book: str = ""
+
+
+class CreateOrderRequest(OrderTerms):
+    """Request to create a new order.
+
+    A strip can have a volume, and also a price, for each month: ``months`` then lists every month of the
+    delivery period, and ``quantity`` is left out, as is ``price`` if the months have theirs.
+    """
+
+    quantity: str = ""
+    months: list[StripMonthField] = []
 
 
 class UpdateOrderRequest(BaseModel):
@@ -200,6 +221,8 @@ class OrderResponse(BaseModel):
     ``credit_hold`` says why a ``Pending`` order cannot be accepted until a credit override is
     approved or the limit is raised, and is empty otherwise.  ``credit_override`` is true once it was accepted on one.
     ``entered_by`` is who entered the order and anyone who amended it: by default they cannot fill it.
+    ``months`` is filled in for a strip that varies by month.  ``quantity`` is then what it would be if it
+    delivered the same total evenly, and ``price`` the average over the volume.
     """
 
     order_id: str
@@ -213,6 +236,7 @@ class OrderResponse(BaseModel):
     order_type: str
     portfolio: str
     book: str
+    months: list[StripMonthField] = []
     status: str
     filled_quantity: str
     average_price: str = ""
@@ -271,7 +295,7 @@ class TradeBookingResponse(BaseModel):
     reply_updated_at: str = ""
 
 
-class ProposeOrderRequest(CreateOrderRequest):
+class ProposeOrderRequest(OrderTerms):
     """A drafted order for a person to confirm. Nothing is submitted until they do.
 
     ``source_text`` is the message the order was drafted from and ``rationale`` is the
@@ -280,6 +304,14 @@ class ProposeOrderRequest(CreateOrderRequest):
 
     source_text: str = ""
     rationale: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _same_every_month(cls, data: Any) -> Any:
+        """Refuse a strip that varies by month: whoever confirms a draft is not shown its months yet."""
+        if isinstance(data, dict) and data.get("months"):
+            raise ValueError("A draft cannot vary by month yet; enter the order instead")
+        return data
 
 
 class ProposalDecisionRequest(BaseModel):
@@ -296,7 +328,7 @@ class ProposalResponse(BaseModel):
 
     proposal_id: str
     status: str
-    order: CreateOrderRequest
+    order: OrderTerms
     proposed_by: str
     source_text: str
     rationale: str
