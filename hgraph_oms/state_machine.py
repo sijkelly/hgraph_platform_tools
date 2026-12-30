@@ -56,6 +56,8 @@ from hgraph_oms.model import (
 __all__ = ("validate_details", "amended_details", "apply_message")
 
 _VALID_SIDES = ("Buy", "Sell")
+_OPTION_TYPES = ("Call", "Put")
+_NOT_A_PREMIUM = "An option's price is its premium, which must be above zero"
 _FILLABLE = frozenset({OrderStatus.WORKING, OrderStatus.PARTIALLY_FILLED})
 
 # Tolerance when comparing a fill against the remaining quantity
@@ -72,6 +74,18 @@ def validate_details(details: OrderDetails) -> str:
         return "Quantity must be greater than zero"
     if details.price is not None and not math.isfinite(details.price):  # power and gas can trade below zero
         return "Price must be a number"
+    if details.option_type or details.strike is not None:
+        return _validate_option(details)
+    return ""
+
+
+def _validate_option(details: OrderDetails) -> str:
+    if details.option_type not in _OPTION_TYPES:
+        return "An option must be a 'Call' or a 'Put'"
+    if details.strike is None or not (math.isfinite(details.strike) and details.strike > 0):
+        return "An option needs a strike above zero"
+    if details.price is not None and not details.price > 0:
+        return _NOT_A_PREMIUM
     return ""
 
 
@@ -331,7 +345,7 @@ def _fill(current: OrderSnapshot, message: FillOrder, at: datetime | None) -> tu
         return current, "Fill quantity must be greater than zero"
     if not math.isfinite(message.price):
         return current, "Fill price must be a number"
-    if reason := _not_month_prices(current, message.price):
+    if reason := _not_a_premium(current, message.price) or _not_month_prices(current, message.price):
         return current, reason
     if message.quantity > current.remaining_quantity + _QTY_EPSILON:
         return current, f"Fill of {message.quantity:g} exceeds remaining quantity {current.remaining_quantity:g}"
@@ -346,6 +360,11 @@ def _fill(current: OrderSnapshot, message: FillOrder, at: datetime | None) -> tu
     )
     fill_ids = current.fill_ids + (message.fill_id,)
     return _next(current, message, at, fill_ids=fill_ids, **_with_fills(current, current.fills + (fill,))), ""
+
+
+def _not_a_premium(order: OrderSnapshot, price: float) -> str:
+    """Return why an option cannot trade at ``price``, or an empty string if it can."""
+    return _NOT_A_PREMIUM if order.details.option_type and price <= 0 else ""
 
 
 def _not_month_prices(order: OrderSnapshot, price: float) -> str:
@@ -403,7 +422,7 @@ def _change_fill(
             return current, "Quantity must be greater than zero; cancel the trade if it did not happen"
         if not math.isfinite(changed.price):
             return current, "Price must be a number"
-        if reason := _not_month_prices(current, changed.price):
+        if reason := _not_a_premium(current, changed.price) or _not_month_prices(current, changed.price):
             return current, reason
         room = current.details.quantity - sum(f.quantity for f in current.fills if f is not fill and not f.cancelled)
         if changed.quantity > room + _QTY_EPSILON:

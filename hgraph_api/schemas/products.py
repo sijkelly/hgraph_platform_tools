@@ -10,13 +10,15 @@ class ProductResponse(BaseModel):
 
     :param units: The units an order for it can be in, the one it is priced in first.
     :param lot_size: How much one lot is, in ``lot_unit``; 0 if it is not traded in lots.
-    :param kind: ``swap``, or ``future`` for one traded in whole lots of a single contract month.
+    :param kind: ``swap``, ``future`` or ``option``.  A future, or an option with a ``contract_code``, is traded
+        in whole lots of a single contract month.  An order for an option needs an ``option_type`` and a ``strike``.
     :param exchange: Where a future is listed, or whose settlement prices a swap; empty if none is given.
-    :param contract_code: The exchange's code for a future; empty for a swap.
+    :param contract_code: The exchange's code for a future or listed option; empty for anything else.
     :param load: ``peak`` or ``off-peak``; empty for anything delivered round the clock.
     :param peak_hours: When peak is on a weekday, where the power is delivered.
     :param pricing: What a swap settles against in each month: ``average``, or for a bullet ``last-day`` or
         ``penultimate-day``; empty if it is not stated.
+    :param exercise_style: ``European`` or ``American`` for an option.
     """
 
     instrument: str
@@ -34,3 +36,4 @@ class ProductResponse(BaseModel):
     load: str
     peak_hours: str
     pricing: str
+    exercise_style: str

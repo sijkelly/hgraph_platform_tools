@@ -37,6 +37,8 @@ class Position:
     :param unit: The unit the product is priced in, which every quantity here is in.
     :param lot: How much one lot delivers in the month, in ``unit``; 0 if the product has no lot size.
     :param trades: How many trades deliver in the month.  A trade for a quarter counts in all three.
+    :param option_type: ``Call`` or ``Put`` if these are options, which are kept apart by type and ``strike``.
+        How much they move with the price is not worked out, so they must not be added to a swap or future.
     """
 
     instrument: str
@@ -46,6 +48,8 @@ class Position:
     sold: float
     lot: float
     trades: int
+    option_type: str = ""
+    strike: float | None = None
 
     @property
     def net(self) -> float:
@@ -97,9 +101,10 @@ def desk_positions(
     """
     products = tuple(products)
     this_month = {p.name: _month_of(now.astimezone(ZoneInfo(p.timezone)).date()) for p in products}
-    bought: dict[tuple[str, str], float] = defaultdict(float)
-    sold: dict[tuple[str, str], float] = defaultdict(float)
-    trades: dict[tuple[str, str], int] = defaultdict(int)
+    # By product, month, option type and strike
+    bought: dict[tuple[str, str, str, float], float] = defaultdict(float)
+    sold: dict[tuple[str, str, str, float], float] = defaultdict(float)
+    trades: dict[tuple[str, str, str, float], int] = defaultdict(int)
     uncounted: list[UncountedTrade] = []
 
     for order in orders:
@@ -124,21 +129,24 @@ def desk_positions(
         quantity = sum(fill.quantity for fill in fills)
         for month, amount in amounts:
             if month >= this_month[product.name]:
-                side[product.name, month] += quantity * amount
-                trades[product.name, month] += len(fills)
+                key = (product.name, month, details.option_type, details.strike or 0.0)
+                side[key] += quantity * amount
+                trades[key] += len(fills)
 
     positions = tuple(
         Position(
             instrument=product.name,
-            month=month,
+            month=key[1],
             unit=product.price_unit,
-            bought=round(bought[product.name, month], 6),
-            sold=round(sold[product.name, month], 6),
-            lot=priced_quantity(1.0, "lots", month, product) if product.lot_size else 0.0,
-            trades=trades[product.name, month],
+            bought=round(bought[key], 6),
+            sold=round(sold[key], 6),
+            lot=priced_quantity(1.0, "lots", key[1], product) if product.lot_size else 0.0,
+            trades=trades[key],
+            option_type=key[2],
+            strike=key[3] or None,
         )
         for product in products
-        for month in sorted(month for name, month in trades if name == product.name)
+        for key in sorted(key for key in trades if key[0] == product.name)
     )
     return positions, tuple(uncounted)
 

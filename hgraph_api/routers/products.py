@@ -25,12 +25,13 @@ def list_products(request: Request) -> list[ProductResponse]:
             units=list(usable_units(product)),
             lot_size=product.lot_size,
             lot_unit=product.lot_unit,
-            kind="future" if product.is_future else "swap",
+            kind=product.kind,
             exchange=product.exchange,
             contract_code=product.contract_code,
             load=product.load,
             peak_hours=product.peak_hours,
             pricing=product.pricing,
+            exercise_style=product.exercise_style,
         )
         for product in products_in_use(request.app)
     ]

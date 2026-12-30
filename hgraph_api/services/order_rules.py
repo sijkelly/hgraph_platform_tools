@@ -200,7 +200,7 @@ def _with_load(text: _Text, found: list[tuple[int, str]], products: tuple[Produc
     wanted = [
         product.name
         for product in products
-        if {product.load} == loads and {product.commodity_reference} == index and not product.is_future
+        if {product.load} == loads and {product.commodity_reference} == index and product.kind == "swap"
     ]
     if len(named) == 1 and len(wanted) == 1:
         return [(start, wanted[0]) for start, _ in found]
@@ -377,7 +377,7 @@ def read_with_rules(
         if product and product.price_unit:
             unit = usable_units(product)[0]
             notes.append(f"No unit was given, so {unit} is assumed")
-            if float(quantity) < 1_000 and not product.is_future:
+            if float(quantity) < 1_000 and not product.is_listed:
                 doubts.append(f"{quantity} with no unit could mean {quantity} lots")
     traded_in = next((product.currency for product in products if product.name == instrument), "")
     if traded_in and currencies - {traded_in}:

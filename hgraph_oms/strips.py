@@ -28,8 +28,8 @@ def with_months(details: OrderDetails, months: tuple[StripMonth, ...], product: 
     :param details: The order; its quantity is not used, nor is its price if the months have their own.
     :raises ValueError: If the months are not every month of the delivery period, or cannot be traded.
     """
-    if product.is_future:
-        raise ValueError(f"{product.name} is a future, so it cannot vary by month")
+    if product.is_listed:
+        raise ValueError(f"{product.described}, so it cannot vary by month")
     period = months_in(details.delivery_period)
     if len(period) < 2:
         raise ValueError(f"'{details.delivery_period}' is a single month, so it cannot vary by month")

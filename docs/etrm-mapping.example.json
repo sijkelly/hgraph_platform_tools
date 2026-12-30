@@ -14,10 +14,12 @@
     "NATURAL GAS-TTF-ICE ENDEX": {"template": "OMS TTF FIXED FLOAT SWAP", "index": "TTF_ICE"},
     "ELECTRICITY-PJM-WESTERN HUB-REAL TIME": {"template": "OMS POWER FIXED FLOAT SWAP", "index": "PJM_WH_RT"},
     "ELECTRICITY-PJM-WESTERN HUB-REAL TIME/peak": {"template": "OMS POWER PEAK SWAP", "index": "PJM_WH_RT"},
-    "ELECTRICITY-PJM-WESTERN HUB-REAL TIME/off-peak": {"template": "OMS POWER OFF-PEAK SWAP", "index": "PJM_WH_RT"}
+    "ELECTRICITY-PJM-WESTERN HUB-REAL TIME/off-peak": {"template": "OMS POWER OFF-PEAK SWAP", "index": "PJM_WH_RT"},
+    "OIL-WTI-NYMEX/average/option": {"template": "OMS OIL AVERAGE PRICE OPTION", "index": "WTI_NYMEX"}
   },
   "futures": {
-    "NYMEX NG": "NG FUTURE NYMEX"
+    "NYMEX NG": "NG FUTURE NYMEX",
+    "NYMEX LN/option": "NG EUROPEAN OPTION NYMEX"
   },
   "units": {
     "MMBtu": "MMBTU",

@@ -65,7 +65,7 @@ from hgraph_oms.model import (
     RequestCreditExtension,
 )
 from hgraph_oms.model import OrderResponse as EngineResponse
-from hgraph_oms.products import check_contract, check_whole_lots, find_product
+from hgraph_oms.products import check_contract, check_option, check_whole_lots, find_product
 from hgraph_oms.state_machine import validate_details
 from hgraph_oms.trade_replies import REJECTED
 
@@ -269,6 +269,7 @@ def order_details_from_request(request_body: OrderTerms, request: Request) -> Or
     except ValueError:
         return details  # not one of ours: the credit check refuses it, which puts it on record
     try:
+        check_option(details.option_type, product)
         check_contract(details.quantity, details.unit, details.delivery_period, product)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))

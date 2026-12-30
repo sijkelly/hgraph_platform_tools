@@ -27,6 +27,7 @@ from hgraph_oms.products import (
     DEFAULT_PRODUCTS,
     ProductSpec,
     check_contract,
+    check_option,
     find_product,
     parse_delivery_period,
     priced_quantity,
@@ -70,6 +71,7 @@ class TradeTicket:
     :param trade_type: :data:`NEW`, :data:`AMEND` or :data:`CANCEL`.  Every ticket has the trade's full
         terms: a cancellation has the last ones.
     :param months: What was traded in each month of a strip that varies by month, each with its price.
+    :param option_type: ``Call`` or ``Put`` for an option, with its ``strike``; ``price`` is then the premium.
     :param changed_by: Who corrected or cancelled the trade; empty on version 1, as is ``change_reason``.
     """
 
@@ -92,6 +94,8 @@ class TradeTicket:
     changed_by: str = ""
     change_reason: str = ""
     months: tuple[StripMonth, ...] = ()
+    option_type: str = ""
+    strike: float | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -124,6 +128,8 @@ def ticket_for_message(order: OrderSnapshot, message: OrderMessage) -> TradeTick
         trader=order.created_by,
         executed_at=fill.at,
         months=filled_months(details, fill.quantity, fill.price),
+        option_type=details.option_type,
+        strike=details.strike,
     )
     if isinstance(message, FillOrder):
         return ticket
@@ -179,7 +185,7 @@ def ticket_to_trade_data(
 
     Orders are booked as fixed-for-floating swaps on the product's price index over the
     delivery period: the buyer pays the fill price and receives the index.  A product that is an exchange
-    future is booked as one, in lots of its contract month.
+    future is booked as one, in lots of its contract month, and an option as one, with the fill price as premium.
 
     :param internal_party: Our own legal entity on the trade.
     :raises ValueError: If the ticket cannot be booked as it stands — unknown instrument,
@@ -218,18 +224,30 @@ def ticket_to_trade_data(
         "currency": product.currency,
     }
     total = priced_quantity(ticket.quantity, ticket.unit, ticket.delivery_period, product)
-    if product.is_future:
+    check_option(ticket.option_type, product)
+    if product.is_listed:
         check_contract(ticket.quantity, ticket.unit, ticket.delivery_period, product)
-        return common | {
+        common |= {
             "contract_code": product.contract_code,
             "contract_month": f"{start:%Y-%m}",
-            "contract_price": ticket.price,
             "price_unit": product.price_unit,
             "paymentCurrency": product.currency,
             "lots": int(ticket.quantity),
             "qty": total,
             "unit": product.price_unit,
         }
+    if product.is_future:
+        return common | {"contract_price": ticket.price}
+
+    if product.is_option:
+        common |= {
+            "optionType": ticket.option_type,
+            "exerciseStyle": product.exercise_style,
+            "strikePrice": ticket.strike,
+            "premiumPerUnit": ticket.price,
+        }
+    if product.is_listed:
+        return common | {"totalPremium": total * ticket.price}
 
     buying = ticket.side == "Buy"
     fixed_payer, fixed_receiver = (
@@ -268,9 +286,20 @@ def ticket_to_trade_data(
             }
             for month in ticket.months
         ]
+    common |= {**hours, **({"pricing": product.pricing} if product.pricing else {})}
+    if product.is_option:
+        premiums = [amounts[month.month] * (month.price or 0.0) for month in ticket.months]
+        return common | {
+            "effectiveDate": start.isoformat(),
+            "terminationDate": end.isoformat(),
+            "price_unit": product.price_unit,
+            "paymentCurrency": product.currency,
+            "deliveryQuantity": {key: leg_quantity[key] for key in ("quantity", "quantityUnit", "quantityFrequency")},
+            "qty": total,
+            "unit": product.price_unit,
+            "totalPremium": sum(premiums) if premiums else total * ticket.price,
+        }
     return common | {
-        **hours,
-        **({"pricing": product.pricing} if product.pricing else {}),
         "effective_date": start.isoformat(),
         "termination_date": end.isoformat(),
         "qty": ticket.quantity,

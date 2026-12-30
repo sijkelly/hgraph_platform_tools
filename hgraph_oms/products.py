@@ -30,6 +30,7 @@ __all__ = (
     "QuantityTerms",
     "usable_units",
     "check_contract",
+    "check_option",
     "check_whole_lots",
     "quantity_terms",
     "hours_delivered",
@@ -51,7 +52,8 @@ class ProductSpec:
     """Reference data that turns an order's instrument name into a bookable product.
 
     :param pricing_instrument: Key into the booking pipeline's instrument mappings (e.g. ``outright``).
-        ``future`` makes it an exchange future, traded in whole lots of one contract month.
+        ``future`` makes it an exchange future, traded in whole lots of one contract month, and ``option`` an
+        option: one listed on an exchange if it has a ``contract_code``, over the counter if not.
     :param commodity_reference: The price index a swap settles against, or what a future is on.
     :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
     :param aliases: Other names traders use for exactly this product.  An order can use one in place of the name.
@@ -63,13 +65,14 @@ class ProductSpec:
     :param lot_size: How much one lot is, in ``lot_unit``.  Without it, orders in lots are refused.
     :param lot_unit: The unit of ``lot_size``.  A lot is normally per month of delivery (``MMBtu/month``) or a
         rate (``MW``), so that 10 lots of a quarter are three times 10 lots of a month.
-    :param contract_code: The exchange's own code for a future (``NG``).  Swaps have none.
+    :param contract_code: The exchange's own code for a future (``NG``) or a listed option.  Nothing else has one.
     :param load: ``peak`` or ``off-peak`` for power delivered only in those hours.  Empty: round the clock.
     :param peak_hours: When peak is on a weekday, in ``timezone``: ``07:00-23:00``.
     :param peak_holidays: ``NERC`` if peak leaves out the NERC holidays.  Empty: holidays make no difference.
     :param pricing: What a swap settles against in each month: :data:`AVERAGE` of the month's daily prices, or, for
         a bullet, the price on the futures contract's :data:`LAST_DAY` or :data:`PENULTIMATE_DAY` of trading.
         Empty: it is not stated.  A price index traded both ways is two products.
+    :param exercise_style: ``European`` or ``American``, for an option.
     """
 
     name: str
@@ -89,10 +92,31 @@ class ProductSpec:
     peak_hours: str = ""
     peak_holidays: str = ""
     pricing: str = ""
+    exercise_style: str = ""
 
     @property
     def is_future(self) -> bool:
-        return map_pricing_instrument(self.pricing_instrument)[0] == "future"
+        return self.kind == "future"
+
+    @property
+    def is_option(self) -> bool:
+        return self.kind == "option"
+
+    @property
+    def is_listed(self) -> bool:
+        """Whether it is an exchange's own contract, traded in whole lots of one contract month."""
+        return self.is_future or bool(self.is_option and self.contract_code)
+
+    @property
+    def kind(self) -> str:
+        """``swap``, ``future`` or ``option``."""
+        return map_pricing_instrument(self.pricing_instrument)[0]
+
+    @property
+    def described(self) -> str:
+        """The product in an error message: ``Henry Hub Future is a future``."""
+        kind = {"future": "a future", "option": "an exchange option" if self.is_listed else "an option"}
+        return f"{self.name} is {kind.get(self.kind, 'a swap')}"
 
 
 # Demo reference data, used until a deployment gives its own list in PRODUCTS_FILE
@@ -260,7 +284,7 @@ def _unit_name(unit: str) -> str:
 
 def usable_units(product: ProductSpec) -> tuple[str, ...]:
     """Return the units an order for this product can be in."""
-    if product.is_future:
+    if product.is_listed:
         return ("lots",)
     unit = product.price_unit
     return (
@@ -305,26 +329,34 @@ def quantity_terms(unit: str, product: ProductSpec) -> QuantityTerms:
 
 
 def check_whole_lots(quantity: float, product: ProductSpec) -> None:
-    """:raises ValueError: If this is part of a lot of a future.  Other products can be any size."""
-    if product.is_future and quantity != int(quantity):
+    """:raises ValueError: If this is part of a lot of an exchange's contract.  Other products can be any size."""
+    if product.is_listed and quantity != int(quantity):
         raise ValueError(f"{product.name} trades in whole lots, not {quantity:g}")
 
 
 def check_contract(quantity: float, unit: str, delivery_period: str, product: ProductSpec) -> None:
-    """Check that an order for a future names something the exchange lists: whole lots of one contract month.
+    """Check that an order for a future or listed option names something the exchange lists: whole lots of one contract month.
 
     :raises ValueError: If it does not.  Any other product passes.
     """
-    if not product.is_future:
+    if not product.is_listed:
         return
     if _unit_name(unit) not in _LOTS:
-        raise ValueError(f"{product.name} is a future, so its quantity must be in lots, not '{unit}'")
+        raise ValueError(f"{product.described}, so its quantity must be in lots, not '{unit}'")
     check_whole_lots(quantity, product)
     if not delivery_period.strip():
-        raise ValueError(f"{product.name} is a future, so it needs a contract month")
+        raise ValueError(f"{product.described}, so it needs a contract month")
     start, end = parse_delivery_period(delivery_period)
     if (start.year, start.month) != (end.year, end.month):
-        raise ValueError(f"{product.name} is a future, so it is for one contract month, not '{delivery_period}'")
+        raise ValueError(f"{product.described}, so it is for one contract month, not '{delivery_period}'")
+
+
+def check_option(option_type: str, product: ProductSpec) -> None:
+    """:raises ValueError: If an option is not said to be a call or a put, or anything else is."""
+    if product.is_option and not option_type:
+        raise ValueError(f"{product.described}, so it must be a Call or a Put with a strike")
+    if option_type and not product.is_option:
+        raise ValueError(f"{product.described}, so it cannot be a {option_type}")
 
 
 @lru_cache(maxsize=1024)
@@ -366,7 +398,8 @@ def priced_quantity(quantity: float, unit: str, delivery_period: str, product: P
 # ---------------------------------------------------------------------------
 
 _REQUIRED = ("name", "commodity_reference", "currency", "price_unit")
-_FUTURE_REQUIRED = ("exchange", "contract_code", "lot_size", "lot_unit")
+_EXERCISE_STYLES = ("European", "American")
+_LISTED_REQUIRED = ("exchange", "contract_code", "lot_size", "lot_unit")
 _LISTS = ("aliases", "tickers")
 
 
@@ -429,16 +462,24 @@ def _product(row: Any) -> ProductSpec:
         raise ValueError(f"{', '.join(missing)} must be given")
 
     product = ProductSpec(**values)
-    if product.pricing_instrument != "future" and map_pricing_instrument(product.pricing_instrument) != (
+    if product.pricing_instrument not in ("future", "option") and map_pricing_instrument(
+        product.pricing_instrument
+    ) != (
         "swap",
         "fixedFloat",
     ):
-        raise ValueError("pricing_instrument must be 'future' or a fixed-for-floating swap, such as 'outright'")
-    if product.is_future:
-        if missing := [name for name in _FUTURE_REQUIRED if not getattr(product, name)]:
-            raise ValueError(f"a future also needs {', '.join(missing)}")
+        raise ValueError(
+            "pricing_instrument must be 'future', 'option' or a fixed-for-floating swap, such as 'outright'"
+        )
+    if product.is_listed:
+        if missing := [name for name in _LISTED_REQUIRED if not getattr(product, name)]:
+            raise ValueError(f"a {'listed option' if product.is_option else 'future'} also needs {', '.join(missing)}")
     elif product.contract_code:
-        raise ValueError("contract_code is only for a future")
+        raise ValueError("contract_code is only for a future or a listed option")
+    if product.is_option and product.exercise_style not in _EXERCISE_STYLES:
+        raise ValueError(f"an option also needs an exercise_style: {' or '.join(_EXERCISE_STYLES)}")
+    if product.exercise_style and not product.is_option:
+        raise ValueError("exercise_style is only for an option")
     if not re.fullmatch(r"[A-Z]{3}", product.currency):
         raise ValueError(f"currency must be a code such as USD, not '{product.currency}'")
     try:
@@ -455,8 +496,8 @@ def _product(row: Any) -> ProductSpec:
             raise ValueError(f"peak_holidays must be '{NERC}', or left out if holidays make no difference")
     elif product.peak_hours or product.peak_holidays:
         raise ValueError("peak_hours and peak_holidays need a load")
-    if product.pricing and product.is_future:
-        raise ValueError("pricing is only for a swap")
+    if product.pricing and product.is_listed:
+        raise ValueError("pricing is not for an exchange's contract")
     if product.pricing and product.pricing not in _PRICINGS:
         raise ValueError(f"pricing must be {', '.join(_PRICINGS)}, or left out")
     if bool(product.lot_size) != bool(product.lot_unit):

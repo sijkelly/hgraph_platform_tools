@@ -84,6 +84,8 @@ def _reduces(current: OrderSnapshot, details: OrderDetails) -> bool:
     """Whether amending an order to ``details`` leaves it taking no more credit than it does now."""
     if details.price is None or current.details.price is None:
         return details.price is current.details.price and details.quantity <= current.details.quantity
+    if details.option_type:  # valued mainly by its strike, so a lower premium does not make room for more
+        return details.price <= current.details.price and details.quantity <= current.details.quantity
     if details.price <= 0 or current.details.price <= 0:
         # How these are valued depends on the reference price, so only a smaller quantity is sure to be less
         return details.price == current.details.price and details.quantity <= current.details.quantity

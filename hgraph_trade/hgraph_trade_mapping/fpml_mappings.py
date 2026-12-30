@@ -79,6 +79,9 @@ HGRAPH_TO_FPML_INSTRUMENT_MAPPING = {
         "premium_per_unit": "premiumPerUnit",
         "total_premium": "totalPremium",
         "option_type": "exerciseStyle",
+        "contract_code": "contractCode",
+        "contract_month": "contractMonth",
+        "lots": "numberOfLots",
     },
     "forward": {
         "fixed_price": "fixedPrice",

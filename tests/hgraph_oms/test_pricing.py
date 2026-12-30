@@ -67,7 +67,7 @@ def test_either_kind_of_strip_can_vary_by_month(product):
     "product,problem",
     [
         (replace(AVERAGE, pricing="bullet"), "pricing must be average, last-day"),
-        (replace(FUTURE, pricing="average"), "only for a swap"),
+        (replace(FUTURE, pricing="average"), "not for an exchange's contract"),
     ],
 )
 def test_a_product_list_with_an_unusable_pricing_is_refused(tmp_path, product, problem):

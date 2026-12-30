@@ -26,6 +26,16 @@ from hgraph_trade.hgraph_trade_mapping.instrument_mappings import map_pricing_in
 __all__ = ("create_commodity_swap",)
 
 
+def build_settlement_periods(fpml_data: Dict[str, Any]) -> Dict[str, Any]:
+    """The hours of power that is not delivered round the clock; empty for anything else."""
+    if not fpml_data.get("settlementPeriods.loadType"):
+        return {}
+    return {
+        name: fpml_data.get(f"settlementPeriods.{name}", "")
+        for name in ("loadType", "peakHours", "peakHolidays", "timeZone")
+    }
+
+
 def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str | None) -> list:
     global_mapping = get_global_mapping()
     swap_mapping = get_instrument_mapping("swap")
@@ -53,11 +63,8 @@ def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str |
         "terminationDate": termination_date,
         "settlementCurrency": fpml_data.get("settlementCurrency", ""),
     }
-    if fpml_data.get("settlementPeriods.loadType"):  # power that is not delivered round the clock
-        swap["settlementPeriods"] = {
-            name: fpml_data.get(f"settlementPeriods.{name}", "")
-            for name in ("loadType", "peakHours", "peakHolidays", "timeZone")
-        }
+    if settlement_periods := build_settlement_periods(fpml_data):
+        swap["settlementPeriods"] = settlement_periods
 
     if fpml_data.get("pricing"):  # an average of each month's prices, or the price on one day
         swap["pricing"] = fpml_data["pricing"]

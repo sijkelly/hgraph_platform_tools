@@ -1244,7 +1244,7 @@ def test_positions_follow_the_trades(client):
     """They count a fill at once, follow a correction, and say which trades they leave out."""
     order_id = _working_order(client, delivery_period="February 2090")
     unclear = _working_order(client, delivery_period="next winter")
-    assert client.get("/api/v1/positions").json() == {"positions": [], "uncounted": []}
+    assert client.get("/api/v1/positions").json() == {"positions": [], "options": [], "uncounted": []}
 
     client.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "20000", "price": "3.40"})
     client.post(f"/api/v1/orders/{unclear}/fills", json={"quantity": "100", "price": "3.40"})
