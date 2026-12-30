@@ -61,7 +61,7 @@ the customer's counterparties, so **keep it out of this repository**.
 | `our_party` | Our side of every deal |
 | `counterparties` | Counterparty symbol → its name in the ETRM |
 | `portfolios` | Portfolio → the ETRM portfolio. `PORTFOLIO/BOOK` wins over `PORTFOLIO` where one book goes elsewhere |
-| `products` | A product's `commodity_reference` → the deal template or trade type to book, and the price index. Peak and off-peak power add `/peak` or `/off-peak` to it |
+| `products` | A product's `commodity_reference` → the deal template or trade type to book, and the price index. Peak and off-peak power add `/peak` or `/off-peak` to it, and a product with a `pricing` adds that last: `/average`, `/last-day` or `/penultimate-day` |
 | `futures` | Exchange and contract code of each future, such as `NYMEX NG` → the instrument it is booked on. Only needed for futures |
 | `units` | `MMBtu`, `MWh`, `MW`, `bbl` → the ETRM's units |
 | `traders` | User ID → the ETRM trader. Leave it out to send no trader |
@@ -119,6 +119,16 @@ Peak and off-peak power also has `settlementPeriods`, and `PerHour` then means e
 
 `loadType` is `Peak` or `OffPeak`; off-peak is every hour that is not peak. Peak is on weekdays only. An empty
 `peakHolidays` means that holidays make no difference.
+
+A product with a `pricing` sends it, to say what each month settles against:
+
+| `pricing` | Each month settles against |
+|---|---|
+| `average` | The average of the index's daily prices over the month |
+| `last-day` | A bullet: its price on the last trading day of the month's futures contract |
+| `penultimate-day` | A bullet: its price on the trading day before that |
+
+Without it, the template decides.
 
 A strip whose volume or price is not the same in every month also has `months`, one entry for each month of the period.
 **Book from these.** `quantity` and `fixedPrice` above are then only averages, and a deal booked from them would be wrong

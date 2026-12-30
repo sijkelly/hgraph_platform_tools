@@ -59,6 +59,8 @@ def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str |
             for name in ("loadType", "peakHours", "peakHolidays", "timeZone")
         }
 
+    if fpml_data.get("pricing"):  # an average of each month's prices, or the price on one day
+        swap["pricing"] = fpml_data["pricing"]
     if fpml_data.get("deliveryMonths"):  # a strip whose volume or price is not the same in every month
         swap["deliveryMonths"] = fpml_data["deliveryMonths"]
 

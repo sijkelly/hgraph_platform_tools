@@ -48,7 +48,8 @@ class EtrmMapping:
     :param counterparties: The ETRM name for each counterparty symbol.
     :param portfolios: The ETRM portfolio for each ``portfolio`` or, more precisely, ``portfolio/book``.
     :param products: Template and index for each product's ``commodity_reference``, followed by ``/peak`` or
-        ``/off-peak`` for power delivered only in those hours.
+        ``/off-peak`` for power delivered only in those hours, and then by its ``pricing`` if it has one
+        (``/average``).
     :param futures: The instrument for each future, by exchange and contract code (``NYMEX NG``).
     :param units: The ETRM's name for each unit.
     :param traders: The ETRM name for each user ID.  Empty: deals are sent without a trader.
@@ -155,8 +156,8 @@ def _portfolio(mapping: EtrmMapping, portfolio: str, book: str) -> str:
     return in_book or _lookup(mapping.portfolios, portfolio, "portfolio")
 
 
-def _product_key(reference: str, load: str) -> str:
-    return f"{reference}/{load}" if reference and load else reference
+def _product_key(reference: str, load: str, pricing: str) -> str:
+    return "/".join(part for part in (reference, load, pricing) if part) if reference else ""
 
 
 def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: EtrmMapping) -> dict[str, Any]:
@@ -165,7 +166,9 @@ def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: 
     payer = fixed["payerPartyReference"]["href"]
     periods = swap.get("settlementPeriods")
     load = _LOADS[periods["loadType"]] if periods else ""
-    product = _lookup(mapping.products, _product_key(swap["floatingLeg"]["commodity"]["instrumentId"], load), "product")
+    pricing = swap.get("pricing", "")
+    key = _product_key(swap["floatingLeg"]["commodity"]["instrumentId"], load, pricing)
+    product = _lookup(mapping.products, key, "product")
     if payer not in (internal, external) or internal == external:
         raise ValueError("The trade does not say which side we are on")
     return {
@@ -183,6 +186,7 @@ def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: 
         "quantityFrequency": quantity["quantityFrequency"],
         "totalQuantity": fixed["totalNotionalQuantity"],
         "totalQuantityUnit": _lookup(mapping.units, fixed["totalNotionalQuantityUnit"], "unit"),
+        **({"pricing": pricing} if pricing else {}),
         **({"settlementPeriods": dict(periods)} if periods else {}),
         **({"months": [dict(month) for month in swap["deliveryMonths"]]} if swap.get("deliveryMonths") else {}),
     }
@@ -275,7 +279,7 @@ def etrm_gaps(
     gaps = {
         "counterparties": set(counterparties) - set(mapping.counterparties),
         "portfolios": set(portfolios) - mapped_portfolios,
-        "products": {_product_key(product.commodity_reference, product.load) for product in swaps}
+        "products": {_product_key(product.commodity_reference, product.load, product.pricing) for product in swaps}
         - set(mapping.products),
         "futures": {f"{product.exchange} {product.contract_code}" for product in futures} - set(mapping.futures),
         "units": units - set(mapping.units),

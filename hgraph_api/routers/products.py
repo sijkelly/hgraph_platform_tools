@@ -30,6 +30,7 @@ def list_products(request: Request) -> list[ProductResponse]:
             contract_code=product.contract_code,
             load=product.load,
             peak_hours=product.peak_hours,
+            pricing=product.pricing,
         )
         for product in products_in_use(request.app)
     ]
