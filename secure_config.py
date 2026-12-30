@@ -73,10 +73,10 @@ def load_secure_config() -> Dict[str, str]:
         "TRADE_KAFKA_TOPIC": os.getenv("TRADE_KAFKA_TOPIC", ""),
         # Kafka topic the ETRM side answers those trades on; empty if it does not
         "TRADE_REPLY_KAFKA_TOPIC": os.getenv("TRADE_REPLY_KAFKA_TOPIC", ""),
-        # --- Openlink Endur (docs/endur.md) ---
-        "ENDUR_MAPPING_FILE": os.getenv("ENDUR_MAPPING_FILE", ""),
-        "ENDUR_URL": os.getenv("ENDUR_URL", ""),
-        "ENDUR_TOKEN": os.getenv("ENDUR_TOKEN", ""),
+        # --- ETRM (docs/etrm.md) ---
+        "ETRM_MAPPING_FILE": os.getenv("ETRM_MAPPING_FILE", ""),
+        "ETRM_URL": os.getenv("ETRM_URL", ""),
+        "ETRM_TOKEN": os.getenv("ETRM_TOKEN", ""),
         # --- Tenancy ---
         # The customer this deployment serves; empty for a single-tenant deployment
         "TENANT_ID": os.getenv("TENANT_ID", ""),

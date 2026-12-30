@@ -7,7 +7,7 @@ import pytest
 from hg_oap.credit.credit_limit import CreditLimit, CreditLimitType
 
 from hgraph_admin.readiness import DeploymentState, assess
-from hgraph_oms.endur import EndurMapping, EndurProduct
+from hgraph_oms.etrm import EtrmMapping, EtrmProduct
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.products import DEFAULT_PRODUCTS
 
@@ -81,7 +81,7 @@ def test_no_limit_in_force_blocks_trading(limits):
         ({"own_products": False}, "demo product list"),
         ({"internal_party": "INTERNAL"}, "set INTERNAL_PARTY_ID"),
         ({"internal_party": "OTHER"}, "'OTHER', which is not one of the legal entities"),
-        ({"delivers_trades": False}, "set ENDUR_URL or TRADE_KAFKA_TOPIC"),
+        ({"delivers_trades": False}, "set ETRM_URL or TRADE_KAFKA_TOPIC"),
         ({"confirms_trades": False}, "set TRADE_REPLY_KAFKA_TOPIC"),
     ],
 )
@@ -91,17 +91,17 @@ def test_warnings(change, warning):
     assert any(warning in text for text in result.warnings), result.warnings
 
 
-def test_names_missing_from_the_endur_mapping_are_listed():
-    mapping = EndurMapping(
+def test_names_missing_from_the_etrm_mapping_are_listed():
+    mapping = EtrmMapping(
         deal_status="Pending",
-        internal_business_unit="US",
+        our_party="US",
         counterparties={"ACME": "ACME BU"},
         portfolios={"GAS": "GAS FIN"},
-        products={p.commodity_reference: EndurProduct(template="T", index="I") for p in DEFAULT_PRODUCTS},
+        products={p.commodity_reference: EtrmProduct(template="T", index="I") for p in DEFAULT_PRODUCTS},
         units={"MMBtu": "MMBTU", "MWh": "MWH", "MW": "MW", "bbl": "BBL"},
         traders={"terry": "TERRY"},
     )
-    state = replace(READY, endur=mapping, portfolios=frozenset({"GAS", "POWER"}))
+    state = replace(READY, etrm=mapping, portfolios=frozenset({"GAS", "POWER"}))
     portfolios, traders = assess(state, TODAY).warnings
-    assert "Trades with these portfolios will not reach Endur" in portfolios and portfolios.endswith(": POWER")
-    assert "Trades with these traders will not reach Endur" in traders and traders.endswith(": sam")
+    assert "Trades with these portfolios will not reach the ETRM" in portfolios and portfolios.endswith(": POWER")
+    assert "Trades with these traders will not reach the ETRM" in traders and traders.endswith(": sam")

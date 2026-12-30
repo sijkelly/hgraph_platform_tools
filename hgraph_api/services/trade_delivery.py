@@ -2,8 +2,8 @@
 Where booked trades are sent, from the deployment's settings.
 
 * ``TRADE_KAFKA_TOPIC`` alone: this platform's own trade message, to Kafka.
-* ``ENDUR_MAPPING_FILE`` and ``ENDUR_URL``: a deal request for Openlink Endur, over HTTP.
-* ``ENDUR_MAPPING_FILE`` and ``TRADE_KAFKA_TOPIC``: the same deal request, to Kafka.
+* ``ETRM_MAPPING_FILE`` and ``ETRM_URL``: a deal request for the ETRM, over HTTP.
+* ``ETRM_MAPPING_FILE`` and ``TRADE_KAFKA_TOPIC``: the same deal request, to Kafka.
 
 ``TRADE_REPLY_KAFKA_TOPIC`` is where the ETRM side answers trades sent to Kafka.  Over HTTP the reply is the answer.
 """
@@ -12,8 +12,8 @@ import os
 
 from hgraph_api.config import api_config
 from hgraph_oms.delivery import TradeSender, kafka_trade_sender
-from hgraph_oms.endur import load_endur_mapping
-from hgraph_oms.endur_sender import endur_http_sender, endur_messages
+from hgraph_oms.etrm import load_etrm_mapping
+from hgraph_oms.etrm_sender import etrm_http_sender, etrm_messages
 
 __all__ = ("trade_destination", "trade_reply_topic")
 
@@ -26,27 +26,27 @@ def trade_destination(kafka_sender: TradeSender | None = None) -> tuple[str, Tra
     """Return the name of where booked trades go and what sends them, or ``None`` if they are not sent.
 
     :param kafka_sender: Used instead of a connection to Kafka, e.g. in tests.
-    :raises RuntimeError: If the settings contradict each other or the Endur mapping cannot be used.
+    :raises RuntimeError: If the settings contradict each other or the ETRM mapping cannot be used.
     """
-    topic, url, mapping_file = _setting("TRADE_KAFKA_TOPIC"), _setting("ENDUR_URL"), _setting("ENDUR_MAPPING_FILE")
+    topic, url, mapping_file = _setting("TRADE_KAFKA_TOPIC"), _setting("ETRM_URL"), _setting("ETRM_MAPPING_FILE")
     if url and not mapping_file:
-        raise RuntimeError("ENDUR_URL needs ENDUR_MAPPING_FILE: the customer's Endur names")
+        raise RuntimeError("ETRM_URL needs ETRM_MAPPING_FILE: the customer's ETRM names")
     if url and topic:
-        raise RuntimeError("Set ENDUR_URL or TRADE_KAFKA_TOPIC, not both: a trade is sent to one place")
+        raise RuntimeError("Set ETRM_URL or TRADE_KAFKA_TOPIC, not both: a trade is sent to one place")
     if mapping_file and not (url or topic):
-        raise RuntimeError("ENDUR_MAPPING_FILE needs ENDUR_URL or TRADE_KAFKA_TOPIC: where to send the trades")
+        raise RuntimeError("ETRM_MAPPING_FILE needs ETRM_URL or TRADE_KAFKA_TOPIC: where to send the trades")
     if not (topic or url):
         return None
 
     try:
         if mapping_file:
-            load_endur_mapping(mapping_file)
+            load_etrm_mapping(mapping_file)
         if url:
-            return "Endur", endur_messages(mapping_file, endur_http_sender(url, _setting("ENDUR_TOKEN")))
+            return "ETRM", etrm_messages(mapping_file, etrm_http_sender(url, _setting("ETRM_TOKEN")))
     except ValueError as exc:
         raise RuntimeError(str(exc)) from exc
     sender = kafka_sender or kafka_trade_sender(_setting("KAFKA_BOOTSTRAP_SERVERS") or None)
-    return topic, endur_messages(mapping_file, sender) if mapping_file else sender
+    return topic, etrm_messages(mapping_file, sender) if mapping_file else sender
 
 
 def trade_reply_topic() -> str:

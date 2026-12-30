@@ -3,7 +3,7 @@ The ETRM's answer to each trade: booked, with a deal number, or refused, with th
 
 Kafka only confirms that a message reached the topic.  The ETRM side answers on a second topic once it has tried
 to book the trade, and :class:`TradeReplyListener` records each answer against the trade.  The format is in
-``docs/endur.md``.
+``docs/etrm.md``.
 
 An answer can arrive twice, late, or before the trade is recorded as sent; recording one has the same effect each
 time.  A message that is not an answer to one of our trades is logged and passed over, so that it cannot hold up
@@ -42,7 +42,7 @@ class DealBooked:
     deal_number: str
 
     def __str__(self) -> str:
-        return f"Endur deal {self.deal_number}"
+        return f"ETRM deal {self.deal_number}"
 
 
 @dataclass(frozen=True, kw_only=True)

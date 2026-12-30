@@ -90,6 +90,12 @@ def test_ai_vendors_are_named_in_one_file(vendor):
     assert named <= _NAMES_AN_AI_VENDOR
 
 
+@pytest.mark.parametrize("etrm", ["endur", "openlink", "triplepoint", "allegro", "orchestrade", "amphora"])
+def test_no_etrm_is_named(etrm):
+    """A customer may use any ETRM, so the code says "ETRM"."""
+    assert not {path for path in _sources() if etrm in (_ROOT / path).read_text(encoding="utf-8").lower()}
+
+
 def _text(node: ast.AST) -> str:
     if isinstance(node, ast.Name):
         return node.id

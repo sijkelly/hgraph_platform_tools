@@ -99,7 +99,7 @@ def test_a_deal_number_given_straight_away_is_an_acknowledgement(booker):
     _publish(booker, DealBooked("100001"))
     trade = booker.get("ORD-1-F1")
     assert (trade.reply_status, trade.deal_number) == (ACKNOWLEDGED, "100001")
-    assert trade.delivery_detail == "Endur deal 100001"
+    assert trade.delivery_detail == "ETRM deal 100001"
 
 
 def test_an_answer_that_overtakes_the_sending_is_kept(booker):

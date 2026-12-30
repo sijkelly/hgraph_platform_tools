@@ -1,13 +1,13 @@
 """
-Turns a booked trade message into a request to book a deal in Openlink Endur.
+Turns a booked trade message into a request to book a deal in the ETRM.
 
-Endur identifies counterparties, portfolios, price indexes and units by names each customer has chosen,
-and books a deal from one of the customer's own templates, or on a holding instrument if it is a future.  :class:`EndurMapping` holds those names, and
-:func:`endur_request` applies them.  Nothing is guessed: a trade that needs a name the mapping does not have
-cannot be sent until someone adds it.
+The ETRM identifies counterparties, portfolios, price indexes and units by names each customer has chosen,
+and books a deal from one of the customer's own templates, or on an instrument if it is a future.
+:class:`EtrmMapping` holds those names, and :func:`deal_request` applies them.  Nothing is guessed: a trade that
+needs a name the mapping does not have cannot be sent until someone adds it.
 
-The request is this platform's own format, not one that Endur defines.  The Endur side turns it into a deal,
-with a small script or an import mapping.  What it must do is in ``docs/endur.md``.
+The request is this platform's own format and the same for every ETRM.  The customer's side turns it into a deal,
+with a small script or an import mapping.  What it must do is in ``docs/etrm.md``.
 """
 
 import json
@@ -18,7 +18,7 @@ from hgraph_oms.power_hours import OFF_PEAK, PEAK
 from hgraph_oms.products import ProductSpec, quantity_terms, usable_units
 from hgraph_oms.trades import AMEND, CANCEL, NEW
 
-__all__ = ("EndurProduct", "EndurMapping", "parse_endur_mapping", "load_endur_mapping", "endur_request", "endur_gaps")
+__all__ = ("EtrmProduct", "EtrmMapping", "parse_etrm_mapping", "load_etrm_mapping", "deal_request", "etrm_gaps")
 
 REQUEST_VERSION = "1"
 
@@ -26,44 +26,44 @@ _ACTIONS = {NEW: "new", AMEND: "amend", CANCEL: "cancel"}
 
 _LOADS = {"Peak": PEAK, "OffPeak": OFF_PEAK}
 
-# What an info field on the deal can be filled with
+# What an extra field on the deal can be filled with
 _INFO_VALUES = ("tradeId", "version", "portfolio", "book", "trader", "changeReason", "executedAt", "exchange")
 
 
 @dataclass(frozen=True, kw_only=True)
-class EndurProduct:
-    """:param template: The Endur deal template to book from.
-    :param index: The Endur index the floating side settles against."""
+class EtrmProduct:
+    """:param template: The deal template, or type of trade, to book.
+    :param index: The ETRM index the floating side settles against."""
 
     template: str
     index: str
 
 
 @dataclass(frozen=True, kw_only=True)
-class EndurMapping:
-    """A customer's Endur names.
+class EtrmMapping:
+    """A customer's ETRM names.
 
     :param deal_status: The status new and changed deals are given, such as ``Pending`` or ``Validated``.
-    :param internal_business_unit: Our own side of every deal.
-    :param counterparties: Endur business unit for each counterparty symbol.
-    :param portfolios: Endur portfolio for each ``portfolio`` or, more precisely, ``portfolio/book``.
+    :param our_party: Our own side of every deal.
+    :param counterparties: The ETRM name for each counterparty symbol.
+    :param portfolios: The ETRM portfolio for each ``portfolio`` or, more precisely, ``portfolio/book``.
     :param products: Template and index for each product's ``commodity_reference``, followed by ``/peak`` or
         ``/off-peak`` for power delivered only in those hours.
-    :param futures: Holding instrument for each future, by exchange and contract code (``NYMEX NG``).
-    :param units: Endur's name for each unit.
-    :param traders: Endur name for each user ID.  Empty: deals are sent without a trader.
-    :param info_fields: Extra fields to fill on the deal: the Endur field name, and which of our values goes in it.
+    :param futures: The instrument for each future, by exchange and contract code (``NYMEX NG``).
+    :param units: The ETRM's name for each unit.
+    :param traders: The ETRM name for each user ID.  Empty: deals are sent without a trader.
+    :param extra_fields: Extra fields to fill on the deal: the ETRM field name, and which of our values goes in it.
     """
 
     deal_status: str
-    internal_business_unit: str
+    our_party: str
     counterparties: Mapping[str, str]
     portfolios: Mapping[str, str]
-    products: Mapping[str, EndurProduct]
+    products: Mapping[str, EtrmProduct]
     units: Mapping[str, str]
     futures: Mapping[str, str] = field(default_factory=dict)
     traders: Mapping[str, str] = field(default_factory=dict)
-    info_fields: Mapping[str, str] = field(default_factory=dict)
+    extra_fields: Mapping[str, str] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -91,13 +91,13 @@ def _known(value: Any, allowed: Iterable[str], name: str) -> dict[str, Any]:
     return value
 
 
-def parse_endur_mapping(data: Any) -> EndurMapping:
+def parse_etrm_mapping(data: Any) -> EtrmMapping:
     """Check a mapping read from JSON.
 
     :raises ValueError: If anything is missing, unknown or not text.
     """
-    data = _known(data, (f.name for f in fields(EndurMapping)), "The mapping")
-    required = ("deal_status", "internal_business_unit", "counterparties", "portfolios", "products", "units")
+    data = _known(data, (f.name for f in fields(EtrmMapping)), "The mapping")
+    required = ("deal_status", "our_party", "counterparties", "portfolios", "products", "units")
     if missing := [name for name in required if name not in data]:
         raise ValueError(f"The mapping needs {', '.join(missing)}")
     if not isinstance(data["products"], dict):
@@ -106,35 +106,35 @@ def parse_endur_mapping(data: Any) -> EndurMapping:
     for reference, row in data["products"].items():
         name = f"products: {reference}"
         row = _known(row, ("template", "index"), name)
-        products[reference] = EndurProduct(
+        products[reference] = EtrmProduct(
             template=_text(row.get("template"), f"{name}: template"), index=_text(row.get("index"), f"{name}: index")
         )
-    info_fields = _names(data.get("info_fields", {}), "info_fields")
-    if unknown := sorted(set(info_fields.values()) - set(_INFO_VALUES)):
-        raise ValueError(f"info_fields can hold {', '.join(_INFO_VALUES)}, not {', '.join(unknown)}")
-    return EndurMapping(
+    extra_fields = _names(data.get("extra_fields", {}), "extra_fields")
+    if unknown := sorted(set(extra_fields.values()) - set(_INFO_VALUES)):
+        raise ValueError(f"extra_fields can hold {', '.join(_INFO_VALUES)}, not {', '.join(unknown)}")
+    return EtrmMapping(
         deal_status=_text(data["deal_status"], "deal_status"),
-        internal_business_unit=_text(data["internal_business_unit"], "internal_business_unit"),
+        our_party=_text(data["our_party"], "our_party"),
         counterparties=_names(data["counterparties"], "counterparties"),
         portfolios=_names(data["portfolios"], "portfolios"),
         products=products,
         units=_names(data["units"], "units"),
         futures=_names(data.get("futures", {}), "futures"),
         traders=_names(data.get("traders", {}), "traders"),
-        info_fields=info_fields,
+        extra_fields=extra_fields,
     )
 
 
-def load_endur_mapping(path: str) -> EndurMapping:
+def load_etrm_mapping(path: str) -> EtrmMapping:
     """Read a customer's mapping from a JSON file.
 
     :raises ValueError: If it cannot be read or is not a valid mapping.
     """
     try:
         with open(path, encoding="utf-8") as file:
-            return parse_endur_mapping(json.load(file))
+            return parse_etrm_mapping(json.load(file))
     except (OSError, ValueError) as exc:
-        raise ValueError(f"The Endur mapping {path} cannot be used: {exc}") from exc
+        raise ValueError(f"The ETRM mapping {path} cannot be used: {exc}") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -144,13 +144,13 @@ def load_endur_mapping(path: str) -> EndurMapping:
 
 def _lookup(names: Mapping[str, Any], key: str, what: str) -> Any:
     if not key:
-        raise ValueError(f"The trade has no {what}, and Endur needs one")
+        raise ValueError(f"The trade has no {what}, and the ETRM needs one")
     if key not in names:
-        raise ValueError(f"The Endur mapping has no {what} '{key}'")
+        raise ValueError(f"The ETRM mapping has no {what} '{key}'")
     return names[key]
 
 
-def _portfolio(mapping: EndurMapping, portfolio: str, book: str) -> str:
+def _portfolio(mapping: EtrmMapping, portfolio: str, book: str) -> str:
     in_book = mapping.portfolios.get(f"{portfolio}/{book}") if portfolio and book else None
     return in_book or _lookup(mapping.portfolios, portfolio, "portfolio")
 
@@ -159,7 +159,7 @@ def _product_key(reference: str, load: str) -> str:
     return f"{reference}/{load}" if reference and load else reference
 
 
-def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: EndurMapping) -> dict[str, Any]:
+def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: EtrmMapping) -> dict[str, Any]:
     fixed = swap["fixedLeg"]
     price, quantity = fixed["fixedPrice"], fixed["notionalQuantity"]
     payer = fixed["payerPartyReference"]["href"]
@@ -187,12 +187,12 @@ def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: 
     }
 
 
-def _future_terms(future: Mapping[str, Any], mapping: EndurMapping) -> dict[str, Any]:
+def _future_terms(future: Mapping[str, Any], mapping: EtrmMapping) -> dict[str, Any]:
     if future["buySell"] not in ("buy", "sell"):
         raise ValueError("The trade does not say which side we are on")
     quantity = future["notionalQuantity"]
     return {
-        "holdingInstrument": _lookup(mapping.futures, f"{future['exchange']} {future['contractCode']}", "future"),
+        "instrument": _lookup(mapping.futures, f"{future['exchange']} {future['contractCode']}", "future"),
         "contractMonth": future["contractMonth"],
         "buySell": future["buySell"].capitalize(),
         "lots": future["numberOfLots"],
@@ -204,10 +204,10 @@ def _future_terms(future: Mapping[str, Any], mapping: EndurMapping) -> dict[str,
     }
 
 
-def endur_request(message: Mapping[str, Any], mapping: EndurMapping) -> dict[str, Any]:
+def deal_request(message: Mapping[str, Any], mapping: EtrmMapping) -> dict[str, Any]:
     """Convert a booked trade message into a deal request.
 
-    ``reference`` is the same on every version of a trade, so the Endur side can find the deal again.
+    ``reference`` is the same on every version of a trade, so the ETRM side can find the deal again.
 
     :raises ValueError: If the trade is not a commodity swap or future, or needs a name the mapping does not have.
     """
@@ -242,21 +242,21 @@ def endur_request(message: Mapping[str, Any], mapping: EndurMapping) -> dict[str
             "tradeDate": header["tradeDate"],
             "executedAt": values["executedAt"],
             "exchange": values["exchange"],
-            "internalBusinessUnit": mapping.internal_business_unit,
-            "externalBusinessUnit": _lookup(mapping.counterparties, external, "counterparty"),
-            "internalPortfolio": _portfolio(mapping, portfolio, book),
+            "ourParty": mapping.our_party,
+            "counterparty": _lookup(mapping.counterparties, external, "counterparty"),
+            "portfolio": _portfolio(mapping, portfolio, book),
             **terms,
-            "infoFields": {name: str(values[value]) for name, value in mapping.info_fields.items()},
+            "extraFields": {name: str(values[value]) for name, value in mapping.extra_fields.items()},
         }
     except (KeyError, IndexError, TypeError) as exc:
-        raise ValueError(f"The trade message is not one that can go to Endur: {type(exc).__name__} {exc}") from exc
+        raise ValueError(f"The trade message is not one that can go to the ETRM: {type(exc).__name__} {exc}") from exc
     if mapping.traders:
         request["trader"] = _lookup(mapping.traders, values["trader"], "trader")
     return request
 
 
-def endur_gaps(
-    mapping: EndurMapping,
+def etrm_gaps(
+    mapping: EtrmMapping,
     *,
     counterparties: Iterable[str],
     portfolios: Iterable[str],

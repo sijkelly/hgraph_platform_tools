@@ -42,10 +42,10 @@ notification pipelines for commodity and financial trade processing.
 - **Confirmation from the ETRM** — Reaching the topic is not the same as being booked. Set `TRADE_REPLY_KAFKA_TOPIC`
   to the topic the ETRM side answers on, and each trade shows `Acknowledged` with its deal number, `Rejected` with
   the reason, or `Waiting`. Rejected trades, and any not answered within five minutes, are raised as alerts and
-  listed by `GET /api/v1/trades?unconfirmed=true`. The answers are described in [docs/endur.md](docs/endur.md).
-- **Openlink Endur** — Set `ENDUR_MAPPING_FILE` and `ENDUR_URL` to send trades as deal requests in the customer's own
-  Endur names, and keep the deal number Endur answers with. Not yet run against a real Endur: see
-  [docs/endur.md](docs/endur.md).
+  listed by `GET /api/v1/trades?unconfirmed=true`. The answers are described in [docs/etrm.md](docs/etrm.md).
+- **ETRM** — Set `ETRM_MAPPING_FILE` and `ETRM_URL` to send trades as deal requests in the customer's own
+  ETRM names, and keep the deal number the ETRM answers with. Not yet run against a real ETRM: see
+  [docs/etrm.md](docs/etrm.md).
 - **Correcting and cancelling trades** — `POST /api/v1/trades/{id}/correct` changes a trade's quantity, price,
   portfolio or book, and `POST /api/v1/trades/{id}/cancel` takes it away; both need a `reason`. Anything else that
   is wrong (counterparty, product, side, delivery) means cancelling the trade and entering it again. The ETRM gets a
