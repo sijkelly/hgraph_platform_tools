@@ -29,6 +29,9 @@ refuses still shows as `Sent` here and nobody is told.
 
 Trades already booked but not yet sent anywhere are sent as soon as this is switched on.
 
+A customer who changes deals only in Endur sets `TRADE_CORRECT_ALLOWED=false`, `TRADE_CANCEL_ALLOWED=false` or both.
+Such a change is then refused here, unless the trade could not be booked or Endur rejected it.
+
 ## The mapping file
 
 Copy [endur-mapping.example.json](endur-mapping.example.json); every name in it is made up. The real file names
@@ -36,7 +39,7 @@ the customer's counterparties, so **keep it out of this repository**.
 
 | Entry | What it holds |
 |---|---|
-| `deal_status` | The status deals are given, such as `Pending` for someone to check in Endur, or `Validated` |
+| `deal_status` | The status deals are given: normally `Validated` |
 | `internal_business_unit` | Our side of every deal |
 | `counterparties` | Counterparty symbol → Endur business unit |
 | `portfolios` | Portfolio → Endur portfolio. `PORTFOLIO/BOOK` wins over `PORTFOLIO` where one book goes elsewhere |
@@ -60,7 +63,7 @@ It receives one JSON object per request, by HTTP `POST` or as a Kafka message ke
   "reference": "ORD-1A2B3C4D-F1",
   "version": 1,
   "changeReason": "",
-  "dealStatus": "Pending",
+  "dealStatus": "Validated",
   "template": "OMS NG FIXED FLOAT SWAP",
   "tradeDate": "2026-11-13",
   "internalBusinessUnit": "OURCO TRADING BU",

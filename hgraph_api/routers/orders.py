@@ -42,7 +42,7 @@ from hgraph_api.services.order_engine import (
     sync_permissions,
     order_db_target,
 )
-from hgraph_oms.booking import TradeBooking
+from hgraph_oms.booking import BOOKED, TradeBooking
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.model import (
     AcceptOrder,
@@ -65,6 +65,7 @@ from hgraph_oms.model import (
 from hgraph_oms.model import OrderResponse as EngineResponse
 from hgraph_oms.products import find_product
 from hgraph_oms.state_machine import validate_details
+from hgraph_oms.trade_replies import REJECTED
 
 __all__ = ("router", "trades_router", "order_details_from_request", "submit_new_order", "apply_credit_message")
 
@@ -447,8 +448,9 @@ def correct_trade(trade_id: str, request_body: CorrectTradeRequest, request: Req
     Its order is worked out again from the corrected quantity and price.  The rest of the terms come from
     the order, so if those are wrong the trade has to be cancelled and entered again.
     """
-    trade = _trade_history(request, trade_id)[0]
-    body = request_body
+    versions = _trade_history(request, trade_id)
+    _require_change_allowed(versions, request.app.state.trade_correct_allowed, "corrected")
+    trade, body = versions[0], request_body
     message = CorrectFill(
         order_id=trade.order_id,
         user_id=_user_id(request),
@@ -465,11 +467,19 @@ def correct_trade(trade_id: str, request_body: CorrectTradeRequest, request: Req
 @trades_router.post("/{trade_id}/cancel", response_model=TradeBookingResponse)
 def cancel_trade(trade_id: str, request_body: CancelTradeRequest, request: Request) -> TradeBookingResponse:
     """Cancel a trade, and tell the downstream system. Its quantity goes back to the order, if that is still open."""
-    trade = _trade_history(request, trade_id)[0]
+    versions = _trade_history(request, trade_id)
+    _require_change_allowed(versions, request.app.state.trade_cancel_allowed, "cancelled")
+    trade = versions[0]
     message = CancelFill(
         order_id=trade.order_id, user_id=_user_id(request), fill_id=trade.fill_id, reason=request_body.reason
     )
     return _change_trade(request, trade_id, message)
+
+
+def _require_change_allowed(versions: list[TradeBooking], allowed: bool, change: str) -> None:
+    """Refuse a change the customer makes in the ETRM only, unless the ETRM never took the trade."""
+    if not allowed and any(v.status == BOOKED and v.reply_status != REJECTED for v in versions):
+        raise HTTPException(status_code=409, detail=f"Trades are {change} in the ETRM here, not on this platform")
 
 
 def _change_trade(request: Request, trade_id: str, message: CorrectFill | CancelFill) -> TradeBookingResponse:

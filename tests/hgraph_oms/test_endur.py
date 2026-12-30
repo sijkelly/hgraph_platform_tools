@@ -77,7 +77,7 @@ def test_a_trade_becomes_a_deal_request_in_the_customers_names(message):
         "reference": "ORD-1-F1",
         "version": 1,
         "changeReason": "",
-        "dealStatus": "Pending",
+        "dealStatus": "Validated",
         "template": "OMS NG FIXED FLOAT SWAP",
         "tradeDate": "2026-11-13",
         "internalBusinessUnit": "OURCO TRADING BU",
@@ -195,7 +195,7 @@ def test_a_trade_is_booked_corrected_and_cancelled_in_endur(booker, endur, mappi
 
     assert publisher.deliver_pending()
     deal = stand_in.deals["ORD-1-F1"]
-    assert (deal["version"], deal["status"], deal["request"]["fixedPrice"]) == (2, "Pending", 3.41)
+    assert (deal["version"], deal["status"], deal["request"]["fixedPrice"]) == (2, "Validated", 3.41)
     assert deal["request"]["changeReason"] == "Wrong price"
 
     booker.book([CANCELLED])

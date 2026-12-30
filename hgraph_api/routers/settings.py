@@ -102,6 +102,8 @@ def get_settings(request: Request) -> SettingsResponse:
             limit_extensions=rules.limit_extensions,
             market_order_buffer=rules.market_order_buffer,
             self_fill_allowed=state.allow_self_fill,
+            trade_correct_allowed=state.trade_correct_allowed,
+            trade_cancel_allowed=state.trade_cancel_allowed,
             entitlements_enforced=state.enforce_entitlements,
             ai_reading=_ai_is_set_up(),
         ),

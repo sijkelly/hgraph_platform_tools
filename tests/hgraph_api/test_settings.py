@@ -52,6 +52,8 @@ def test_the_rules_in_force(make_client, monkeypatch):
         "limit_extensions": False,
         "market_order_buffer": 0.2,
         "self_fill_allowed": False,
+        "trade_correct_allowed": True,
+        "trade_cancel_allowed": True,
         "entitlements_enforced": True,
         "ai_reading": False,
     }

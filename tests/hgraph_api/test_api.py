@@ -25,6 +25,7 @@ from hg_oap.portfolio.portfolio_info import (
 
 from hgraph_api.services.language_model import ModelUnavailableError
 from hgraph_api.app import create_app
+from hgraph_oms.trade_replies import TradeReply
 from tests.credit_lines import grant_credit
 from hgraph_oms.exposure import CreditRules
 from hgraph_static_admin.credit_store import (
@@ -1267,6 +1268,31 @@ def test_positions_follow_the_trades(client):
     corrected = client.post(f"/api/v1/trades/{order_id}-F1/correct", json={"quantity": "12000", "reason": "Typo"})
     assert corrected.status_code == 200
     assert client.get("/api/v1/positions").json()["positions"][0]["net"] == 12000
+
+
+@pytest.mark.parametrize("setting,refused", [("correct", "cancel"), ("cancel", "correct")])
+def test_a_customer_can_keep_trade_changes_in_the_etrm(client, setting, refused):
+    setattr(client.app.state, f"trade_{refused}_allowed", False)
+    order_id = _working_order(client, counterparty="ACME")
+    client.patch(f"/api/v1/orders/{order_id}", json={"status": "Filled"})
+    trade = f"/api/v1/trades/{order_id}-F1"
+    body = {"price": "3.1", "reason": "Typo"}
+
+    denied = client.post(f"{trade}/{refused}", json=body)
+    assert (denied.status_code, len(client.get(f"{trade}/history").json())) == (409, 1)
+    assert "in the ETRM here, not on this platform" in denied.json()["detail"]
+    assert client.post(f"{trade}/{setting}", json=body).status_code == 200
+
+
+def test_a_trade_the_etrm_never_took_can_always_be_cancelled(client):
+    client.app.state.trade_cancel_allowed = False
+    order_id = _working_order(client, counterparty="ACME")
+    client.patch(f"/api/v1/orders/{order_id}", json={"status": "Filled"})
+    trade_id = f"{order_id}-F1"
+    client.app.state.trade_booker.record_reply(
+        TradeReply(trade_id=trade_id, version=1, accepted=False, reason="No template")
+    )
+    assert client.post(f"/api/v1/trades/{trade_id}/cancel", json={"reason": "Not wanted"}).status_code == 200
 
 
 def test_fill_that_cannot_be_booked_is_still_filled_and_reported_as_failed(client):
