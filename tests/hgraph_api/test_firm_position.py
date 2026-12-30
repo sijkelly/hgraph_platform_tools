@@ -146,6 +146,46 @@ def test_the_firms_limits_replace_those_in_the_product_list(start, topics, monke
         firm_limits_topic()
 
 
+def test_the_position_is_shown_against_its_limits(start, topics, monkeypatch):
+    monkeypatch.setenv("FIRM_LIMITS_KAFKA_TOPIC", "limits")
+    limits = _Topic()
+    at = datetime(2026, 6, 1, 9, tzinfo=timezone.utc)
+
+    def shown():
+        return client.get("/api/v1/positions/limits").json()
+
+    client = start()
+    client.app.state.firm_limits_receiver = lambda: limits
+    with client:
+        assert "limits have not arrived" in shown()["missing"]
+        limits.send(asOf=at.isoformat(), limits=[{"instrument": "NYMEX NG", "singleMonth": 8, "allMonths": 9}])
+        limits.waiting.join()
+        found = shown()
+        assert "position has not arrived" in found["missing"] and found["contracts"] == []
+
+        _report(topics[1], -4, at=at)
+        assert _order(client, 2, "Sell").status_code == 201
+        found = shown()
+        assert (found["missing"], found["whole_firm"]) == ("", True)
+        assert datetime.fromisoformat(found["position_as_of"]) == datetime.fromisoformat(found["limits_as_of"]) == at
+        (contract,) = found["contracts"]
+        month = {"net": -4, "most_long": -4, "most_short": 6, "is_spot": False}
+        assert contract == {
+            "instrument": ORDER["instrument"],
+            "months": [{**month, "month": "2090-02", "limit": 8}],
+            "all_months": {**month, "month": "", "limit": 9},
+        }
+
+
+def test_without_the_firms_reports_it_is_this_platforms_trades(start, monkeypatch):
+    for name in SETTINGS:
+        monkeypatch.setenv(name, "")
+    with start() as client:
+        found = client.get("/api/v1/positions/limits").json()
+    assert (found["whole_firm"], found["missing"], found["position_as_of"]) == (False, "", None)
+    assert found["contracts"][0]["all_months"]["limit"] == 10
+
+
 @pytest.mark.parametrize(
     "changes,problem",
     [

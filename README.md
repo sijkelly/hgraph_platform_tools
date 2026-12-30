@@ -62,6 +62,9 @@ notification pipelines for commodity and financial trade processing.
   booked or not, but knows nothing of trades entered straight into the ETRM. A quarter or year is split into its
   months; a total volume is spread evenly over the days. The current month counts in full, and past months are left
   out. Trades that cannot be counted are listed in `uncounted` with the reason.
+- **Position against limits** — `GET /api/v1/positions/limits` gives, for each exchange contract with a position limit,
+  the lots held in each month and in all, the most that could be if open orders fill, and the limit. The sums are those
+  of the check on orders. It is the whole firm's position where the ETRM reports it, and `whole_firm` says which.
 - **What a trade message says** — Who trades, the portfolio and the book are in `tradeHeader`. Each leg gives the
   quantity as traded and how often it is delivered (`Term` for a volume, `PerCalendarDay`, `PerMonth`, or `PerHour` for `MW`),
   then `totalNotionalQuantity` over the whole period in `totalNotionalQuantityUnit`, the unit the price is per.

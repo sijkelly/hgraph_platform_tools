@@ -10,7 +10,7 @@ the other side did.  Trades made elsewhere count if the ETRM reports them (:mod:
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
-from typing import Iterable
+from typing import Iterable, Iterator
 from zoneinfo import ZoneInfo
 
 from hgraph_oms.model import FirmLimits, FirmPosition, OrderDetails, OrderSnapshot
@@ -26,7 +26,7 @@ from hgraph_oms.products import (
     priced_quantity,
 )
 
-__all__ = ("ListedPositions", "check_position_limits", "with_firm_limits")
+__all__ = ("LimitUse", "ContractUse", "ListedPositions", "check_position_limits", "with_firm_limits")
 
 
 def with_firm_limits(products: Iterable[ProductSpec], limits: FirmLimits | None) -> tuple[ProductSpec, ...]:
@@ -116,6 +116,34 @@ def _held(order: OrderSnapshot, series: _Series, base: ProductSpec) -> _Held:
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class LimitUse:
+    """What counts towards a limit, in lots of the contract that has it.
+
+    :param month: The contract month, or an empty string for all months together.
+    :param net: Futures held, above zero when long.  Options are only in ``most_long`` and ``most_short``.
+    :param most_long: The most the position could be long if every buy still open filled; below zero when short.
+    :param limit: ``None`` if there is none for this month, or for all months.
+    :param is_spot: Whether the limit is the one for the month about to expire.
+    """
+
+    month: str
+    net: float
+    most_long: float
+    most_short: float
+    limit: float | None
+    is_spot: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class ContractUse:
+    """One contract against its limits, in each month with a position or an open order, and in all of them."""
+
+    instrument: str
+    months: tuple[LimitUse, ...]
+    all_months: LimitUse
+
+
 @dataclass
 class ListedPositions:
     """Running positions in exchange contracts, so that a check does not go through every order held.
@@ -181,22 +209,59 @@ class ListedPositions:
         changed.add(held)
         if known := self._by_order.get(order.order_id):
             changed.add(known[2], -1)
-        rows = self._by_base.get(base.name, {})
-        elsewhere = (self._elsewhere or {}).get(base.name, {})
         in_month = in_all = 0.0
-        for each in {**rows, **elsewhere, series: _Held()}:
-            total = _Held()
-            total.add(rows.get(each, _Held()))
-            total.add(elsewhere.get(each, _Held()))
-            if each == series:
-                total.add(changed)
-            elif not _is_trading(each, at):
-                continue
+        for each, total in self._counted(base, at, {series: changed}):
             lots = total.most(up, bool(each.option_type))
             in_all += lots
             if each.month == series.month:
                 in_month += lots
         return round(in_month, 6), round(in_all, 6)
+
+    def _counted(
+        self, base: ProductSpec, at: datetime, changes: dict[_Series, _Held] | None = None
+    ) -> Iterator[tuple[_Series, _Held]]:
+        """Go through what counts towards the limits of ``base``, here and elsewhere.
+
+        :param changes: Added to it, and counted even if the contract has stopped trading.
+        """
+        changes = changes or {}
+        rows = self._by_base.get(base.name, {})
+        elsewhere = (self._elsewhere or {}).get(base.name, {})
+        for each in {**rows, **elsewhere, **changes}:
+            if each not in changes and not _is_trading(each, at):
+                continue
+            total = _Held()
+            for part in (rows, elsewhere, changes):
+                total.add(part.get(each, _Held()))
+            yield each, total
+
+    def against_limits(self, *, at: datetime) -> tuple[ContractUse, ...]:
+        """Return how much of its limits each contract uses, worked out as :func:`check_position_limits` does."""
+        found = []
+        for base in self.products:
+            if not base.position_limits:
+                continue
+            by_month: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+            for each, total in self._counted(base, at):
+                is_option = bool(each.option_type)
+                if not any(round(lots, 6) for lots in (total.net, total.open_up, total.open_down)):
+                    continue
+                figures = (0.0 if is_option else total.net, total.most(True, is_option), total.most(False, is_option))
+                by_month[each.month] = [a + b for a, b in zip(by_month[each.month], figures)]
+            months = []
+            for month, figures_now in sorted(by_month.items()):
+                kind = _limit_kind(month, base, at)
+                limit = dict(base.position_limits).get(kind)
+                months.append(_use(month, figures_now, limit, is_spot=kind == SPOT_MONTH))
+            in_all = [sum(column) for column in zip(*by_month.values())] or [0.0, 0.0, 0.0]
+            all_months = _use("", in_all, dict(base.position_limits).get(ALL_MONTHS))
+            found.append(ContractUse(instrument=base.name, months=tuple(months), all_months=all_months))
+        return tuple(found)
+
+
+def _use(month: str, figures: list[float], limit: float | None, *, is_spot: bool = False) -> LimitUse:
+    net, most_long, most_short = (round(lots, 6) for lots in figures)
+    return LimitUse(month=month, net=net, most_long=most_long, most_short=most_short, limit=limit, is_spot=is_spot)
 
 
 def _is_trading(series: _Series, at: datetime) -> bool:
@@ -234,9 +299,8 @@ def check_position_limits(order: OrderSnapshot, positions: ListedPositions, *, a
         return f"The order cannot be checked against the position limit: {exc}"
 
     limits = dict(base.position_limits)
-    kind, which = SINGLE_MONTH, f"in {series.month}"
-    if SPOT_MONTH in limits and _is_spot(series.month, base, at):
-        kind, which = SPOT_MONTH, f"in {series.month}, which is in its spot period"
+    kind = _limit_kind(series.month, base, at)
+    which = f"in {series.month}" + (", which is in its spot period" if kind == SPOT_MONTH else "")
     is_up = (order.details.side == "Buy") != (series.option_type == "Put")
     for lots, limit, where in (
         (in_month, limits.get(kind), which),
@@ -248,6 +312,11 @@ def check_position_limits(order: OrderSnapshot, positions: ListedPositions, *, a
                 f"{lots:,g} lots {'long' if is_up else 'short'} {where}, and the limit is {limit:,g}"
             )
     return ""
+
+
+def _limit_kind(month: str, base: ProductSpec, at: datetime) -> str:
+    """Return which limit applies to one contract month."""
+    return SPOT_MONTH if SPOT_MONTH in dict(base.position_limits) and _is_spot(month, base, at) else SINGLE_MONTH
 
 
 def _is_spot(month: str, base: ProductSpec, at: datetime) -> bool:
