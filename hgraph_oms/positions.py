@@ -13,7 +13,7 @@ from functools import lru_cache
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
-from hgraph_oms.model import OrderSnapshot
+from hgraph_oms.model import OrderDetails, OrderSnapshot
 from hgraph_oms.strips import month_amounts
 from hgraph_oms.products import (
     TERM,
@@ -26,7 +26,7 @@ from hgraph_oms.products import (
     quantity_terms,
 )
 
-__all__ = ("Position", "UncountedTrade", "desk_positions")
+__all__ = ("Position", "UncountedTrade", "current_months", "desk_positions", "traded_months")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -89,6 +89,24 @@ def _monthly_amounts(unit: str, delivery_period: str, product: ProductSpec) -> t
     return tuple((month, terms.size * part / sum(share)) for month, part in zip(months, share))
 
 
+def traded_months(details: OrderDetails, product: ProductSpec) -> tuple[tuple[str, float], ...]:
+    """Return how much one unit of the order's quantity delivers in each month, in the product's price unit.
+
+    :raises ValueError: If the order cannot be counted: its unit, period or side is not understood.
+    """
+    if details.side not in ("Buy", "Sell"):
+        raise ValueError(f"Side '{details.side}' is neither Buy nor Sell")
+    if details.months:
+        strip = month_amounts(details.months, details.unit, product)
+        return tuple((month, amount / details.quantity) for month, amount in strip.items() if amount)
+    return _monthly_amounts(details.unit, details.delivery_period, product)
+
+
+def current_months(products: Iterable[ProductSpec], now: datetime) -> dict[str, str]:
+    """Return the month it is where each product is delivered, by the product's name."""
+    return {p.name: _month_of(now.astimezone(ZoneInfo(p.timezone)).date()) for p in products}
+
+
 def desk_positions(
     orders: Iterable[OrderSnapshot], products: Iterable[ProductSpec], *, now: datetime
 ) -> tuple[tuple[Position, ...], tuple[UncountedTrade, ...]]:
@@ -100,7 +118,7 @@ def desk_positions(
     :param now: An aware time.
     """
     products = tuple(products)
-    this_month = {p.name: _month_of(now.astimezone(ZoneInfo(p.timezone)).date()) for p in products}
+    this_month = current_months(products, now)
     # By product, month, option type and strike
     bought: dict[tuple[str, str, str, float], float] = defaultdict(float)
     sold: dict[tuple[str, str, str, float], float] = defaultdict(float)
@@ -114,12 +132,7 @@ def desk_positions(
         details = order.details
         try:
             product = find_product(details.instrument, products)
-            amounts = _monthly_amounts(details.unit, details.delivery_period, product)
-            if details.months:
-                strip = month_amounts(details.months, details.unit, product)
-                amounts = tuple((month, amount / details.quantity) for month, amount in strip.items() if amount)
-            if details.side not in ("Buy", "Sell"):
-                raise ValueError(f"Side '{details.side}' is neither Buy nor Sell")
+            amounts = traded_months(details, product)
         except ValueError as exc:
             uncounted.extend(
                 UncountedTrade(trade_id=f"{order.order_id}-{fill.fill_id}", reason=str(exc)) for fill in fills

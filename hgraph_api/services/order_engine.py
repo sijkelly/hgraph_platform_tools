@@ -68,6 +68,7 @@ __all__ = (
     "products_in_use",
     "products_with_limits",
     "firm_reports",
+    "market_rate_store",
     "check_credit_message_settings",
     "stop_order_engine",
     "stop_engine_without_lock",
@@ -613,10 +614,14 @@ def _utilized_as_of(counterparty: str, text: str | None, now: datetime) -> datet
     return as_of
 
 
+def market_rate_store(app: FastAPI) -> MarketRateStore:
+    """Return the store of prices and rates set while running."""
+    return MarketRateStore(order_db_target(app, app.state.db_dir, MARKET_RATES_DB))
+
+
 def credit_rules_in_use(app: FastAPI) -> CreditRules:
     """Return the deployment's credit rules with the prices and rates set while running put first."""
-    rates = MarketRateStore(order_db_target(app, app.state.db_dir, MARKET_RATES_DB))
-    return with_market_rates(app.state.credit_rules, rates.current())
+    return with_market_rates(app.state.credit_rules, market_rate_store(app).current())
 
 
 def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty: str) -> None:

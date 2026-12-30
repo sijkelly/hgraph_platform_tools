@@ -1,6 +1,7 @@
-"""What the desk is long or short."""
+"""What the desk is long or short, and what it has made or lost."""
 
 import logging
+from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Any
 
@@ -8,16 +9,28 @@ from fastapi import APIRouter, HTTPException, Request
 
 from hgraph_api.schemas.positions import (
     ContractUseResponse,
+    MonthProfitResponse,
+    NotValuedResponse,
     OptionPositionResponse,
     PositionLimitsResponse,
     PositionResponse,
     PositionsResponse,
+    ProfitResponse,
     UncountedTradeResponse,
 )
-from hgraph_api.services.order_engine import firm_reports, get_order_engine, products_in_use
+from hgraph_api.services.order_engine import (
+    credit_rules_in_use,
+    firm_reports,
+    get_order_engine,
+    market_rate_store,
+    products_in_use,
+)
+from hgraph_oms.exposure import reference_price
+from hgraph_oms.market_rates import MONTH_PRICE, PRICE, month_price_name
 from hgraph_oms.model import OrderSnapshot
 from hgraph_oms.order_book import listed_positions
 from hgraph_oms.positions import Position, desk_positions
+from hgraph_oms.profit import desk_profit
 
 __all__ = ("router",)
 
@@ -82,4 +95,41 @@ def list_position_limits(request: Request) -> PositionLimitsResponse:
         limits_as_of=limits.as_of if limits else None,
         missing=missing,
         contracts=[ContractUseResponse.model_validate(contract) for contract in contracts],
+    )
+
+
+@router.get("/profit", response_model=ProfitResponse)
+def list_profit(request: Request) -> ProfitResponse:
+    """Get what the desk has made or lost in each product and delivery month that is not over yet.
+
+    Each trade made on this platform is compared with the month's own price if one is set, and otherwise with the
+    product's reference price.  A product that is short of a price for a month has no ``profit`` there.
+    Needs ``execute_trade`` or ``view_financials``.
+    """
+    orders = _orders(request)
+    rules = credit_rules_in_use(request.app)
+    set_at: dict[tuple[str, str], datetime] = {}
+    month_prices: dict[tuple[str, str], float] = {}
+    for rate in market_rate_store(request.app).all():
+        set_at[rate.kind, rate.name] = datetime.fromisoformat(rate.updated_at)
+        if rate.kind == MONTH_PRICE:
+            product, _, month = rate.name.rpartition(" ")
+            month_prices[product, month] = rate.value
+    prices = {p.name: price for p in rules.products if (price := reference_price(p.name, rules)) is not None}
+    months, not_valued = desk_profit(
+        orders, rules.products, prices=prices, month_prices=month_prices, now=datetime.now(timezone.utc)
+    )
+    return ProfitResponse(
+        months=[
+            MonthProfitResponse(
+                **asdict(found),
+                price_set_at=set_at.get(
+                    (MONTH_PRICE, month_price_name(found.instrument, found.month))
+                    if found.is_month_price
+                    else (PRICE, found.instrument)
+                ),
+            )
+            for found in months
+        ],
+        not_valued=[NotValuedResponse.model_validate(found) for found in not_valued],
     )
