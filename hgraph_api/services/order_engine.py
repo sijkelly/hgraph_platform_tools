@@ -29,7 +29,7 @@ from hgraph_oms.booking import BOOKED, PENDING, TradeBooker, TradeBooking
 from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM, CreditMessageStore
 from hgraph_oms.delivery import CreditMessagePublisher, TradePublisher, TradeSender, kafka_trade_sender
 from hgraph_oms.engine import OrderEngine
-from hgraph_oms.exposure import CreditRules
+from hgraph_oms.exposure import CreditRules, with_market_rates
 from hgraph_oms.market_rates import MarketRateStore
 from hgraph_oms.products import ProductSpec, products_from_settings
 from hgraph_oms.settings import database_target, tenant_id
@@ -58,6 +58,8 @@ __all__ = (
     "orders_to_dicts",
     "in_force",
     "governing_limit",
+    "credit_position",
+    "credit_rules_in_use",
     "sync_credit",
     "sync_market_rates",
     "sync_permissions",
@@ -492,16 +494,36 @@ def _utilized_as_of(counterparty: str, text: str | None, now: datetime) -> datet
     return as_of
 
 
+def credit_rules_in_use(app: FastAPI) -> CreditRules:
+    """Return the deployment's credit rules with the prices and rates set while running put first."""
+    rates = MarketRateStore(order_db_target(app, app.state.db_dir, MARKET_RATES_DB))
+    return with_market_rates(app.state.credit_rules, rates.current())
+
+
 def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty: str) -> None:
     """Publish the counterparty's current credit position from the credit store to the engine.
 
     Call this before submitting a message that is credit checked.  The position and the
     message travel through the same queue in order, so the check sees this position.
 
-    A counterparty that has no limit but is in the party store is published as having no limit;
-    one that is in neither store is unknown to the engine.
-
     :raises Exception: Whatever the stores raise; the caller must fail closed.
+    """
+    position = credit_position(credit_db, party_db, counterparty)
+    if position is None:
+        engine.clear_credit(counterparty)
+        return
+    engine.set_credit(position)
+    if position.limit_amount and position.utilized_currency == position.currency:
+        used = 100 * position.utilized_amount / position.limit_amount
+        if used >= 90:
+            logger.warning("High credit utilization for %s: %.1f%%", counterparty, used)
+
+
+def credit_position(credit_db: str, party_db: str, counterparty: str) -> CreditPosition | None:
+    """Return the counterparty's current credit position from the credit store.
+
+    One that has no limit but is in the party store has a position with no limit; one that is in neither
+    store has none.
     """
     from hgraph_static_admin import credit_store, party_store
 
@@ -512,10 +534,8 @@ def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty
     if limit is None:
         party_store.init_party_db(party_db)
         if limits or party_store.get_legal_entity(party_db, counterparty) is not None:
-            engine.set_credit(CreditPosition(counterparty=counterparty, limit_amount=None))
-        else:
-            engine.clear_credit(counterparty)
-        return
+            return CreditPosition(counterparty=counterparty, limit_amount=None)
+        return None
 
     position = CreditPosition(
         counterparty=counterparty,
@@ -528,15 +548,13 @@ def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty
     # With no report yet nothing is utilised, and all our own fills count
     utilization = credit_store.get_credit_utilization(credit_db, counterparty)
     if utilization is not None:
-        if utilization.utilization_percentage >= 90:
-            logger.warning("High credit utilization for %s: %.1f%%", counterparty, utilization.utilization_percentage)
         position = replace(
             position,
             utilized_amount=utilization.utilized_amount,
             utilized_currency=utilization.utilization_currency.upper(),
             utilized_as_of=_utilized_as_of(counterparty, utilization.as_of_timestamp, now),
         )
-    engine.set_credit(position)
+    return position
 
 
 def sync_market_rates(engine: OrderEngine, rates_db: str) -> None:

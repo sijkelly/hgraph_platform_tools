@@ -89,6 +89,41 @@ def _refused(response, *expected, status=422):
         assert text in response.json()["detail"]
 
 
+def _terms(**overrides) -> dict[str, str]:
+    terms = {"instrument": "HH", "side": "Buy", "quantity": "1000000", "unit": "MMBtu", "price": "4"}
+    return {**terms, "counterparty": "ACME", "delivery_period": "January 2028", **overrides}
+
+
+def test_credit_can_be_seen_before_an_order_is_entered(api):
+    found = api.get("/api/v1/credit/check", params=_terms())
+    assert found.json() == {
+        "counterparty": "ACME",
+        "currency": "USD",
+        "limit": 50_000_000,
+        "used": 15_000_000,
+        "order_value": 4_000_000,
+        "left": 31_000_000,
+        "problem": "",
+    }
+    assert api.get("/api/v1/orders").json() == []  # nothing was entered
+
+    order_id = api.post("/api/v1/orders", json=_terms()).json()["order_id"]
+    assert api.get(f"/api/v1/credit/orders/{order_id}").json() == found.json()  # it is not counted twice
+    assert api.get("/api/v1/credit/check", params=_terms()).json()["left"] == 27_000_000
+
+
+@pytest.mark.parametrize("changes", [{"quantity": "10000000"}, {"counterparty": "NOLIMIT"}, {"counterparty": "Acme"}])
+def test_the_figures_give_the_reason_the_order_would_be_refused_for(api, changes):
+    problem = api.get("/api/v1/credit/check", params=_terms(**changes)).json()["problem"]
+    assert problem
+    assert api.post("/api/v1/orders", json=_terms(**changes)).json()["detail"] == problem
+
+
+def test_figures_for_what_is_not_an_order(api):
+    assert api.get("/api/v1/credit/check", params=_terms(quantity="lots")).status_code == 400
+    assert api.get("/api/v1/credit/orders/ORD-NONE").status_code == 404
+
+
 def test_credit_is_not_recycled_by_filling_orders(api):
     first = _submit(api)
     assert first.status_code == 201

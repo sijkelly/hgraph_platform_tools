@@ -18,7 +18,7 @@ from hgraph_oms.model import (
     RejectOrder,
     RequestCreditExtension,
 )
-from hgraph_oms.pre_trade import check_credit, check_order_permission, check_override_decision
+from hgraph_oms.pre_trade import CreditRoom, check_credit, check_order_permission, check_override_decision, credit_room
 from hgraph_oms.trades import find_product
 
 NOW = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
@@ -43,6 +43,46 @@ def _order(details=GAS, order_id="NEW", status=OrderStatus.PENDING, **fields) ->
 
 def _check(details=GAS, position=LIMIT, others=(), rules=CreditRules(), **kwargs) -> str:
     return check_credit(_order(details), others, position, rules, at=NOW, **kwargs)
+
+
+# ---------- what an order leaves ----------
+
+
+def _room(details=GAS, position=LIMIT, orders=(), rules=CreditRules()) -> CreditRoom:
+    return credit_room(_order(details), orders, position, rules, at=NOW)
+
+
+def test_room_counts_the_report_and_our_other_orders_but_not_held_ones_or_the_order_itself():
+    orders = [
+        _order(order_id="NEW"),
+        _order(order_id="OPEN", details=replace(GAS, quantity=20.0)),
+        _order(order_id="HELD", credit_hold="No room"),
+        _order(order_id="OTHER", details=replace(GAS, counterparty="BETA")),
+    ]
+    room = _room(position=replace(LIMIT, utilized_amount=500.0), orders=orders)
+    assert (room.currency, room.limit, room.used, room.order_value, room.left) == ("USD", 2_000, 700, 1_000, 300)
+    assert room.problem == ""
+
+
+@pytest.mark.parametrize("utilized", [0.0, 999.0, 1_000.0, 1_001.0, 2_500.0])
+def test_room_is_below_zero_exactly_when_the_check_refuses(utilized):
+    position = replace(LIMIT, utilized_amount=utilized)
+    room = _room(position=position)
+    assert room.left is not None
+    assert (room.left < 0) == bool(room.problem) == bool(_check(position=position))
+
+
+def test_room_without_a_limit_still_gives_the_value():
+    room = _room(position=replace(LIMIT, limit_amount=None))
+    assert (room.order_value, room.currency, room.limit, room.left) == (1_000, "USD", None, None)
+    assert "No credit limit" in room.problem
+
+
+@pytest.mark.parametrize("position", [LIMIT, None])
+def test_room_for_an_order_that_cannot_be_valued_gives_only_the_reason(position):
+    room = _room(details=replace(GAS, instrument="Brent"), position=position)
+    assert (room.order_value, room.left) == (None, None)
+    assert room.problem
 
 
 # ---------- valuing an order ----------

@@ -99,6 +99,11 @@ refused with the reason, and recorded as `Rejected`.
 - **Limits from a file** — For a customer whose credit system is not connected yet, and off unless
   `CREDIT_LIMITS_FROM_FILE=true`. See [Setting up a new customer](docs/new-customer.md).
 
+**Seeing it beforehand** — `GET /api/v1/credit/check` takes the fields of an order as query parameters and
+`GET /api/v1/credit/orders/{id}` an order already entered. Both give what the order is worth, what is already
+used, the limit and what would be left, from the same sums as the check, and `problem` if it would be refused.
+They record nothing and reserve nothing.
+
 **Credit overrides** are off by default. To switch them on, set `CREDIT_OVERRIDE_APPROVALS` to the approvals
 an override needs, normally `compliance,credit,senior_management`, and `CREDIT_SYSTEM_KAFKA_TOPIC` to where
 the credit system hears about them. The API does not start with the first and not the second. Then:

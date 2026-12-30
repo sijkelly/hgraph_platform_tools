@@ -6,6 +6,7 @@ order may proceed.  They are given everything they need as arguments, so they
 can be run live inside the order book graph and re-run offline for audit.
 """
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Iterable, Mapping
 
@@ -31,12 +32,14 @@ __all__ = (
     "CORRECT_TRADE",
     "DRAFT_ONLY",
     "OVERRIDE_ACTIONS",
+    "CreditRoom",
     "check_credit",
     "check_draft_only",
     "check_entitlement",
     "check_fill",
     "check_fill_change",
     "check_order_permission",
+    "credit_room",
     "check_override_decision",
     "check_extension_decision",
     "extension_terms",
@@ -145,6 +148,60 @@ def _credit_used(
                 f"Existing order {other.order_id} for {counterparty} cannot be valued for the credit check: {exc}"
             ) from exc
     return committed, exposure
+
+
+@dataclass(frozen=True, kw_only=True)
+class CreditRoom:
+    """What an order takes from its counterparty's credit, and what that leaves.
+
+    Amounts are in ``currency``: the limit's, or the product's if there is no limit.  ``None`` means it
+    cannot be worked out, and ``problem`` says why.
+
+    :param used: The utilisation the credit system reports, plus our other orders and trades it does not know of.
+    :param problem: Why :func:`check_credit` would refuse the order; empty if it would not.
+    """
+
+    currency: str = ""
+    limit: float | None = None
+    used: float | None = None
+    order_value: float | None = None
+    problem: str = ""
+
+    @property
+    def left(self) -> float | None:
+        """The credit left with the order counted; below zero when it does not fit."""
+        if self.limit is None or self.used is None or self.order_value is None:
+            return None
+        return self.limit - self.used - self.order_value
+
+
+def credit_room(
+    order: OrderSnapshot,
+    orders: Iterable[OrderSnapshot],
+    position: CreditPosition | None,
+    rules: CreditRules,
+    *,
+    at: datetime,
+) -> CreditRoom:
+    """Return the figures behind :func:`check_credit`, so that a person sees them before the order is refused.
+
+    :param orders: Every order.  Held ones take no credit, and the order itself is not counted twice.
+    """
+    others = [o for o in orders if o.order_id != order.order_id and not o.is_held]
+    problem = check_credit(order, others, position, rules, at=at)
+    if position is not None and position.limit_amount is not None:
+        try:
+            used, value = _credit_used(order, others, position, rules, position.currency)
+        except ValueError:
+            return CreditRoom(currency=position.currency, limit=position.limit_amount, problem=problem)
+        return CreditRoom(
+            currency=position.currency, limit=position.limit_amount, used=used, order_value=value, problem=problem
+        )
+    try:
+        value, currency = order_value(order, rules)
+    except ValueError:
+        return CreditRoom(problem=problem)
+    return CreditRoom(currency=currency, order_value=value, problem=problem)
 
 
 def extension_terms(
