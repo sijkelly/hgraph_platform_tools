@@ -38,6 +38,7 @@ def list_positions(request: Request) -> PositionsResponse:
                 bought=position.bought,
                 sold=position.sold,
                 net=position.net,
+                net_lots=position.net_lots,
                 trades=position.trades,
             )
             for position in positions

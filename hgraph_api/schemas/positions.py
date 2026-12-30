@@ -11,6 +11,7 @@ class PositionResponse(BaseModel):
     :param month: The delivery month, as ``2027-01``.
     :param unit: What ``bought``, ``sold`` and ``net`` are in.
     :param net: Above zero when the desk is long, below when it is short.
+    :param net_lots: ``net`` in lots, or ``None`` if the product has no lot size.
     :param trades: How many trades deliver in the month.
     """
 
@@ -20,6 +21,7 @@ class PositionResponse(BaseModel):
     bought: float
     sold: float
     net: float
+    net_lots: float | None
     trades: int
 
 

@@ -1256,6 +1256,7 @@ def test_positions_follow_the_trades(client):
             "bought": 20000,
             "sold": 0,
             "net": 20000,
+            "net_lots": 2,
             "trades": 1,
         }
     ]
