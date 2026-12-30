@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.concurrency import run_in_threadpool
 
 from hgraph_api.config import api_config
-from hgraph_api.routers import credit, orders, parties, portfolios, positions, products, proposals
+from hgraph_api.routers import credit, orders, parties, portfolios, positions, price_requests, products, proposals
 from hgraph_api.routers import credit_room, entitlements, health, overrides, settings
 from hgraph_api.middleware.auth import AuthMiddleware
 from hgraph_api.middleware.counting import ResponseCounter
@@ -144,6 +144,7 @@ def create_app() -> FastAPI:
     app.include_router(parties.router)
     app.include_router(portfolios.router)
     app.include_router(positions.router)
+    app.include_router(price_requests.router)
     app.include_router(products.router)
     app.include_router(settings.router)
     app.include_router(entitlements.router)
