@@ -43,7 +43,7 @@ the customer's counterparties, so **keep it out of this repository**.
 | `internal_business_unit` | Our side of every deal |
 | `counterparties` | Counterparty symbol → Endur business unit |
 | `portfolios` | Portfolio → Endur portfolio. `PORTFOLIO/BOOK` wins over `PORTFOLIO` where one book goes elsewhere |
-| `products` | A product's `commodity_reference` → the deal template to book from, and the price index |
+| `products` | A product's `commodity_reference` → the deal template to book from, and the price index. Peak and off-peak power add `/peak` or `/off-peak` to it |
 | `futures` | Exchange and contract code of each future, such as `NYMEX NG` → holding instrument. Only needed for futures |
 | `units` | `MMBtu`, `MWh`, `MW`, `bbl` → Endur's units |
 | `traders` | User ID → Endur trader. Leave it out to send no trader |
@@ -92,6 +92,15 @@ It receives one JSON object per request, by HTTP `POST` or as a Kafka message ke
 This one is a fixed-for-floating swap. The buyer pays `fixedPrice` and receives `index`. `quantity` is per
 `quantityFrequency` (`Term` for the whole period, `PerMonth`, `PerCalendarDay` or `PerHour`), and `totalQuantity` is
 the whole period. Prices can be negative.
+
+Peak and off-peak power also has `settlementPeriods`, and `PerHour` then means each of those hours:
+
+```json
+{"loadType": "Peak", "peakHours": "07:00-23:00", "peakHolidays": "NERC", "timeZone": "America/New_York"}
+```
+
+`loadType` is `Peak` or `OffPeak`; off-peak is every hour that is not peak. Peak is on weekdays only. An empty
+`peakHolidays` means that holidays make no difference.
 
 An exchange future has these instead of `template`, `startDate`, `endDate`, `index`, `fixedPrice` and the three
 `quantity` fields:
@@ -170,8 +179,8 @@ curl http://127.0.0.1:8095/    # the deals it holds
 
 ## Known limits
 
-- Only fixed-for-floating swaps: no options, physical deals or exchange-traded futures.
-- Volumes are the same in every period: no shaped volumes, and no peak or off-peak power.
+- Only fixed-for-floating swaps and exchange futures: no options or physical deals.
+- Volumes are the same in every period: no shaped volumes.
 - Over HTTP, a trade Endur refuses cannot be dropped by cancelling it here, because its cancellation waits behind
   it. Put right what Endur refused, and both go through. Over Kafka it can.
 - A refused trade cannot be sent again from here: the Endur side processes its own copy again.

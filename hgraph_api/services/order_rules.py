@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Iterable
 
+from hgraph_oms.power_hours import OFF_PEAK, PEAK
 from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, parse_delivery_period, usable_units
 
 __all__ = ("RulesReading", "read_with_rules")
@@ -181,7 +182,30 @@ def _find_products(
     names = [(name, product.name) for product in products for name in (product.name, *product.aliases)]
     for name, product_name in sorted(names, key=lambda pair: len(pair[0]), reverse=True):
         found += [(match.start(), product_name) for match in text.take(_word(name))]
-    return sorted(found), periods
+    return _with_load(text, sorted(found), products), periods
+
+
+def _with_load(text: _Text, found: list[tuple[int, str]], products: tuple[ProductSpec, ...]) -> list[tuple[int, str]]:
+    """Turn a power product into its peak or off-peak one if the message says so apart from the name.
+
+    The word is left in the text, to be reported as not understood, if there is not exactly one such product.
+    """
+    before = text.left
+    loads = {
+        OFF_PEAK if match.group().lower().startswith("off") else PEAK
+        for match in text.take(r"(?<![\w-])(?:off[- ]?peak|on[- ]?peak|peak)(?![\w-])")
+    }
+    named = {name for _, name in found}
+    index = {product.commodity_reference for product in products if product.name in named and not product.load}
+    wanted = [
+        product.name
+        for product in products
+        if {product.load} == loads and {product.commodity_reference} == index and not product.is_future
+    ]
+    if len(named) == 1 and len(wanted) == 1:
+        return [(start, wanted[0]) for start, _ in found]
+    text.left = before
+    return found
 
 
 def _find_prices(text: _Text) -> tuple[list[str], bool]:

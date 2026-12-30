@@ -13,11 +13,12 @@ import math
 import os
 import re
 from dataclasses import dataclass, fields, replace
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date
 from functools import lru_cache
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from hgraph_oms.power_hours import NERC, OFF_PEAK, PEAK, delivery_hours, parse_peak_hours
 from hgraph_trade.hgraph_trade_mapping.instrument_mappings import map_pricing_instrument
 
 __all__ = (
@@ -30,6 +31,7 @@ __all__ = (
     "check_contract",
     "check_whole_lots",
     "quantity_terms",
+    "hours_delivered",
     "priced_quantity",
     "load_products",
     "products_from_settings",
@@ -54,6 +56,9 @@ class ProductSpec:
     :param lot_unit: The unit of ``lot_size``.  A lot is normally per month of delivery (``MMBtu/month``) or a
         rate (``MW``), so that 10 lots of a quarter are three times 10 lots of a month.
     :param contract_code: The exchange's own code for a future (``NG``).  Swaps have none.
+    :param load: ``peak`` or ``off-peak`` for power delivered only in those hours.  Empty: round the clock.
+    :param peak_hours: When peak is on a weekday, in ``timezone``: ``07:00-23:00``.
+    :param peak_holidays: ``NERC`` if peak leaves out the NERC holidays.  Empty: holidays make no difference.
     """
 
     name: str
@@ -69,6 +74,9 @@ class ProductSpec:
     lot_unit: str = ""
     exchange: str = ""
     contract_code: str = ""
+    load: str = ""
+    peak_hours: str = ""
+    peak_holidays: str = ""
 
     @property
     def is_future(self) -> bool:
@@ -234,7 +242,7 @@ def usable_units(product: ProductSpec) -> tuple[str, ...]:
         return ("lots",)
     unit = product.price_unit
     return (
-        *((unit, f"{unit}/day", f"{unit}/month") if unit else ()),
+        *((unit, *(() if product.load else (f"{unit}/day",)), f"{unit}/month") if unit else ()),
         *(("MW",) if _unit_name(unit) == "mwh" else ()),
         *(("lots",) if product.lot_size else ()),
     )
@@ -245,8 +253,8 @@ def quantity_terms(unit: str, product: ProductSpec) -> QuantityTerms:
 
     The unit the product is priced in (``MMBtu``, ``MWh``, ``bbl``) is the total.  With ``/day`` or
     ``/month`` it is delivered every day or month of the period.  ``MW`` is a rate: it is delivered every
-    hour, counted round the clock because an order does not say peak or off-peak.  Lots are whatever the
-    product says one lot is.
+    hour, or every hour of the product's load if it is peak or off-peak; those have no ``/day``, as their days
+    differ.  Lots are whatever the product says one lot is.
 
     :raises ValueError: If the unit does not fit the product.
     """
@@ -260,7 +268,12 @@ def quantity_terms(unit: str, product: ProductSpec) -> QuantityTerms:
     if name == "mw" and priced_in == "mwh":
         return QuantityTerms(unit="MW", frequency=PER_HOUR)
     volume, _, per = name.partition("/")
-    if per in _FREQUENCIES and volume and _unit_name(volume) == priced_in:
+    if (
+        per in _FREQUENCIES
+        and not (product.load and _FREQUENCIES[per] == PER_DAY)
+        and volume
+        and _unit_name(volume) == priced_in
+    ):
         return QuantityTerms(unit=product.price_unit, frequency=_FREQUENCIES[per])
 
     *others, last = usable_units(product) or ("no unit: the product has no price unit",)
@@ -293,17 +306,24 @@ def check_contract(quantity: float, unit: str, delivery_period: str, product: Pr
 
 
 @lru_cache(maxsize=1024)
-def _deliveries(delivery_period: str, frequency: str, zone: str) -> float:
+def _deliveries(delivery_period: str, frequency: str, zone: str, *load: str) -> float:
     """How many times a quantity is delivered. Cached: every open order is valued again on each credit check."""
     start, end = parse_delivery_period(delivery_period)
     if frequency == PER_MONTH:
         return (end.year - start.year) * 12 + end.month - start.month + 1
     if frequency == PER_DAY:
         return (end - start).days + 1
-    local = ZoneInfo(zone)
-    first = datetime.combine(start, time(), local).astimezone(timezone.utc)
-    last = datetime.combine(end + timedelta(days=1), time(), local).astimezone(timezone.utc)
-    return (last - first) / timedelta(hours=1)
+    return delivery_hours(start, end, zone, *load)
+
+
+def hours_delivered(delivery_period: str, product: ProductSpec) -> float:
+    """Return how many hours of the period the product is delivered in.
+
+    :raises ValueError: If the delivery period is not understood.
+    """
+    return _deliveries(
+        delivery_period, PER_HOUR, product.timezone, product.load, product.peak_hours, product.peak_holidays
+    )
 
 
 def priced_quantity(quantity: float, unit: str, delivery_period: str, product: ProductSpec) -> float:
@@ -314,6 +334,8 @@ def priced_quantity(quantity: float, unit: str, delivery_period: str, product: P
     terms = quantity_terms(unit, product)
     if terms.frequency == TERM:
         return quantity * terms.size
+    if terms.frequency == PER_HOUR:
+        return quantity * terms.size * hours_delivered(delivery_period, product)
     return quantity * terms.size * _deliveries(delivery_period, terms.frequency, product.timezone)
 
 
@@ -401,6 +423,16 @@ def _product(row: Any) -> ProductSpec:
         ZoneInfo(product.timezone)
     except (ZoneInfoNotFoundError, ValueError, OSError):
         raise ValueError(f"timezone '{product.timezone}' is not known; use a name such as Europe/London") from None
+    if product.load:
+        if product.load not in (PEAK, OFF_PEAK):
+            raise ValueError(f"load must be '{PEAK}' or '{OFF_PEAK}', or left out for round the clock")
+        if _unit_name(product.price_unit) != "mwh":
+            raise ValueError("load is only for a product priced in MWh")
+        parse_peak_hours(product.peak_hours)
+        if product.peak_holidays not in ("", NERC):
+            raise ValueError(f"peak_holidays must be '{NERC}', or left out if holidays make no difference")
+    elif product.peak_hours or product.peak_holidays:
+        raise ValueError("peak_hours and peak_holidays need a load")
     if bool(product.lot_size) != bool(product.lot_unit):
         raise ValueError("lot_size and lot_unit must be given together")
     if product.lot_size:

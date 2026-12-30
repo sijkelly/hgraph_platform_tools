@@ -22,6 +22,7 @@ from typing import Any, Iterable
 
 from hgraph_oms.event_log import LoggedEvent
 from hgraph_oms.model import CancelFill, CorrectFill, FillOrder, OrderMessage, OrderResponse, OrderSnapshot
+from hgraph_oms.power_hours import OFF_PEAK, PEAK
 from hgraph_oms.products import (
     DEFAULT_PRODUCTS,
     ProductSpec,
@@ -239,7 +240,19 @@ def ticket_to_trade_data(
         "totalNotionalQuantityUnit": product.price_unit,
     }
 
+    # Only peak and off-peak power says which hours it is for
+    hours = (
+        {
+            "settlementPeriods.loadType": {PEAK: "Peak", OFF_PEAK: "OffPeak"}[product.load],
+            "settlementPeriods.peakHours": product.peak_hours,
+            "settlementPeriods.peakHolidays": product.peak_holidays,
+            "settlementPeriods.timeZone": product.timezone,
+        }
+        if product.load
+        else {}
+    )
     return common | {
+        **hours,
         "effective_date": start.isoformat(),
         "termination_date": end.isoformat(),
         "qty": ticket.quantity,

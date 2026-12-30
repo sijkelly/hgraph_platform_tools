@@ -7,13 +7,21 @@ import pytest
 
 from hgraph_api.services.order_rules import read_with_rules
 from hgraph_api.services.parser_eval import grade_case, load_cases
+from tests.hgraph_oms.test_power_hours import PRODUCTS
 
 _CASES = load_cases(os.path.join(os.path.dirname(__file__), "..", "..", "evals", "order_parser", "cases.jsonl"))
 _GAS, _OIL, _TTF, _POWER = "Henry Hub Natural Gas", "WTI Crude Oil", "TTF Natural Gas", "PJM Western Hub Power"
+_PEAK, _OFF_PEAK = "PJM Western Hub Peak Power", "PJM Western Hub Off-Peak Power"
 
 
 def _read(text):
-    return read_with_rules(text, counterparties=("ACME", "GLOBEX", "BP"), today=date(2026, 12, 29))
+    return read_with_rules(text, counterparties=("ACME", "GLOBEX", "BP"), products=PRODUCTS, today=date(2026, 12, 29))
+
+
+def test_peak_is_doubted_when_the_desk_has_no_peak_product():
+    reading = read_with_rules("buy 50 MW PJM West peak Mar 27 @ 52.75", today=date(2026, 12, 29))
+    assert reading.fields["instrument"]["value"] == _POWER
+    assert reading.doubts == ["Not understood: peak"]
 
 
 @pytest.mark.parametrize("case", _CASES, ids=lambda case: case.id)
@@ -31,6 +39,9 @@ def test_labelled_messages(case):
         ("sell 50k HH Feb 27 @ -0.42", ("Sell", "50000", "MMBtu", _GAS, "February 2027", "-0.42", "")),
         ("sell 50k HH Feb 27 at -$1.05", ("Sell", "50000", "MMBtu", _GAS, "February 2027", "-1.05", "")),
         ("buy TTF 5000 MWh Jan 2027 at 31 eur", ("Buy", "5000", "MWh", _TTF, "January 2027", "31", "")),
+        ("buy 50 MW PJM West peak Mar 27 @ 52.75", ("Buy", "50", "MW", _PEAK, "March 2027", "52.75", "")),
+        ("buy 50 MW on-peak PJM West Mar 27 @ 52.75", ("Buy", "50", "MW", _PEAK, "March 2027", "52.75", "")),
+        ("sell 50 MW PJM-W Mar 27 off peak @ 40", ("Sell", "50", "MW", _OFF_PEAK, "March 2027", "40", "")),
         ("buy 10 MW PJM West Q3 27 48/MWh", ("Buy", "10", "MW", _POWER, "Q3 2027", "48", "")),
         ("buy 50k HH may 27 at market", ("Buy", "50000", "MMBtu", _GAS, "May 2027", "", "")),
         (
@@ -63,7 +74,9 @@ def test_plain_orders_are_read_without_doubt(text, expected):
         # A different product from the one it looks like
         "buy 50k WTI Midland Feb 27 @ 70",
         "buy 50k HH basis Feb 27 @ 0.42",
-        "buy 50 MW PJM West peak Mar 27 @ 52.75",
+        "buy 50 MW PJM West 2x16 Mar 27 @ 52.75",
+        "buy 50 MW PJM West peak and off-peak Mar 27 @ 52.75",
+        "buy 5000 MWh TTF peak Mar 27 @ 31",
         "buy 50k HH Feb 27 call 3.50 strike",
         # Whose side it is
         "10:31:02 jsmith: buy 50k HH Feb 27 3.42",

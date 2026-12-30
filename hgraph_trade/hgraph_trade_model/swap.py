@@ -53,6 +53,11 @@ def create_commodity_swap(trade_data: Dict[str, Any], sub_instrument_type: str |
         "terminationDate": termination_date,
         "settlementCurrency": fpml_data.get("settlementCurrency", ""),
     }
+    if fpml_data.get("settlementPeriods.loadType"):  # power that is not delivered round the clock
+        swap["settlementPeriods"] = {
+            name: fpml_data.get(f"settlementPeriods.{name}", "")
+            for name in ("loadType", "peakHours", "peakHolidays", "timeZone")
+        }
 
     def build_relative_payment_dates(leg_prefix: str) -> Dict[str, Any]:
         if fpml_data.get(f"{leg_prefix}.payRelativeTo"):

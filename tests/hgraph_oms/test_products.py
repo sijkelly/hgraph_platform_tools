@@ -62,6 +62,14 @@ def test_the_demo_list_is_used_without_a_file_and_is_itself_valid(write, monkeyp
         ({"pricing_instrument": "future_spread"}, "must be 'future' or a fixed-for-floating swap"),
         ({"pricing_instrument": "future"}, "a future also needs exchange, contract_code"),
         ({"contract_code": "B"}, "contract_code is only for a future"),
+        ({"load": "peak", "peak_hours": "07:00-23:00"}, "load is only for a product priced in MWh"),
+        ({"peak_hours": "07:00-23:00"}, "need a load"),
+        ({"price_unit": "MWh", "lot_unit": "MW", "load": "shoulder"}, "load must be 'peak' or 'off-peak'"),
+        ({"price_unit": "MWh", "lot_unit": "MW", "load": "peak"}, "peak_hours must be whole hours"),
+        (
+            {"price_unit": "MWh", "lot_unit": "MW", "load": "peak", "peak_hours": "07:00-19:00", "peak_holidays": "UK"},
+            "peak_holidays must be 'NERC'",
+        ),
         ({"name": 5}, "name must be text"),
     ],
 )
