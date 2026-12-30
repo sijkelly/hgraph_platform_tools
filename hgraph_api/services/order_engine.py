@@ -23,6 +23,7 @@ from hg_oap.credit.credit_limit import CreditLimit, CreditLimitType, CreditStatu
 from hgraph_api.config import api_config
 from hgraph_api.services.credit_email import credit_email_sender, email_settings
 from hgraph_api.services.credit_rules import credit_rules_from_settings
+from hgraph_api.services.trade_delivery import trade_destination
 from hgraph_oms.booking import BOOKED, PENDING, TradeBooker, TradeBooking
 from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM, CreditMessageStore
 from hgraph_oms.delivery import CreditMessagePublisher, TradePublisher, TradeSender, kafka_trade_sender
@@ -95,17 +96,12 @@ def order_db_target(app: FastAPI | None, db_dir: str, filename: str) -> str:
 
 
 def _trade_publisher(app: FastAPI, booker: TradeBooker) -> TradePublisher | None:
-    """Build the publisher that delivers booked trades, or ``None`` if no topic is configured.
+    """Build the publisher that delivers booked trades, or ``None`` if they are not sent anywhere.
 
     ``app.state.trade_sender`` replaces the Kafka sender, e.g. in tests.
     """
-    topic = _setting("TRADE_KAFKA_TOPIC")
-    if not topic:
-        return None
-    sender: TradeSender = getattr(app.state, "trade_sender", None) or kafka_trade_sender(
-        _setting("KAFKA_BOOTSTRAP_SERVERS") or None
-    )
-    return TradePublisher(booker, topic, sender)
+    destination = trade_destination(getattr(app.state, "trade_sender", None))
+    return TradePublisher(booker, *destination) if destination is not None else None
 
 
 def check_credit_message_settings(rules: CreditRules) -> None:
@@ -172,7 +168,7 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
             internal_party=_setting("INTERNAL_PARTY_ID", "INTERNAL"),
             products=rules.products,
         )
-        # ...and, if a topic is configured, delivered to it from a background thread
+        # ...and, if there is somewhere to send them, delivered from a background thread
         publisher = _trade_publisher(app, booker)
 
         def trade_sink(tickets) -> None:

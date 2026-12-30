@@ -18,7 +18,9 @@ from hgraph_api.config import api_config
 from hgraph_api.services.credit_rules import credit_rules_from_settings
 from hgraph_api.services.order_engine import MARKET_RATES_DB, order_db_target
 from hgraph_api.services.tokens import OIDC, auth_settings
+from hgraph_api.services.trade_delivery import trade_destination
 from hgraph_entitlements import get_db_connection, initialize_db, list_user_roles, update_user_role
+from hgraph_oms.endur import load_endur_mapping
 from hgraph_oms.exposure import with_market_rates
 from hgraph_oms.market_rates import FX, PRICE, MarketRateStore
 from hgraph_oms.products import products_from_settings
@@ -215,6 +217,8 @@ def readiness(stores: Stores) -> Readiness:
         return (os.getenv(name) or api_config.get(name) or "").strip()
 
     mode, _verifier = auth_settings()
+    destination = trade_destination()
+    endur_file = setting("ENDUR_MAPPING_FILE")
     state = DeploymentState(
         users=stores.users(),
         entities=frozenset(e.symbol for e in party_store.get_all_legal_entities(stores.party)),
@@ -226,7 +230,9 @@ def readiness(stores: Stores) -> Readiness:
         enforce_entitlements=switch("API_ENFORCE_ENTITLEMENTS", default=True),
         allow_self_fill=switch("ORDER_ALLOW_SELF_FILL", default=False),
         own_products=bool(setting("PRODUCTS_FILE")),
-        delivers_trades=bool(setting("TRADE_KAFKA_TOPIC")),
+        delivers_trades=destination is not None,
+        portfolios=frozenset(p.symbol for p in portfolio_store.get_all_portfolios(stores.portfolio)),
+        endur=load_endur_mapping(endur_file) if endur_file else None,
         limits_from_file=switch(LIMITS_FROM_FILE, default=False),
     )
     return assess(state, date.today())
