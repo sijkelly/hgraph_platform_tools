@@ -147,6 +147,8 @@ def _undated(state: DeploymentState, today: date) -> list[str]:
 
 def _unlimited(state: DeploymentState) -> list[str]:
     products = state.rules.products
+    if state.rules.needs_firm_limits:
+        return []  # the firm sends them, and an alert says if it has not
     without = [product.name for product in products if product.is_listed and not limited_with(product, products)]
     if not without:
         return []

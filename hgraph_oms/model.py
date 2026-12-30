@@ -38,6 +38,8 @@ __all__ = (
     "CreditRemoved",
     "HeldElsewhere",
     "FirmPosition",
+    "ContractLimits",
+    "FirmLimits",
     "MarketRates",
     "PermissionUpdate",
     "FillTerms",
@@ -347,6 +349,27 @@ class FirmPosition(OmsInput):
 
     as_of: datetime
     elsewhere: tuple[HeldElsewhere, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class ContractLimits:
+    """The firm's limits on one exchange contract.
+
+    :param instrument: The product's name in the product list.
+    :param position_limits: As in :class:`~hgraph_oms.products.ProductSpec`, like ``spot_month_from``.
+    """
+
+    instrument: str
+    position_limits: tuple[tuple[str, float], ...]
+    spot_month_from: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class FirmLimits(OmsInput):
+    """Every limit the firm has on its position in exchange contracts, in place of those in the product list."""
+
+    as_of: datetime
+    contracts: tuple[ContractLimits, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)

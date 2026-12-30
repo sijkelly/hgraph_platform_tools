@@ -2,18 +2,18 @@
 The desk's position in exchange contracts against its position limits (pure).
 
 An exchange limits how much of a contract one firm may hold, long or short: in one contract month, in the
-month about to expire, and in all months together.  The product list gives the limits the desk may use here.
+month about to expire, and in all months together.  The product list gives the limits the desk may use here, or the firm sends them.
 The check counts every trade made on this platform and every open order, as if each order filled and none on
 the other side did.  Trades made elsewhere count if the ETRM reports them (:mod:`hgraph_oms.firm_position`).
 """
 
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
-from hgraph_oms.model import FirmPosition, OrderDetails, OrderSnapshot
+from hgraph_oms.model import FirmLimits, FirmPosition, OrderDetails, OrderSnapshot
 from hgraph_oms.products import (
     ALL_MONTHS,
     SINGLE_MONTH,
@@ -26,7 +26,29 @@ from hgraph_oms.products import (
     priced_quantity,
 )
 
-__all__ = ("ListedPositions", "check_position_limits")
+__all__ = ("ListedPositions", "check_position_limits", "with_firm_limits")
+
+
+def with_firm_limits(products: Iterable[ProductSpec], limits: FirmLimits | None) -> tuple[ProductSpec, ...]:
+    """Return the products with the firm's position limits, and no others.
+
+    A contract the firm gives no limit for has none, so orders for it are refused.  The days a spot month starts are
+    the product list's unless the firm gives its own.
+    """
+    given = {contract.instrument: contract for contract in (limits.contracts if limits else ())}
+    return tuple(
+        (
+            replace(
+                product,
+                position_limits=given[product.name].position_limits if product.name in given else (),
+                spot_month_from=(product.name in given and given[product.name].spot_month_from)
+                or product.spot_month_from,
+            )
+            if product.is_listed
+            else product
+        )
+        for product in products
+    )
 
 
 @dataclass(frozen=True)
@@ -100,10 +122,12 @@ class ListedPositions:
 
     :param products: The product list.  Orders for a product that is not in it are left out.
     :param needs_firm: Whether nothing can be checked until the firm's position is known.
+    :param needs_limits: Whether the firm has yet to send its limits, so that nothing can be checked.
     """
 
     products: tuple[ProductSpec, ...]
     needs_firm: bool = False
+    needs_limits: bool = False
     _elsewhere: dict[str, dict[_Series, _Held]] | None = None
     _by_base: dict[str, dict[_Series, _Held]] = field(default_factory=lambda: defaultdict(dict))
     _by_order: dict[str, tuple[str, _Series, _Held]] = field(default_factory=dict)
@@ -197,6 +221,8 @@ def check_position_limits(order: OrderSnapshot, positions: ListedPositions, *, a
         product = find_product(order.details.instrument, positions.products)
         if not product.is_listed:
             return ""
+        if positions.needs_limits:
+            return "The firm's position limits have not arrived yet, so the order cannot be checked"
         base = limited_with(product, positions.products)
         if base is None:
             return f"No position limit is set for {product.name}"

@@ -2,7 +2,7 @@
 Record of what the order engine knew when it made each decision.
 
 The event log holds every order message and its outcome.  This holds the rest of what an outcome
-depends on: credit positions, the firm's position, permissions, market rates and the engine's settings.  With both,
+depends on: credit positions, the firm's position and limits, permissions, market rates and the engine's settings.  With both,
 :mod:`hgraph_oms.decision_replay` can put the same messages through the engine again.
 
 A value is recorded only when it changes, stamped with the time of the engine cycle that used it.
@@ -16,8 +16,10 @@ from typing import Any, Iterable, NamedTuple
 from hgraph_oms.db import Database, get_database
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.model import (
+    ContractLimits,
     CreditPosition,
     CreditRemoved,
+    FirmLimits,
     FirmPosition,
     HeldElsewhere,
     MarketRates,
@@ -145,6 +147,16 @@ def input_from_json(input_type: str, payload: str) -> OmsInput:
     if input_type == "FirmPosition":
         elsewhere = tuple(HeldElsewhere(**row) for row in fields["elsewhere"])
         return FirmPosition(as_of=datetime.fromisoformat(fields["as_of"]), elsewhere=elsewhere)
+    if input_type == "FirmLimits":
+        contracts = tuple(
+            ContractLimits(
+                instrument=row["instrument"],
+                position_limits=_pairs(row["position_limits"]),
+                spot_month_from=_pairs(row["spot_month_from"]),
+            )
+            for row in fields["contracts"]
+        )
+        return FirmLimits(as_of=datetime.fromisoformat(fields["as_of"]), contracts=contracts)
     if input_type == "EngineStarted":
         return EngineStarted(**{**fields, "credit_rules": _rules(fields["credit_rules"])})
     raise ValueError(f"Unknown engine input: {input_type!r}")

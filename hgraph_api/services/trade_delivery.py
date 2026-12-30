@@ -6,7 +6,8 @@ Where booked trades are sent, from the deployment's settings.
 * ``ETRM_MAPPING_FILE`` and ``TRADE_KAFKA_TOPIC``: the same deal request, to Kafka.
 
 ``TRADE_REPLY_KAFKA_TOPIC`` is where the ETRM side answers trades sent to Kafka.  Over HTTP the reply is the answer.
-``FIRM_POSITION_KAFKA_TOPIC`` is where it reports what the whole firm holds in exchange contracts.
+``FIRM_POSITION_KAFKA_TOPIC`` is where it reports what the whole firm holds in exchange contracts,
+and ``FIRM_LIMITS_KAFKA_TOPIC`` where the firm sends its limits on that position.
 """
 
 import os
@@ -16,7 +17,7 @@ from hgraph_oms.delivery import TradeSender, kafka_trade_sender
 from hgraph_oms.etrm import load_etrm_mapping
 from hgraph_oms.etrm_sender import etrm_http_sender, etrm_messages
 
-__all__ = ("trade_destination", "trade_reply_topic", "firm_position_topic")
+__all__ = ("trade_destination", "trade_reply_topic", "firm_position_topic", "firm_limits_topic")
 
 
 def _setting(name: str) -> str:
@@ -76,4 +77,15 @@ def firm_position_topic() -> str:
         )
     if topic and topic in (_setting("TRADE_KAFKA_TOPIC"), trade_reply_topic()):
         raise RuntimeError("FIRM_POSITION_KAFKA_TOPIC must be a topic of its own")
+    return topic
+
+
+def firm_limits_topic() -> str:
+    """Return the topic the firm's position limits arrive on, or an empty string if the product list has them.
+
+    :raises RuntimeError: If it is used for something else too.
+    """
+    topic = _setting("FIRM_LIMITS_KAFKA_TOPIC")
+    if topic and topic in (_setting("TRADE_KAFKA_TOPIC"), trade_reply_topic(), firm_position_topic()):
+        raise RuntimeError("FIRM_LIMITS_KAFKA_TOPIC must be a topic of its own")
     return topic

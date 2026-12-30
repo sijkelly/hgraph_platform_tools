@@ -29,6 +29,7 @@ from hgraph_oms.model import (
     DeclineCredit,
     FillOrder,
     ExtensionStatus,
+    FirmLimits,
     FirmPosition,
     MarketRates,
     NewOrder,
@@ -39,7 +40,7 @@ from hgraph_oms.model import (
     OrderStatus,
     RequestCreditExtension,
 )
-from hgraph_oms.position_limits import ListedPositions, check_position_limits
+from hgraph_oms.position_limits import ListedPositions, check_position_limits, with_firm_limits
 from hgraph_oms.pre_trade import (
     check_credit,
     check_draft_only,
@@ -224,8 +225,19 @@ def _accepted_without_room(
     return message, ". ".join([failure, *waiting])
 
 
-def _positions_from(orders: Iterable[OrderSnapshot], rules: CreditRules) -> ListedPositions:
-    positions = ListedPositions(rules.products, needs_firm=rules.needs_firm_position)
+def _positions_from(
+    orders: Iterable[OrderSnapshot],
+    rules: CreditRules,
+    limits: FirmLimits | None = None,
+    firm: FirmPosition | None = None,
+) -> ListedPositions:
+    positions = ListedPositions(
+        with_firm_limits(rules.products, limits) if rules.needs_firm_limits else rules.products,
+        needs_firm=rules.needs_firm_position,
+        needs_limits=rules.needs_firm_limits and limits is None,
+    )
+    if firm is not None:
+        positions.set_firm(firm)
     for order in orders:
         positions.update(order)
     return positions
@@ -309,6 +321,7 @@ class _OrderBookState:
     by_counterparty: OrdersByCounterparty = field(default_factory=OrdersByCounterparty)
     positions: ListedPositions | None = None
     firm_set_at: datetime | None = None
+    limits_set_at: datetime | None = None
     seeded: bool = False
 
 
@@ -331,6 +344,7 @@ def order_book(
     permissions: TSD[str, TS[frozenset[str]]],
     rates: TS[MarketRates] = None,
     firm: TS[FirmPosition] = None,
+    limits: TS[FirmLimits] = None,
     enforce_entitlements: bool = False,
     allow_self_fill: bool = False,
     initial_orders: tuple[OrderSnapshot, ...] = (),
@@ -339,7 +353,7 @@ def order_book(
 ) -> TSB[OrderBookOutput]:
     """Check and apply order messages, publishing order snapshots and responses.
 
-    Only ``messages`` triggers evaluation; ``credit``, ``permissions``, ``rates`` and ``firm`` are read at
+    Only ``messages`` triggers evaluation; ``credit``, ``permissions``, ``rates``, ``firm`` and ``limits`` are read at
     their latest values when a message arrives.  Orders and responses are stamped with
     the engine time of the cycle, so a simulation run reproduces the same timestamps.
 
@@ -349,6 +363,7 @@ def order_book(
     :param permissions: Allowed entitlement actions per user.
     :param rates: Reference prices and exchange rates used ahead of those in ``rules``.
     :param firm: What the firm holds in exchange contracts beyond these orders.
+    :param limits: The firm's position limits, if ``rules`` say that it sends them.
     :param enforce_entitlements: When ``True``, every message's user must hold the action it needs
         (see :func:`~hgraph_oms.pre_trade.check_order_permission`).
     :param allow_self_fill: When ``True``, whoever entered or amended an order may also fill it.
@@ -364,6 +379,11 @@ def order_book(
     if firm is not None and firm.valid and firm.last_modified_time != _state.firm_set_at:
         _state.firm_set_at = firm.last_modified_time
         _state.positions.set_firm(firm.value)
+    if limits is not None and limits.valid and limits.last_modified_time != _state.limits_set_at:
+        # Which contracts count together can change with them, so this goes through every order; it is seldom
+        _state.limits_set_at = limits.last_modified_time
+        held_by_firm = firm.value if firm is not None and firm.valid else None
+        _state.positions = _positions_from(_state.orders.values(), rules, limits.value, held_by_firm)
 
     credit_now = dict(credit.value) if credit.valid else {}
     held = dict(permissions.value) if permissions.valid else {}

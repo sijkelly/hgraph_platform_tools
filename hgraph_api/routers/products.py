@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Request
 
 from hgraph_api.schemas.products import ProductResponse
-from hgraph_api.services.order_engine import products_in_use
+from hgraph_api.services.order_engine import products_with_limits
 from hgraph_oms.products import usable_units
 
 __all__ = ("router",)
@@ -38,5 +38,5 @@ def list_products(request: Request) -> list[ProductResponse]:
             delivery_terms=product.delivery_terms,
             index_priced=product.is_index_priced,
         )
-        for product in products_in_use(request.app)
+        for product in products_with_limits(request.app)
     ]

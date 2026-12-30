@@ -44,7 +44,7 @@ from hgraph_oms.db import SQLITE, Database, Transaction, get_database
 from hgraph_oms.engine_inputs import init_engine_inputs
 from hgraph_oms.event_log import init_event_log, message_from_dict, replay
 from hgraph_oms.exposure import CreditRules
-from hgraph_oms.firm_position import FirmPositionStore
+from hgraph_oms.firm_position import FirmLimitsStore, FirmPositionStore
 from hgraph_oms.market_rates import MarketRateStore
 from hgraph_oms.price_requests import PriceRequestStore
 from hgraph_oms.proposals import ProposalStore
@@ -90,6 +90,11 @@ def _create_order_log(target: str) -> None:
     init_engine_inputs(target)
 
 
+def _create_firm_stores(target: str) -> None:
+    FirmPositionStore(target)
+    FirmLimitsStore(target)
+
+
 # The order log comes last: see the module's description
 _STORES = (
     _Store(_ENTITLEMENTS_DB, ("user_entitlements",), _create_entitlements),
@@ -101,7 +106,7 @@ _STORES = (
     _Store(PROPOSALS_DB, ("order_proposals",), ProposalStore),
     _Store(PRICE_REQUESTS_DB, ("price_requests",), PriceRequestStore),
     _Store(CREDIT_MESSAGES_DB, ("credit_messages",), lambda target: CreditMessageStore(target, CreditRules())),
-    _Store(FIRM_POSITION_DB, ("firm_position",), FirmPositionStore),
+    _Store(FIRM_POSITION_DB, ("firm_position", "firm_limits"), _create_firm_stores),
     _Store(TRADE_BOOKINGS_DB, ("trade_versions", "trade_version_deliveries", "trade_version_replies"), init_booking_db),
     _Store(ORDER_EVENTS_DB, ("order_events", "engine_inputs"), _create_order_log),
 )

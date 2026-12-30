@@ -38,6 +38,7 @@ None of these name an order, a trade or a counterparty.
 | `OmsCreditMessagesWaiting` | As above, for the credit system's topic or the mail server |
 | `OmsCreditReportOld` | The credit feed has stopped. Fills since its last report still count against limits, so orders are refused sooner, not later |
 | `OmsFirmPositionMissing` | The ETRM side has not sent the firm's position yet, or it cannot be read: see the API's log. Until it has, orders for futures and listed options are refused |
+| `OmsFirmLimitsMissing` | The same for the firm's position limits |
 | `OmsFirmPositionOld` | The ETRM side has stopped sending it. The last one still counts, so trades made elsewhere since are missed |
 | `OmsDiskLow` | Free some space. When it runs out, orders cannot be recorded and are refused |
 | `OmsErrors` | Look for `ERROR` in the API's log |

@@ -41,6 +41,8 @@ class CreditRules:
         named on the order.  ``False``, the default, is for a desk that clears its own and posts margin.
     :param needs_firm_position: The ETRM reports what the whole firm holds in exchange contracts.  Orders for them are
         refused until it has.  ``False``, the default, counts only the trades made on this platform.
+    :param needs_firm_limits: The firm sends its position limits, which replace those in the product list.  Until it
+        has, orders for exchange contracts are refused.
     :param limit_extensions: Hold an order the limit has no room for, so that the desk can ask credit to
         raise it.  ``False``, the default, refuses the order.
     :param reference_prices: ``(instrument, price)`` pairs used to value market orders.  A market
@@ -53,6 +55,7 @@ class CreditRules:
     override_approvals: tuple[str, ...] = ()
     clearing_broker_credit: bool = False
     needs_firm_position: bool = False
+    needs_firm_limits: bool = False
     limit_extensions: bool = False
     products: tuple[ProductSpec, ...] = DEFAULT_PRODUCTS
     reference_prices: tuple[tuple[str, float], ...] = ()

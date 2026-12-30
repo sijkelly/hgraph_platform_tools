@@ -38,6 +38,7 @@ from hgraph_oms.trades import TradeTicket, tickets_from_events
 from hgraph_oms.model import (
     CreditPosition,
     CreditRemoved,
+    FirmLimits,
     FirmPosition,
     MarketRates,
     OmsInput,
@@ -214,6 +215,10 @@ class OrderEngine:
     def set_firm_position(self, position: FirmPosition) -> None:
         """Publish what the firm holds in exchange contracts beyond this engine's own orders."""
         self._push(position)
+
+    def set_firm_limits(self, limits: FirmLimits) -> None:
+        """Publish the firm's position limits, used if the credit rules say that the firm sends them."""
+        self._push(limits)
 
     # ------------------------------------------------------------------
     # Queries

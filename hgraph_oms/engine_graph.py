@@ -32,6 +32,7 @@ from hgraph_oms.exposure import CreditRules
 from hgraph_oms.model import (
     CreditPosition,
     CreditRemoved,
+    FirmLimits,
     FirmPosition,
     MarketRates,
     OmsInput,
@@ -66,7 +67,7 @@ class Envelope:
 
 
 # The inputs, other than order messages, that a decision depends on
-_KNOWLEDGE = (CreditPosition, CreditRemoved, PermissionUpdate, MarketRates, FirmPosition)
+_KNOWLEDGE = (CreditPosition, CreditRemoved, PermissionUpdate, MarketRates, FirmPosition, FirmLimits)
 
 
 @compute_node
@@ -105,6 +106,12 @@ def _firm(inputs: TS[tuple[Envelope, ...]]) -> TS[FirmPosition]:
 
 
 @compute_node
+def _firm_limits(inputs: TS[tuple[Envelope, ...]]) -> TS[FirmLimits]:
+    found = [e.payload for e in inputs.value if isinstance(e.payload, FirmLimits)]
+    return found[-1] if found else None
+
+
+@compute_node
 def _stop_requested(inputs: TS[tuple[Envelope, ...]]) -> TS[bool]:
     return True if any(isinstance(e.payload, Stop) for e in inputs.value) else None
 
@@ -131,6 +138,7 @@ def _wire_order_book(received, **settings):
         _permissions(received),
         _rates(received),
         _firm(received),
+        _firm_limits(received),
         **settings,
     )
 

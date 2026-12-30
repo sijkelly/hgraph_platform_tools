@@ -38,6 +38,7 @@ services:
       TRADE_KAFKA_TOPIC: ${TRADE_KAFKA_TOPIC:-trades.booked}
       TRADE_REPLY_KAFKA_TOPIC: ${TRADE_REPLY_KAFKA_TOPIC:-}
       FIRM_POSITION_KAFKA_TOPIC: ${FIRM_POSITION_KAFKA_TOPIC:-}
+      FIRM_LIMITS_KAFKA_TOPIC: ${FIRM_LIMITS_KAFKA_TOPIC:-}
     depends_on:
       kafka:
         condition: service_healthy

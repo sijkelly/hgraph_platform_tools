@@ -25,15 +25,21 @@ from hgraph_api.config import api_config
 from hgraph_api.schemas.orders import StripMonthField
 from hgraph_api.services.credit_email import credit_email_sender, email_settings
 from hgraph_api.services.credit_rules import credit_rules_from_settings
-from hgraph_api.services.firm_position import FirmPositionFeed
-from hgraph_api.services.trade_delivery import firm_position_topic, trade_destination, trade_reply_topic
+from hgraph_api.services.firm_position import FirmLimitsFeed, FirmPositionFeed
+from hgraph_api.services.trade_delivery import (
+    firm_limits_topic,
+    firm_position_topic,
+    trade_destination,
+    trade_reply_topic,
+)
 from hgraph_oms.booking import BOOKED, PENDING, TradeBooker, TradeBooking
 from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM, CreditMessageStore
 from hgraph_oms.delivery import CreditMessagePublisher, TradePublisher, TradeSender, kafka_trade_sender
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.exposure import CreditRules, with_market_rates
-from hgraph_oms.firm_position import FirmPositionStore
+from hgraph_oms.firm_position import FirmLimitsStore, FirmPositionStore
 from hgraph_oms.market_rates import MarketRateStore
+from hgraph_oms.position_limits import with_firm_limits
 from hgraph_oms.products import ProductSpec, find_product, products_from_settings
 from hgraph_oms.settings import database_target, tenant_id
 from hgraph_oms.strips import with_months
@@ -52,6 +58,7 @@ __all__ = (
     "get_order_engine",
     "get_trade_booker",
     "products_in_use",
+    "products_with_limits",
     "check_credit_message_settings",
     "stop_order_engine",
     "stop_engine_without_lock",
@@ -154,6 +161,19 @@ def _firm_position_feed(
     return feed, TopicListener("The firm's position", feed.handle, connect)
 
 
+def _firm_limits_feed(
+    app: FastAPI, engine: OrderEngine, products: tuple[ProductSpec, ...], db_dir: str
+) -> tuple[FirmLimitsFeed, TopicListener] | None:
+    """The same for the firm's position limits, with ``app.state.firm_limits_receiver``."""
+    topic = firm_limits_topic()
+    if not topic:
+        return None
+    store = FirmLimitsStore(order_db_target(app, db_dir, FIRM_POSITION_DB))
+    feed = FirmLimitsFeed(engine, products, store, _setting("ETRM_MAPPING_FILE"))
+    connect = getattr(app.state, "firm_limits_receiver", None) or _kafka_topic(topic, "firm-limits")
+    return feed, TopicListener("The firm's position limits", feed.handle, connect)
+
+
 def check_credit_message_settings(rules: CreditRules) -> None:
     """Check that messages about credit have somewhere to go.
 
@@ -190,7 +210,8 @@ def _credit_publishers(app: FastAPI, store: CreditMessageStore) -> list[CreditMe
 def _background(app: FastAPI) -> list[TradePublisher | TopicListener | CreditMessagePublisher]:
     """Everything that sends or receives messages beside the app's order engine."""
     trades = [
-        getattr(app.state, name, None) for name in ("trade_publisher", "trade_reply_listener", "firm_position_listener")
+        getattr(app.state, name, None)
+        for name in ("trade_publisher", "trade_reply_listener", "firm_position_listener", "firm_limits_listener")
     ]
     return [part for part in trades if part is not None] + getattr(app.state, "credit_publishers", [])
 
@@ -251,10 +272,12 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
             credit_sink=credit_sink,
         )
         firm = _firm_position_feed(app, engine, booker, db_dir)
+        limits = _firm_limits_feed(app, engine, rules.products, db_dir)
         engine.start()
-        if firm is not None:
-            firm[0].restore()
-            firm[1].start()
+        for feed in (firm, limits):
+            if feed is not None:
+                feed[0].restore()
+                feed[1].start()
         if publisher is not None:
             publisher.start()
         if reply_listener is not None:
@@ -268,6 +291,7 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         app.state.trade_publisher = publisher
         app.state.trade_reply_listener = reply_listener
         app.state.firm_position_listener = firm[1] if firm is not None else None
+        app.state.firm_limits_listener = limits[1] if limits is not None else None
         return engine
 
 
@@ -275,6 +299,15 @@ def products_in_use(app: FastAPI) -> tuple[ProductSpec, ...]:
     """Return the products this deployment trades."""
     rules: CreditRules | None = getattr(app.state, "credit_rules", None)
     return rules.products if rules is not None else products_from_settings()
+
+
+def products_with_limits(app: FastAPI) -> tuple[ProductSpec, ...]:
+    """Return the same with the position limits in force, which can be the firm's."""
+    products = products_in_use(app)
+    if not firm_limits_topic():
+        return products
+    store = FirmLimitsStore(order_db_target(app, getattr(app.state, "db_dir", "."), FIRM_POSITION_DB))
+    return with_firm_limits(products, store.latest())
 
 
 def get_trade_booker(app: FastAPI) -> TradeBooker:
@@ -304,6 +337,7 @@ def stop_order_engine(app: FastAPI) -> None:
         app.state.trade_publisher = None
         app.state.trade_reply_listener = None
         app.state.firm_position_listener = None
+        app.state.firm_limits_listener = None
         app.state.credit_publishers = []
     if engine is not None:
         engine.stop()

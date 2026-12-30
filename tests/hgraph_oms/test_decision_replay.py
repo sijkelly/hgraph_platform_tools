@@ -24,6 +24,8 @@ from hgraph_oms.model import (
     CreditPosition,
     CreditRemoved,
     FillOrder,
+    ContractLimits,
+    FirmLimits,
     FirmPosition,
     HeldElsewhere,
     MarketRates,
@@ -203,6 +205,16 @@ def test_inputs_are_read_back_as_they_were_and_recorded_only_when_they_change(om
         CreditRemoved(counterparty="BETA"),
         PermissionUpdate(user_id="trader1", actions=_ALL),
         MarketRates(reference_prices=(("Henry Hub", 4.0),), fx_rates=(("EUR/USD", 1.2),)),
+        FirmLimits(
+            as_of=datetime(2027, 1, 4, tzinfo=timezone.utc),
+            contracts=(
+                ContractLimits(
+                    instrument="NG",
+                    position_limits=(("all_months", 5.0),),
+                    spot_month_from=(("2027-02", "2027-01-22"),),
+                ),
+            ),
+        ),
         FirmPosition(
             as_of=datetime(2027, 1, 4, tzinfo=timezone.utc),
             elsewhere=(HeldElsewhere(instrument="NG", month="2027-02", lots=-5.0, option_type="Put", strike=4.0),),

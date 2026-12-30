@@ -50,6 +50,11 @@ groups:
         for: 5m
         labels: {severity: critical}
         annotations: {summary: "The firm's position never arrived, so orders for exchange contracts are refused"}
+      - alert: OmsFirmLimitsMissing
+        expr: oms_firm_limits_missing > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "The firm's position limits never arrived, so orders for exchange contracts are refused"}
       - alert: OmsFirmPositionOld
         expr: oms_firm_position_age_seconds > 86400
         labels: {severity: warning}
