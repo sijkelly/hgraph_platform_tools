@@ -75,13 +75,21 @@ def _to_json(value: Any) -> Any:
     raise TypeError(f"Cannot record a {type(value).__name__}")
 
 
-def _pairs(values: Iterable[Any]) -> tuple[tuple[str, float], ...]:
+def _pairs(values: Iterable[Any]) -> tuple[tuple[str, Any], ...]:
     return tuple((name, number) for name, number in values)
 
 
 def _rules(fields: dict[str, Any]) -> CreditRules:
     products = (
-        ProductSpec(**{**product, "aliases": tuple(product["aliases"]), "tickers": tuple(product["tickers"])})
+        ProductSpec(
+            **{
+                **product,
+                "aliases": tuple(product["aliases"]),
+                "tickers": tuple(product["tickers"]),
+                # Not on what was recorded before they were added
+                "last_trading_days": _pairs(product.get("last_trading_days", ())),
+            }
+        )
         for product in fields["products"]
     )
     return CreditRules(

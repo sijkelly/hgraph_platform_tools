@@ -458,16 +458,15 @@ def _add_products_parser(subparsers: argparse._SubParsersAction) -> None:
 
 def _run_products(args: argparse.Namespace) -> int:
     import json
-    from dataclasses import asdict
 
-    from hgraph_oms.products import load_products, products_from_settings
+    from hgraph_oms.products import load_products, product_row, products_from_settings
 
     try:
         products = load_products(args.file) if args.file else products_from_settings()
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 1
-    print(json.dumps([asdict(product) for product in products], indent=2, ensure_ascii=False))
+    print(json.dumps([product_row(product) for product in products], indent=2, ensure_ascii=False))
     return 0
 
 

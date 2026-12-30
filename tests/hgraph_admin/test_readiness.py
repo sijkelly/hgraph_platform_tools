@@ -10,6 +10,7 @@ from hgraph_admin.readiness import DeploymentState, assess
 from hgraph_oms.etrm import EtrmMapping, EtrmProduct
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.products import DEFAULT_PRODUCTS
+from tests.hgraph_oms.test_futures import FUTURE
 
 TODAY = date(2027, 1, 15)
 
@@ -105,3 +106,13 @@ def test_names_missing_from_the_etrm_mapping_are_listed():
     portfolios, traders = assess(state, TODAY).warnings
     assert "Trades with these portfolios will not reach the ETRM" in portfolios and portfolios.endswith(": POWER")
     assert "Trades with these traders will not reach the ETRM" in traders and traders.endswith(": sam")
+
+
+@pytest.mark.parametrize(
+    "days,warned", [((), True), ((("2026-02", "2026-01-28"),), True), ((("2099-02", "2099-01-28"),), False)]
+)
+def test_contracts_with_no_last_trading_days_ahead_are_pointed_out(days, warned):
+    listed = replace(FUTURE, last_trading_days=days)
+    rules = replace(READY.rules, products=(*DEFAULT_PRODUCTS, listed))
+    found = assess(replace(READY, rules=rules), date(2026, 12, 30)).warnings
+    assert any("last_trading_days for Henry Hub Future" in warning for warning in found) is warned

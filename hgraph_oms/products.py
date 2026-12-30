@@ -12,8 +12,8 @@ import json
 import math
 import os
 import re
-from dataclasses import dataclass, fields, replace
-from datetime import date
+from dataclasses import asdict, dataclass, fields, replace
+from datetime import date, datetime
 from functools import lru_cache
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -32,11 +32,13 @@ __all__ = (
     "usable_units",
     "check_contract",
     "check_option",
+    "check_still_trading",
     "check_whole_lots",
     "quantity_terms",
     "hours_delivered",
     "priced_quantity",
     "load_products",
+    "product_row",
     "products_from_settings",
 )
 
@@ -76,6 +78,8 @@ class ProductSpec:
         Empty: it is not stated.  A price index traded both ways is two products.
     :param exercise_style: ``European`` or ``American``, for an option.
     :param delivery_point: Where a physical product is delivered.  Each place is a product of its own.
+    :param last_trading_days: ``("2027-02", "2027-01-27")`` for each contract month of an exchange's contract: the
+        last day it trades, as the exchange publishes it.  Nothing is worked out for a month that is not given.
     :param delivery_terms: The terms it is delivered on, such as ``Firm`` or ``FOB``, if the desk states them.
     """
 
@@ -99,6 +103,7 @@ class ProductSpec:
     exercise_style: str = ""
     delivery_point: str = ""
     delivery_terms: str = ""
+    last_trading_days: tuple[tuple[str, str], ...] = ()
 
     @property
     def is_future(self) -> bool:
@@ -370,6 +375,45 @@ def check_contract(quantity: float, unit: str, delivery_period: str, product: Pr
         raise ValueError(f"{product.described}, so it is for one contract month, not '{delivery_period}'")
 
 
+def check_still_trading(delivery_period: str, product: ProductSpec, now: datetime) -> None:
+    """Check that a new order is not for an exchange's contract that has stopped trading.
+
+    It can trade up to the end of its last trading day where the commodity is delivered.  If the product list does
+    not give that day, only a contract month that is over is refused.  Trades made in time can still be recorded.
+
+    :param now: An aware time.
+    :raises ValueError: If it has.  Any other product passes, as does a period that is not understood.
+    """
+    if not product.is_listed:
+        return
+    try:
+        start, end = parse_delivery_period(delivery_period)
+    except ValueError:
+        return  # check_contract says what is wrong with it
+    today = now.astimezone(ZoneInfo(product.timezone)).date()
+    last_day = dict(product.last_trading_days).get(f"{start:%Y-%m}")
+    if last_day and date.fromisoformat(last_day) < today:
+        raise ValueError(f"{product.name} for {delivery_period} stopped trading on {last_day}")
+    if not last_day and end < today:
+        raise ValueError(f"{product.name} for {delivery_period} has expired: that month is over")
+
+
+def _last_trading_days(value: Any) -> tuple[tuple[str, str], ...]:
+    if not isinstance(value, dict):
+        raise ValueError('last_trading_days must be an object such as {"2027-02": "2027-01-27"}')
+    for month, day in value.items():
+        try:
+            month_start = datetime.strptime(month, "%Y-%m").date()
+            last_day = datetime.strptime(day, "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            raise ValueError(f"last_trading_days: '{month}': '{day}' must be a month and a day") from None
+        if (f"{month_start:%Y-%m}", last_day.isoformat()) != (month, day):
+            raise ValueError(f"last_trading_days: '{month}': '{day}' must be written like \"2027-02\": \"2027-01-27\"")
+        if abs((last_day - month_start).days) > _FURTHEST_LAST_DAY:
+            raise ValueError(f"last_trading_days: {day} is too far from {month} to be right")
+    return tuple(sorted(value.items()))
+
+
 def check_option(option_type: str, product: ProductSpec) -> None:
     """:raises ValueError: If an option is not said to be a call or a put, or anything else is."""
     if product.is_option and not option_type:
@@ -428,6 +472,7 @@ _NOT_SWAPS = ("future", "option", "physical", "physical_index")
 _EXERCISE_STYLES = ("European", "American")
 _LISTED_REQUIRED = ("exchange", "contract_code", "lot_size", "lot_unit")
 _LISTS = ("aliases", "tickers")
+_FURTHEST_LAST_DAY = 180  # days from the start of the contract month; further is a mistyped year
 
 
 def load_products(path: str) -> tuple[ProductSpec, ...]:
@@ -465,6 +510,11 @@ def load_products(path: str) -> tuple[ProductSpec, ...]:
     return tuple(products)
 
 
+def product_row(product: ProductSpec) -> dict[str, Any]:
+    """Return a product as :func:`load_products` reads it."""
+    return asdict(product) | {"last_trading_days": dict(product.last_trading_days)}
+
+
 def _product(row: Any) -> ProductSpec:
     if not isinstance(row, dict):
         raise ValueError("must be an object")
@@ -481,6 +531,8 @@ def _product(row: Any) -> ProductSpec:
             if not isinstance(value, list) or not all(isinstance(item, str) and item.strip() for item in value):
                 raise ValueError(f"{name} must be a list of names")
             values[name] = tuple(item.strip() for item in value)
+        elif name == "last_trading_days":
+            values[name] = _last_trading_days(value)
         elif not isinstance(value, str):
             raise ValueError(f"{name} must be text")
         else:
@@ -501,6 +553,8 @@ def _product(row: Any) -> ProductSpec:
             raise ValueError(f"a {'listed option' if product.is_option else 'future'} also needs {', '.join(missing)}")
     elif product.contract_code:
         raise ValueError("contract_code is only for a future or a listed option")
+    if product.last_trading_days and not product.is_listed:
+        raise ValueError("last_trading_days is only for a future or a listed option")
     if product.is_option and product.exercise_style not in _EXERCISE_STYLES:
         raise ValueError(f"an option also needs an exercise_style: {' or '.join(_EXERCISE_STYLES)}")
     if product.exercise_style and not product.is_option:

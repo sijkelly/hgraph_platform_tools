@@ -30,6 +30,8 @@ from hgraph_oms.model import (
     PermissionUpdate,
     RequestCreditExtension,
 )
+from hgraph_oms.products import DEFAULT_PRODUCTS
+from tests.hgraph_oms.test_futures import FUTURE
 
 _ROOM = CreditPosition(counterparty="ACME", limit_amount=5_000.0)
 _ALL = frozenset({"place_order", "execute_trade", "accept_order", "amend_order", "cancel_order", "correct_trade"})
@@ -38,6 +40,7 @@ _RULES = CreditRules(
     limit_extensions=True,
     reference_prices=(("Henry Hub", 9.0),),
     fx_rates=(("EUR/USD", 1.1),),
+    products=(*DEFAULT_PRODUCTS, replace(FUTURE, last_trading_days=(("2027-02", "2027-01-27"),))),
 )
 
 

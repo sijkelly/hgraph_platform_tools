@@ -32,6 +32,7 @@ def list_products(request: Request) -> list[ProductResponse]:
             peak_hours=product.peak_hours,
             pricing=product.pricing,
             exercise_style=product.exercise_style,
+            last_trading_days=dict(product.last_trading_days),
             delivery_point=product.delivery_point,
             delivery_terms=product.delivery_terms,
             index_priced=product.is_index_priced,

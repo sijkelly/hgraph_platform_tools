@@ -1,14 +1,14 @@
 """Tests for average and bullet swaps: the product list, the booked trade and the ETRM request."""
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from hgraph_oms.etrm import deal_request, etrm_gaps, parse_etrm_mapping
 from hgraph_oms.model import StripMonth
-from hgraph_oms.products import find_product, load_products
+from hgraph_oms.products import find_product, load_products, product_row
 from hgraph_oms.trades import ticket_to_trade_data
 from hgraph_trade.hgraph_trade_booker.trade_mapper import map_trade_to_model
 from tests.hgraph_oms.test_futures import FUTURE
@@ -72,8 +72,8 @@ def test_either_kind_of_strip_can_vary_by_month(product):
 )
 def test_a_product_list_with_an_unusable_pricing_is_refused(tmp_path, product, problem):
     path = tmp_path / "products.json"
-    path.write_text(json.dumps([asdict(product)]))
+    path.write_text(json.dumps([product_row(product)]))
     with pytest.raises(ValueError, match=problem):
         load_products(str(path))
-    path.write_text(json.dumps([asdict(LAST)]))
+    path.write_text(json.dumps([product_row(LAST)]))
     assert load_products(str(path)) == (LAST,)

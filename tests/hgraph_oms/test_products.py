@@ -1,11 +1,17 @@
 """Tests for the product list a deployment supplies."""
 
 import json
-from dataclasses import asdict
 
 import pytest
 
-from hgraph_oms.products import DEFAULT_PRODUCTS, find_product, load_products, products_from_settings, usable_units
+from hgraph_oms.products import (
+    DEFAULT_PRODUCTS,
+    find_product,
+    load_products,
+    products_from_settings,
+    usable_units,
+    product_row,
+)
 
 _BRENT = {
     "name": "Brent Crude Oil",
@@ -42,7 +48,7 @@ def test_a_list_is_read_from_a_file(write, monkeypatch):
 def test_the_demo_list_is_used_without_a_file_and_is_itself_valid(write, monkeypatch):
     monkeypatch.delenv("PRODUCTS_FILE", raising=False)
     assert products_from_settings() is DEFAULT_PRODUCTS
-    assert load_products(write([asdict(product) for product in DEFAULT_PRODUCTS])) == DEFAULT_PRODUCTS
+    assert load_products(write([product_row(product) for product in DEFAULT_PRODUCTS])) == DEFAULT_PRODUCTS
 
 
 @pytest.mark.parametrize(

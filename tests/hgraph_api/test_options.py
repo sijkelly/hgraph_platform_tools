@@ -1,14 +1,13 @@
 """Tests for ordering an option through the API, up to the booked trade, the position and a restart."""
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from hgraph_api.app import create_app
-from hgraph_oms.products import DEFAULT_PRODUCTS
+from hgraph_oms.products import DEFAULT_PRODUCTS, product_row
 from tests.credit_lines import grant_credit
 from tests.hgraph_oms.test_options import LISTED, OTC
 
@@ -36,7 +35,7 @@ def _client(path) -> TestClient:
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     products = tmp_path / "products.json"
-    products.write_text(json.dumps([asdict(product) for product in (*DEFAULT_PRODUCTS, LISTED, OTC)]))
+    products.write_text(json.dumps([product_row(product) for product in (*DEFAULT_PRODUCTS, LISTED, OTC)]))
     monkeypatch.setenv("PRODUCTS_FILE", str(products))
     grant_credit(str(tmp_path / "credit_data.db"), amount=300_000.0)
     with _client(tmp_path) as c:
