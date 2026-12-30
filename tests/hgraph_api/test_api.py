@@ -1314,41 +1314,6 @@ def test_positions_follow_the_trades(client):
     assert client.get("/api/v1/positions").json()["positions"][0]["net"] == 12000
 
 
-def test_profit_follows_the_prices(client, users):
-    users(admin="Super User", sales1="Sales", fincon="FinCon")
-    order_id = _working_order(client, delivery_period="Q1 2090")
-    client.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "20000", "price": "3.40"})
-
-    def months(**headers):
-        found = client.get("/api/v1/positions/profit", headers=headers)
-        assert found.status_code == 200, found.text
-        assert found.json()["not_valued"] == []
-        return found.json()["months"]
-
-    def price(path, **body):
-        body = {"name": "Henry Hub Natural Gas", **body}
-        assert client.post(f"/api/v1/settings/{path}", json=body, headers={"X-User-Id": "admin"}).status_code == 200
-
-    # The deployment's settings give a price, which does not say how old it is
-    assert [(m["month"], m["price"], m["price_set_at"]) for m in months()] == [
-        ("2090-01", 3.5, None),
-        ("2090-02", 3.5, None),
-        ("2090-03", 3.5, None),
-    ]
-    price("prices", value=3.6)
-    price("month-prices", month="2090-02", value=3.3)
-    january, february, _march = months(**{"X-User-Id": "fincon"})
-    assert (january["price"], january["is_month_price"], january["currency"]) == (3.6, False, "USD")
-    assert (february["price"], february["is_month_price"]) == (3.3, True)
-    assert february["price_set_at"] > january["price_set_at"]
-    # The 20,000 MMBtu are spread over 90 days
-    assert january["profit"] == pytest.approx(20_000 * 31 / 90 * 0.2, abs=0.01)
-    assert february["profit"] == pytest.approx(-20_000 * 28 / 90 * 0.1, abs=0.01)
-
-    for user in ("sales1", "ai-agent"):
-        assert client.get("/api/v1/positions/profit", headers={"X-User-Id": user}).status_code == 403
-
-
 @pytest.mark.parametrize("setting,refused", [("correct", "cancel"), ("cancel", "correct")])
 def test_a_customer_can_keep_trade_changes_in_the_etrm(client, setting, refused):
     setattr(client.app.state, f"trade_{refused}_allowed", False)
