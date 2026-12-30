@@ -84,7 +84,120 @@ def test_nobody_else_sees_who_has_which_role(make_client, user, path):
     assert "manage_settings" in response.text
 
 
-@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
-def test_nothing_can_be_changed(make_client, users, method):
+ADMIN = {"X-User-Id": "admin"}
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def admin_client(request, make_client, monkeypatch, users):
+    """A client on either database, with an administrator."""
+    if request.param == "postgres":
+        url, schemas = request.getfixturevalue("postgres_schemas")
+        monkeypatch.setenv("DATABASE_URL", url)
+        monkeypatch.setenv("DATABASE_SCHEMA", schemas[0])
+        users(trader1="Trader", ai_agent="AI Agent")  # entitlements are in the same database
     users(admin="Super User")
-    assert make_client().request(method, "/api/v1/settings", headers={"X-User-Id": "admin"}).status_code == 403
+    client = make_client()
+    client.headers.update(ADMIN)
+    return client
+
+
+def _changes(client) -> list[tuple[str, ...]]:
+    found = client.get("/api/v1/settings/changes").json()
+    assert all(change["changed_at"] for change in found)
+    return [tuple(c[k] for k in ("setting", "name", "old_value", "new_value", "changed_by")) for c in found]
+
+
+def test_a_price_and_a_rate_are_changed_and_recorded(admin_client):
+    for value in (4.0, 4.1):
+        response = admin_client.post("/api/v1/settings/prices", json={"name": "HH", "value": value})
+        assert response.status_code == 200, response.text
+    gas = _by_name(response.json()["reference_prices"])["Henry Hub Natural Gas"]
+    assert (gas["value"], gas["set_by"]) == (4.1, "admin")
+    rates = admin_client.post("/api/v1/settings/fx-rates", json={"name": "eur/usd", "value": 1.1}).json()["fx_rates"]
+    assert _by_name(rates)["EUR/USD"]["value"] == 1.1
+    assert _changes(admin_client) == [
+        ("exchange rate", "EUR/USD", "", "1.1", "admin"),
+        ("reference price", "Henry Hub Natural Gas", "4", "4.1", "admin"),
+        ("reference price", "Henry Hub Natural Gas", "", "4", "admin"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "path,name,value",
+    [("prices", "Coal", 9), ("prices", "WTI", 0), ("prices", "WTI", -1), ("fx-rates", "EURUSD", 1.1)],
+)
+def test_a_value_that_makes_no_sense_is_refused_and_not_recorded(admin_client, path, name, value):
+    response = admin_client.post(f"/api/v1/settings/{path}", json={"name": name, "value": value})
+    assert response.status_code == 400
+    assert response.json()["detail"]
+    assert _changes(admin_client) == []
+
+
+def test_a_role_is_given_changed_and_taken_away(admin_client):
+    for role in ("Sales", "Trader", "Trader", ""):
+        response = admin_client.post("/api/v1/settings/people", json={"user_id": " new@example.com ", "role": role})
+        assert response.status_code == 200, response.text
+        roles = {person["user_id"]: person["role"] for person in response.json()}
+        assert roles.get("new@example.com", "") == role
+    # Giving the role someone already has changes nothing
+    assert [change[2:4] for change in _changes(admin_client)] == [("Trader", ""), ("Sales", "Trader"), ("", "Sales")]
+
+
+def test_a_new_role_applies_to_the_next_request(admin_client):
+    reader = {"X-User-Id": "new@example.com"}
+    assert admin_client.get("/api/v1/orders", headers=reader).status_code == 403
+    admin_client.post("/api/v1/settings/people", json={"user_id": "new@example.com", "role": "Read_only"})
+    assert admin_client.get("/api/v1/orders", headers=reader).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "user_id,role,status",
+    [
+        ("admin", "Trader", 403),  # their own
+        (" admin ", "", 403),
+        ("ai-agent", "Trader", 403),
+        ("ai-agent", "", 403),  # or it could then be given another
+        ("trader1", "King", 400),
+        ("  ", "Trader", 400),
+    ],
+)
+def test_role_changes_that_are_refused(admin_client, user_id, role, status):
+    before = admin_client.get("/api/v1/settings/people").json()
+    response = admin_client.post("/api/v1/settings/people", json={"user_id": user_id, "role": role})
+    assert response.status_code == status
+    assert admin_client.get("/api/v1/settings/people").json() == before
+    assert _changes(admin_client) == []
+
+
+def test_a_change_that_cannot_be_recorded_is_not_made(admin_client, monkeypatch):
+    def fail(*_args):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr("hgraph_api.routers.settings.SettingsLog.recording", fail)
+    with pytest.raises(RuntimeError, match="disk full"):
+        admin_client.post("/api/v1/settings/people", json={"user_id": "trader1", "role": "Super User"})
+    roles = {person["user_id"]: person["role"] for person in admin_client.get("/api/v1/settings/people").json()}
+    assert roles["trader1"] == "Trader"
+
+
+@pytest.mark.parametrize("enforce", ["true", "false"])
+def test_an_ai_agent_changes_nothing_even_with_role_checks_off(make_client, monkeypatch, enforce):
+    monkeypatch.setenv("API_ENFORCE_ENTITLEMENTS", enforce)
+    for path, body in (("prices", {"name": "WTI", "value": 1}), ("people", {"user_id": "x", "role": "Trader"})):
+        response = make_client().post(f"/api/v1/settings/{path}", json=body, headers={"X-User-Id": "ai-agent"})
+        assert response.status_code == 403
+
+
+@pytest.mark.parametrize("path", ["prices", "fx-rates", "people"])
+def test_a_trader_changes_nothing(make_client, path):
+    assert make_client().post(f"/api/v1/settings/{path}", json={}).status_code == 403
+
+
+def test_a_trader_does_not_see_the_changes(make_client):
+    assert make_client().get("/api/v1/settings/changes").status_code == 403
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+def test_the_rules_cannot_be_changed(make_client, users, method):
+    users(admin="Super User")
+    assert make_client().request(method, "/api/v1/settings", headers=ADMIN).status_code == 403
