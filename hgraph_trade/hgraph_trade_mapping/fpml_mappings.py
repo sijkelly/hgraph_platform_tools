@@ -9,7 +9,7 @@ Instrument-to-sub-instrument mappings have been moved to instrument_mappings.py.
 
 import json
 from typing import Dict, Any
-from .instrument_mappings import map_pricing_instrument
+from hgraph_trade.hgraph_trade_mapping.instrument_mappings import map_pricing_instrument
 
 __all__ = (
     "map_hgraph_to_fpml",
