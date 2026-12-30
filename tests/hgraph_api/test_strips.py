@@ -82,3 +82,60 @@ def test_an_agent_cannot_draft_a_strip_yet(client):
     """The person confirming it is not shown the months."""
     assert client.post("/api/v1/proposals", json=ORDER).status_code == 422
     assert client.post("/api/v1/proposals", json={**ORDER, "quantity": "1", "price": "1"}).status_code == 422
+
+
+def test_a_strip_can_be_priced_and_ordered_at_one_price_for_every_month(tmp_path, users):
+    users(sales1="Sales")
+    grant_credit(str(tmp_path / "credit_data.db"))
+    app = create_app()
+    app.state.db_dir = str(tmp_path)
+    sales, trader = {"X-User-Id": "sales1"}, {"X-User-Id": "trader1"}
+    months = [{"month": f"2090-0{n}", "quantity": str(n * 10_000)} for n in (1, 2, 3)]
+    terms = {
+        "instrument": "WTI Crude Oil",
+        "side": "Buy",
+        "unit": "bbl/month",
+        "counterparty": "ACME",
+        "delivery_period": "Q1 2090",
+        "months": months,
+    }
+    url = "/api/v1/price-requests"
+    with TestClient(app) as api:
+        priced = [{**month, "price": "72"} for month in months]
+        for refused in ({"months": priced}, {"quantity": "10000"}, {"months": months[:2]}):
+            assert api.post(url, json={**terms, **refused}, headers=sales).status_code == 400
+
+        asked = api.post(url, json=terms, headers=sales).json()
+        assert asked["terms"]["quantity"] == "20000"
+        assert [month["quantity"] for month in asked["terms"]["months"]] == ["10000", "20000", "30000"]
+        quoted = f"{url}/{asked['request_id']}"
+        assert api.post(f"{quoted}/quote", json={"price": "71.5", "valid_minutes": 5}, headers=trader).is_success
+        order = api.post(f"{quoted}/order", json={"price": "71.5"}, headers=sales).json()
+        assert (order["quantity"], order["price"]) == ("20000", "71.5")
+        assert order["months"] == [{**month, "price": ""} for month in months]
+
+
+@pytest.mark.parametrize("prices", [("", "", ""), ("70", "71", "75")])
+def test_the_credit_a_strip_would_take_is_known_beforehand(tmp_path, prices):
+    grant_credit(str(tmp_path / "credit_data.db"))
+    app = create_app()
+    app.state.db_dir = str(tmp_path)
+    months = [
+        {"month": f"2090-0{n}", "quantity": str(n * 10_000), "price": price} for n, price in zip((1, 2, 3), prices)
+    ]
+    terms = {
+        "instrument": "WTI Crude Oil",
+        "side": "Buy",
+        "unit": "bbl/month",
+        "counterparty": "ACME",
+        "delivery_period": "Q1 2090",
+        "price": "" if prices[0] else "72",
+    }
+    query = {**terms, "months": [f"{m['month']}:{m['quantity']}:{m['price']}".rstrip(":") for m in months]}
+    with TestClient(app, headers={"X-User-Id": "test-user"}) as api:
+        before = api.get("/api/v1/credit/check", params=query).json()
+        value = sum(float(m["quantity"]) * float(m["price"] or 72) for m in months)
+        assert before["order_value"] == pytest.approx(value, abs=0.01) and before["problem"] == ""
+        order = api.post("/api/v1/orders", json={**terms, "months": months}).json()
+        assert api.get(f"/api/v1/credit/orders/{order['order_id']}").json() == before
+        assert api.get("/api/v1/credit/check", params={**query, "months": ["2090-01"]}).status_code == 400

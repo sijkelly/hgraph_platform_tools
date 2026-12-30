@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from hgraph_api.routers.orders import order_details_from_request
 from hgraph_api.schemas.credit import CreditRoomResponse
-from hgraph_api.schemas.orders import OrderTerms
+from hgraph_api.schemas.orders import CreateOrderRequest, OrderTerms, StripMonthField
 from hgraph_api.services.order_engine import (
     credit_position,
     credit_rules_in_use,
@@ -58,13 +58,27 @@ def _room(request: Request, engine: OrderEngine, order: OrderSnapshot) -> Credit
     )
 
 
+class CheckedTerms(OrderTerms):
+    """An order's terms in a query. Each of ``months`` is ``2027-01:10000``, or ``2027-01:10000:72`` with its price."""
+
+    quantity: str = ""
+    months: list[str] = []
+
+
+def _month(text: str) -> StripMonthField:
+    month, _, rest = text.partition(":")
+    quantity, _, price = rest.partition(":")
+    return StripMonthField(month=month, quantity=quantity, price=price)
+
+
 @router.get("/check", response_model=CreditRoomResponse)
-def check_new_order(terms: Annotated[OrderTerms, Query()], request: Request) -> CreditRoomResponse:
+def check_new_order(terms: Annotated[CheckedTerms, Query()], request: Request) -> CreditRoomResponse:
     """Work out what an order would take from credit, and what it would leave, without entering it.
 
     Nothing is recorded or reserved, so the check when it is entered can still come out differently.
     """
-    details = order_details_from_request(terms, request)
+    order = CreateOrderRequest(**{**terms.model_dump(), "months": [_month(text) for text in terms.months]})
+    details = order_details_from_request(order, request)
     return _room(request, _engine(request), OrderSnapshot(order_id="", details=details, status=OrderStatus.PENDING))
 
 
