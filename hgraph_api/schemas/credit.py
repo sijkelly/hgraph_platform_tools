@@ -7,6 +7,7 @@ from pydantic import BaseModel
 
 __all__ = (
     "CreditLimitResponse",
+    "CreditRoomResponse",
     "CreditUtilizationResponse",
 )
 
@@ -25,6 +26,24 @@ class CreditLimitResponse(BaseModel):
     last_review_date: Optional[date] = None
 
     model_config = {"from_attributes": True}
+
+
+class CreditRoomResponse(BaseModel):
+    """What an order takes from its counterparty's credit, and what that leaves.
+
+    :param currency: What every amount is in: the limit's currency, or the product's if there is no limit.
+    :param used: Already taken by our other orders and trades, and by what the credit system reports.
+    :param left: What is left with the order counted; below zero when it does not fit.
+    :param problem: Why the credit check would refuse the order; empty if it would not.
+    """
+
+    counterparty: str
+    currency: str
+    limit: Optional[float]
+    used: Optional[float]
+    order_value: Optional[float]
+    left: Optional[float]
+    problem: str
 
 
 class CreditUtilizationResponse(BaseModel):

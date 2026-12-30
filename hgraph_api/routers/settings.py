@@ -18,11 +18,17 @@ from hgraph_api.schemas.settings import (
     SettingsResponse,
 )
 from hgraph_api.services.language_model import ModelUnavailableError, configured_model
-from hgraph_api.services.order_engine import MARKET_RATES_DB, SETTINGS_LOG_DB, format_number, order_db_target
+from hgraph_api.services.order_engine import (
+    MARKET_RATES_DB,
+    SETTINGS_LOG_DB,
+    credit_rules_in_use,
+    format_number,
+    order_db_target,
+)
 from hgraph_entitlements import STATIC_ROLES, get_db_connection, get_user_role, initialize_db, update_user_role
 from hgraph_entitlements.checker import get_allowed_actions
 from hgraph_entitlements.example_code import list_user_roles, remove_user
-from hgraph_oms.exposure import CreditRules, reference_price, with_market_rates
+from hgraph_oms.exposure import CreditRules, reference_price
 from hgraph_oms.market_rates import FX, PRICE, MarketRate, MarketRateStore, currency_pair
 from hgraph_oms.products import find_product
 from hgraph_oms.settings_log import SettingChange, SettingsLog
@@ -38,10 +44,6 @@ def _rate_store(request: Request) -> MarketRateStore:
 
 def _settings_log(request: Request) -> SettingsLog:
     return SettingsLog(order_db_target(request.app, request.app.state.db_dir, SETTINGS_LOG_DB))
-
-
-def _rules_in_use(request: Request, store: MarketRateStore) -> CreditRules:
-    return with_market_rates(request.app.state.credit_rules, store.current())
 
 
 def _in_use(name: str, value: float | None, stored: MarketRate | None, unit: str = "") -> RateResponse:
@@ -82,7 +84,7 @@ def get_settings(request: Request) -> SettingsResponse:
     """Return the prices and rates orders are valued with, and the rules in force."""
     state = request.app.state
     store = _rate_store(request)
-    rules = _rules_in_use(request, store)
+    rules = credit_rules_in_use(request.app)
     stored = store.all()
     prices = _prices_by_product(stored, rules)
     rates = {rate.name: rate for rate in stored if rate.kind == FX}
@@ -144,7 +146,7 @@ def _set_rate(request: Request, kind: str, setting: str, name: str, old: float |
 @router.post("/prices", response_model=SettingsResponse)
 def set_reference_price(body: RateRequest, request: Request) -> SettingsResponse:
     """Set a product's reference price, used from the next order on. Needs ``manage_settings``."""
-    rules = _rules_in_use(request, _rate_store(request))
+    rules = credit_rules_in_use(request.app)
     try:
         product = find_product(body.name, rules.products)
     except ValueError as exc:
@@ -157,7 +159,7 @@ def set_reference_price(body: RateRequest, request: Request) -> SettingsResponse
 def set_exchange_rate(body: RateRequest, request: Request) -> SettingsResponse:
     """Set an exchange rate, used from the next order on. Needs ``manage_settings``."""
     pair = currency_pair(body.name)
-    old = dict(_rules_in_use(request, _rate_store(request)).fx_rates).get(pair)
+    old = dict(credit_rules_in_use(request.app).fx_rates).get(pair)
     _set_rate(request, FX, "exchange rate", pair or body.name, old, body.value)
     return get_settings(request)
 

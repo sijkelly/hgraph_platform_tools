@@ -178,7 +178,7 @@ hgraph_platform_tools/
 │
 ├── hgraph_api/                         # FastAPI OMS service
 │   ├── app.py                          # Application factory
-│   ├── routers/                        # orders, overrides, proposals, positions, credit, parties, portfolios, entitlements, settings, health
+│   ├── routers/                        # orders, overrides, proposals, positions, credit, credit_room, parties, portfolios, entitlements, settings, health
 │   ├── services/                       # Order engine access, order_rules.py (reads orders without AI), language_model.py
 │   ├── websockets/                     # Live order and credit feeds
 │   ├── mcp_server.py                   # MCP tools for AI agents (read + propose only)

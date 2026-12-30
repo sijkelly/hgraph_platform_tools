@@ -96,10 +96,6 @@ def _with_hold(message: OrderMessage, hold: str) -> OrderMessage:
     return replace(message, credit_hold=hold)
 
 
-def _is_held(order: OrderSnapshot) -> bool:
-    return order.status is OrderStatus.PENDING and bool(order.credit_hold)
-
-
 def _credit_checked(
     message: OrderMessage,
     current: OrderSnapshot | None,
@@ -140,13 +136,12 @@ def _credit_checked(
 
     position = credit.get(order.details.counterparty)
     others = [o for o in orders.of(order.details.counterparty) if o.order_id != order.order_id]
-    # A held order takes no credit: it is checked again before it can be accepted
-    failure = check_credit(order, (o for o in others if not _is_held(o)), position, rules, at=at)
+    failure = check_credit(order, (o for o in others if not o.is_held), position, rules, at=at)
     no_limit = position is not None and position.limit_amount is None and bool(failure)
     terms = None
     if failure and rules.limit_extensions:
         # Room is asked for on top of what has been asked for already
-        asked = (o for o in others if not _is_held(o) or o.credit_extension is not None)
+        asked = (o for o in others if not o.is_held or o.credit_extension is not None)
         terms = extension_terms(order, asked, position, rules, at=at)
 
     if isinstance(message, RequestCreditExtension):

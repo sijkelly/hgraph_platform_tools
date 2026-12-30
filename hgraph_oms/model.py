@@ -403,6 +403,11 @@ class OrderSnapshot:
         return self.status in OPEN_STATUSES
 
     @property
+    def is_held(self) -> bool:
+        """Whether it waits for credit. A held order takes no credit: it is checked again on acceptance."""
+        return self.status is OrderStatus.PENDING and bool(self.credit_hold)
+
+    @property
     def remaining_quantity(self) -> float:
         return max(self.details.quantity - self.filled_quantity, 0.0)
 

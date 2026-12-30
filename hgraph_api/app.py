@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 
 from hgraph_api.config import api_config
 from hgraph_api.routers import credit, orders, parties, portfolios, positions, products, proposals
-from hgraph_api.routers import entitlements, health, overrides, settings
+from hgraph_api.routers import credit_room, entitlements, health, overrides, settings
 from hgraph_api.middleware.auth import AuthMiddleware
 from hgraph_api.middleware.counting import ResponseCounter
 from hgraph_api.services.credit_rules import credit_rules_from_settings
@@ -136,6 +136,7 @@ def create_app() -> FastAPI:
     app.include_router(health.router)
     app.include_router(health.metrics_router)
     app.include_router(credit.router)
+    app.include_router(credit_room.router)
     app.include_router(parties.router)
     app.include_router(portfolios.router)
     app.include_router(positions.router)
