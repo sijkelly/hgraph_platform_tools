@@ -131,6 +131,20 @@ def _unpriced(state: DeploymentState) -> list[str]:
     return problems
 
 
+def _undated(state: DeploymentState, today: date) -> list[str]:
+    """Warn of exchange contracts whose last trading days are missing or have run out."""
+    undated = [
+        product.name
+        for product in state.rules.products
+        if product.is_listed and not any(day >= today.isoformat() for _month, day in product.last_trading_days)
+    ]
+    if not undated:
+        return []
+    return [
+        f"Contracts of these are refused only once their month is over: give last_trading_days for {', '.join(undated)}"
+    ]
+
+
 def _etrm(state: DeploymentState) -> list[str]:
     if state.etrm is None:
         return []
@@ -156,7 +170,7 @@ def assess(state: DeploymentState, today: date) -> Readiness:
         warnings.append("Sign-in is not checked (AUTH_MODE=header): anyone who can reach the API can act as anyone")
     if not state.enforce_entitlements:
         warnings.append("Roles are not enforced (API_ENFORCE_ENTITLEMENTS=false)")
-    warnings += people_warnings + credit_warnings + _unpriced(state)
+    warnings += people_warnings + credit_warnings + _unpriced(state) + _undated(state, today)
     if not state.own_products:
         warnings.append("The demo product list is in use: set PRODUCTS_FILE to the customer's own")
     if state.internal_party == _DEFAULT_PARTY:

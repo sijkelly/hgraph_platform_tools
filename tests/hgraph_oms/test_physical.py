@@ -1,7 +1,7 @@
 """Tests for physical deals: what can be listed, how they book, what the ETRM is sent, credit and position."""
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -11,7 +11,7 @@ from hgraph_oms.exposure import CreditRules, order_exposure, order_value
 from hgraph_oms.model import OrderFill, OrderSnapshot, OrderStatus, StripMonth
 from hgraph_oms.order_book import _reduces
 from hgraph_oms.positions import desk_positions
-from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, load_products
+from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, load_products, product_row
 from hgraph_oms.trades import ticket_to_trade_data
 from hgraph_trade.hgraph_trade_booker.trade_mapper import map_trade_to_model
 from tests.hgraph_oms.test_futures import EXAMPLE
@@ -67,7 +67,7 @@ def _request(ticket) -> dict:
 @pytest.mark.parametrize("product", [FIXED, INDEX, POWER, OIL])
 def test_a_physical_product_can_be_listed(tmp_path, product):
     path = tmp_path / "products.json"
-    path.write_text(json.dumps([asdict(product)]))
+    path.write_text(json.dumps([product_row(product)]))
     assert load_products(str(path)) == (product,)
 
 
@@ -83,7 +83,7 @@ def test_a_physical_product_can_be_listed(tmp_path, product):
 )
 def test_a_product_list_with_an_unusable_physical_product_is_refused(tmp_path, product, problem):
     path = tmp_path / "products.json"
-    path.write_text(json.dumps([asdict(product)]))
+    path.write_text(json.dumps([product_row(product)]))
     with pytest.raises(ValueError, match=problem):
         load_products(str(path))
 

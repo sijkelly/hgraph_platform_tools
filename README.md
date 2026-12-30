@@ -223,8 +223,12 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
 
   It is ordered in whole lots of one contract month, and has its own row in the desk's position. Its counterparty is
   the clearing broker, whose credit limit it uses at full value: margin is not modelled. Orders are not sent to the
-  exchange; a person records the fill. A ticker such as `NG` can belong to the swap or the future, not both. The
-  platform does not know when a contract stops trading, so it does not refuse an expired one.
+  exchange; a person records the fill. A ticker such as `NG` can belong to the swap or the future, not both. 
+
+  `"last_trading_days": {"2027-02": "2027-01-27"}` gives the last day each contract month trades, from the exchange's
+  own calendar. A new order after that day is refused. For a month that is not listed, orders are refused only once
+  the month itself is over, because nothing is guessed; `hgraph-tools customer status` warns when no future days are
+  left. Trades made in time can still be recorded, corrected and cancelled. Orders already entered are not cancelled.
 - **Option** — `"pricing_instrument": "option"` and `"exercise_style": "European"` (or `"American"`). With an
   `exchange`, `contract_code` and lot size it is a listed option, ordered in whole lots of one contract month like a
   future. Without a `contract_code` it is over the counter: ordered in the units of a swap, over any period, and

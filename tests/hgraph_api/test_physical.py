@@ -1,7 +1,6 @@
 """Tests for ordering a physical delivery through the API, up to the booked trade."""
 
 import json
-from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -9,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from hgraph_api.app import create_app
 from hgraph_api.services.nlp_order_parser import review_parsed_order
-from hgraph_oms.products import DEFAULT_PRODUCTS
+from hgraph_oms.products import DEFAULT_PRODUCTS, product_row
 from tests.credit_lines import grant_credit
 from tests.hgraph_oms.test_physical import FIXED, INDEX
 
@@ -29,7 +28,7 @@ ORDER = {
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     products = tmp_path / "products.json"
-    products.write_text(json.dumps([asdict(product) for product in (*DEFAULT_PRODUCTS, FIXED, INDEX)]))
+    products.write_text(json.dumps([product_row(product) for product in (*DEFAULT_PRODUCTS, FIXED, INDEX)]))
     monkeypatch.setenv("PRODUCTS_FILE", str(products))
     monkeypatch.setenv("CREDIT_REFERENCE_PRICES", f"{INDEX.name}=4.0")
     grant_credit(str(tmp_path / "credit_data.db"), amount=100_000.0)

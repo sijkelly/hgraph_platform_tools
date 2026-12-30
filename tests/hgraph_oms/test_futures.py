@@ -1,7 +1,7 @@
 """Tests for exchange futures: what can be ordered, how they book, what the ETRM is sent, credit and position."""
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -11,7 +11,15 @@ from hgraph_oms.etrm import etrm_gaps, deal_request, load_etrm_mapping, parse_et
 from hgraph_oms.exposure import CreditRules, order_value
 from hgraph_oms.model import OrderFill, OrderSnapshot, OrderStatus
 from hgraph_oms.positions import desk_positions
-from hgraph_oms.products import DEFAULT_PRODUCTS, ProductSpec, check_contract, load_products, usable_units
+from hgraph_oms.products import (
+    DEFAULT_PRODUCTS,
+    ProductSpec,
+    check_contract,
+    check_still_trading,
+    load_products,
+    usable_units,
+    product_row,
+)
 from hgraph_oms.trades import AMEND, ticket_to_trade_data
 from hgraph_trade.hgraph_trade_booker.trade_mapper import map_trade_to_model
 from tests.hgraph_oms.test_trades import DETAILS, TICKET
@@ -51,7 +59,7 @@ def _message(ticket) -> dict:
 
 def test_a_future_can_be_listed_and_is_ordered_in_lots_only(tmp_path):
     path = tmp_path / "products.json"
-    path.write_text(json.dumps([asdict(FUTURE)]))
+    path.write_text(json.dumps([product_row(FUTURE)]))
     assert load_products(str(path)) == (FUTURE,)
     assert usable_units(FUTURE) == ("lots",)
 
@@ -142,3 +150,62 @@ def test_a_future_has_its_own_row_in_the_position():
         ("Henry Hub Future", "2027-01", -5),
     ]
     assert uncounted == ()
+
+
+DATED = replace(FUTURE, last_trading_days=(("2027-02", "2027-01-27"),))
+
+
+@pytest.mark.parametrize(
+    "product,period,now,problem",
+    [
+        (DATED, "February 2027", "2027-01-27T23:00+00:00", ""),
+        (DATED, "February 2027", "2027-01-28T00:00+00:00", "for February 2027 stopped trading on 2027-01-27"),
+        (replace(DATED, timezone="America/New_York"), "February 2027", "2027-01-28T04:59+00:00", ""),
+        (replace(DATED, timezone="America/New_York"), "February 2027", "2027-01-28T05:00+00:00", "stopped trading"),
+        (DATED, "March 2027", "2027-03-31T12:00+00:00", ""),
+        (DATED, "March 2027", "2027-04-01T12:00+00:00", "has expired: that month is over"),
+        (DATED, "soon", "2027-04-01T12:00+00:00", ""),
+        (DEFAULT_PRODUCTS[0], "February 2027", "2027-04-01T12:00+00:00", ""),
+    ],
+)
+def test_a_contract_is_refused_once_it_stops_trading(product, period, now, problem):
+    if not problem:
+        return check_still_trading(period, product, datetime.fromisoformat(now))
+    with pytest.raises(ValueError, match=problem):
+        check_still_trading(period, product, datetime.fromisoformat(now))
+
+
+def test_a_trade_made_in_time_still_books_after_the_contract_expires():
+    ticket = replace(LOTS, instrument=DATED.name, delivery_period="February 2020")
+    data = ticket_to_trade_data(ticket, internal_party="OURCO", products=(DATED,))
+    assert data["contract_month"] == "2020-02"
+
+
+def test_a_list_with_last_trading_days_is_read_as_it_is_printed(tmp_path):
+    path = tmp_path / "products.json"
+    path.write_text(json.dumps([product_row(DATED)]))
+    assert load_products(str(path)) == (DATED,)
+
+
+@pytest.mark.parametrize(
+    "days,problem",
+    [
+        ([], "must be an object"),
+        ({"Feb-27": "2027-01-27"}, "must be a month and a day"),
+        ({"2027-02": 5}, "must be a month and a day"),
+        ({"2027-2": "2027-01-27"}, "must be written like"),
+        ({"2027-02": "2028-01-27"}, "too far from 2027-02"),
+    ],
+)
+def test_a_mistaken_last_trading_day_is_refused(tmp_path, days, problem):
+    path = tmp_path / "products.json"
+    path.write_text(json.dumps([product_row(FUTURE) | {"last_trading_days": days}]))
+    with pytest.raises(ValueError, match=problem):
+        load_products(str(path))
+
+
+def test_only_an_exchange_contract_has_last_trading_days(tmp_path):
+    path = tmp_path / "products.json"
+    path.write_text(json.dumps([product_row(DEFAULT_PRODUCTS[0]) | {"last_trading_days": {"2027-02": "2027-01-27"}}]))
+    with pytest.raises(ValueError, match="only for a future or a listed option"):
+        load_products(str(path))
