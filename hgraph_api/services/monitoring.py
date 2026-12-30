@@ -28,6 +28,7 @@ from hgraph_oms.booking import FAILED
 from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM
 from hgraph_oms.db import get_database
 from hgraph_oms.model import OrderStatus
+from hgraph_oms.trade_replies import REJECTED, WAITING
 
 __all__ = ("Check", "Figures", "HealthMonitor", "health_monitor", "read_figures", "attention", "render_metrics")
 
@@ -128,6 +129,8 @@ class Figures:
     :param trades_not_booked: Fills that could not be turned into a trade.
     :param trades_waiting: Booked trades the ETRM has not acknowledged; 0 if none are sent anywhere.
     :param trades_stuck: Those of them that cannot be sent until someone puts them right.
+    :param trades_rejected: Trades the ETRM refused after they were sent to it.
+    :param trades_unanswered: Trades sent to the ETRM that it has not said anything about.
     :param credit_messages_waiting: Messages the credit system or officer has not received.
     :param credit_report_age: Time since the credit system last reported on any counterparty.
     """
@@ -137,6 +140,9 @@ class Figures:
     trades_waiting: int = 0
     trades_stuck: int = 0
     oldest_trade_waiting: float | None = None
+    trades_rejected: int = 0
+    trades_unanswered: int = 0
+    oldest_trade_unanswered: float | None = None
     credit_messages_waiting: int = 0
     oldest_credit_message_waiting: float | None = None
     credit_report_age: float | None = None
@@ -169,6 +175,9 @@ def read_figures(app: FastAPI) -> Figures:
     not_booked = booker.bookings(status=FAILED) if booker is not None else []
     delivering = getattr(app.state, "trade_publisher", None) is not None
     waiting = booker.bookings(undelivered=True) if booker is not None and delivering else []
+    answering = getattr(app.state, "trade_reply_listener", None) is not None
+    unconfirmed = booker.unconfirmed() if booker is not None and answering else []
+    unanswered = [booking for booking in unconfirmed if booking.reply_status == WAITING]
     recipients = {publisher.recipient for publisher in getattr(app.state, "credit_publishers", [])}
     credit_waiting = [
         message
@@ -184,6 +193,9 @@ def read_figures(app: FastAPI) -> Figures:
         trades_waiting=len(waiting),
         trades_stuck=sum(booking.delivery_detail.startswith("Cannot be sent") for booking in waiting),
         oldest_trade_waiting=_age((booking.updated_at for booking in waiting), now),
+        trades_rejected=len({booking.trade_id for booking in unconfirmed if booking.reply_status == REJECTED}),
+        trades_unanswered=len({booking.trade_id for booking in unanswered}),
+        oldest_trade_unanswered=_age((booking.reply_updated_at for booking in unanswered), now),
         credit_messages_waiting=len(credit_waiting),
         oldest_credit_message_waiting=_age((message.happened_at for message in credit_waiting), now),
         credit_report_age=_age(get_credit_report_times(credit_db), now, newest=True),
@@ -211,6 +223,13 @@ def attention(figures: Figures) -> tuple[str, ...]:
         found.append(
             f"{figures.trades_waiting} trade(s) are waiting to reach the ETRM, the oldest for "
             f"{_duration(figures.oldest_trade_waiting or 0)}"
+        )
+    if figures.trades_rejected:
+        found.append(f"The ETRM rejected {figures.trades_rejected} trade(s): it does not have them as they are here")
+    if (figures.oldest_trade_unanswered or 0) > _WAITING_TOO_LONG:
+        found.append(
+            f"The ETRM has not answered for {figures.trades_unanswered} trade(s), the oldest for "
+            f"{_duration(figures.oldest_trade_unanswered or 0)}"
         )
     if (figures.oldest_credit_message_waiting or 0) > _WAITING_TOO_LONG:
         found.append(
@@ -251,6 +270,13 @@ def render_metrics(checks: Iterable[Check], figures: Figures | None) -> str:
             "oms_oldest_trade_waiting_seconds",
             "How long the oldest unacknowledged trade has waited.",
             [("", f.oldest_trade_waiting or 0.0)],
+        )
+        metric("oms_trades_rejected", "Trades the ETRM refused after they were sent.", [("", f.trades_rejected)])
+        metric("oms_trades_unanswered", "Trades sent that the ETRM has not answered for.", [("", f.trades_unanswered)])
+        metric(
+            "oms_oldest_trade_unanswered_seconds",
+            "How long the oldest of them has waited for its answer.",
+            [("", f.oldest_trade_unanswered or 0.0)],
         )
         metric(
             "oms_credit_messages_waiting",

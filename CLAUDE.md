@@ -206,6 +206,7 @@ hgraph_platform_tools/
 │   ├── booking.py                      # TradeBooker: books tickets, records the outcome
 │   ├── credit_messages.py              # Overrides and limit extensions, as messages for credit
 │   ├── delivery.py                     # Sends booked trades and credit messages, with retry
+│   ├── trade_replies.py                # The ETRM's answers: booked with a deal number, or refused
 │   ├── endur.py                        # Trade message -> Endur deal request, in the customer's names (docs/endur.md)
 │   ├── endur_sender.py                 # Sends deal requests over HTTP or Kafka
 │   ├── market_rates.py                 # Reference prices and FX rates set while running

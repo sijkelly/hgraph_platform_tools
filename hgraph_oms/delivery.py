@@ -26,6 +26,7 @@ from typing import Any, Callable, Iterable
 
 from hgraph_oms.booking import TradeBooker
 from hgraph_oms.credit_messages import CreditMessageStore
+from hgraph_oms.trade_replies import DealBooked, TradeReply
 
 __all__ = ("TradeSender", "UnsendableMessageError", "TradePublisher", "CreditMessagePublisher", "kafka_trade_sender")
 
@@ -38,7 +39,7 @@ class UnsendableMessageError(Exception):
 
 # (topic, trade_id, message) -> what the downstream system answered, if anything worth recording; raises if it did
 # not acknowledge.  Raising UnsendableMessageError says the message is at fault, so that others are still sent
-TradeSender = Callable[[str, str, dict[str, Any]], str | None]
+TradeSender = Callable[[str, str, dict[str, Any]], str | DealBooked | None]
 
 
 class _OutboxPublisher:
@@ -107,6 +108,9 @@ class _OutboxPublisher:
     def _record(self, key: str, *, sent: bool, detail: str) -> None:
         raise NotImplementedError
 
+    def _accepted(self, key: str, answer: str | DealBooked | None) -> None:
+        """Called with the answer to a message that was sent, before it is recorded as sent."""
+
     def deliver_pending(self) -> bool:
         """Send every undelivered record, oldest first.
 
@@ -137,7 +141,8 @@ class _OutboxPublisher:
                 self._record(key, sent=False, detail=str(exc))
                 return False
             else:
-                self._record(key, sent=True, detail=answer or f"topic {self.topic}")
+                self._accepted(key, answer)
+                self._record(key, sent=True, detail=str(answer or f"topic {self.topic}"))
                 logger.info("Delivered %s %s to '%s'", self.record_name.lower(), key, self.topic)
         return not waiting
 
@@ -161,13 +166,20 @@ class _OutboxPublisher:
 
 
 class TradePublisher(_OutboxPublisher):
-    """Sends booked trades; the booker's records are the outbox. ``options`` are the retry settings."""
+    """Sends booked trades; the booker's records are the outbox.
+
+    :param replies_follow: The ETRM answers later, on a topic of its own.
+    :param options: The retry settings.
+    """
 
     record_name = "Trade"
 
-    def __init__(self, booker: TradeBooker, topic: str, send: TradeSender, **options: float):
+    def __init__(
+        self, booker: TradeBooker, topic: str, send: TradeSender, *, replies_follow: bool = False, **options: float
+    ):
         super().__init__(topic, send, **options)
         self.booker = booker
+        self._replies_follow = replies_follow
 
     def _undelivered(self) -> Iterable[tuple[str, Callable[[], dict[str, Any]]]]:
         for booking in self.booker.bookings(undelivered=True):
@@ -179,6 +191,15 @@ class TradePublisher(_OutboxPublisher):
     def _record(self, key: str, *, sent: bool, detail: str) -> None:
         trade_id, _, version = key.rpartition("~v")
         self.booker.record_delivery(trade_id, version=int(version), sent=sent, detail=detail)
+
+    def _accepted(self, key: str, answer: str | DealBooked | None) -> None:
+        trade_id, _, version = key.rpartition("~v")
+        if isinstance(answer, DealBooked):
+            self.booker.record_reply(
+                TradeReply(trade_id=trade_id, version=int(version), accepted=True, deal_number=answer.deal_number)
+            )
+        elif self._replies_follow:
+            self.booker.expect_reply(trade_id, version=int(version))
 
 
 class CreditMessagePublisher(_OutboxPublisher):

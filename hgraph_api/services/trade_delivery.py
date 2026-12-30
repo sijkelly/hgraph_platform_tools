@@ -4,6 +4,8 @@ Where booked trades are sent, from the deployment's settings.
 * ``TRADE_KAFKA_TOPIC`` alone: this platform's own trade message, to Kafka.
 * ``ENDUR_MAPPING_FILE`` and ``ENDUR_URL``: a deal request for Openlink Endur, over HTTP.
 * ``ENDUR_MAPPING_FILE`` and ``TRADE_KAFKA_TOPIC``: the same deal request, to Kafka.
+
+``TRADE_REPLY_KAFKA_TOPIC`` is where the ETRM side answers trades sent to Kafka.  Over HTTP the reply is the answer.
 """
 
 import os
@@ -13,7 +15,7 @@ from hgraph_oms.delivery import TradeSender, kafka_trade_sender
 from hgraph_oms.endur import load_endur_mapping
 from hgraph_oms.endur_sender import endur_http_sender, endur_messages
 
-__all__ = ("trade_destination",)
+__all__ = ("trade_destination", "trade_reply_topic")
 
 
 def _setting(name: str) -> str:
@@ -45,3 +47,16 @@ def trade_destination(kafka_sender: TradeSender | None = None) -> tuple[str, Tra
         raise RuntimeError(str(exc)) from exc
     sender = kafka_sender or kafka_trade_sender(_setting("KAFKA_BOOTSTRAP_SERVERS") or None)
     return topic, endur_messages(mapping_file, sender) if mapping_file else sender
+
+
+def trade_reply_topic() -> str:
+    """Return the topic the ETRM side answers on, or an empty string if it does not answer on one.
+
+    :raises RuntimeError: If no trade could be answered there.
+    """
+    replies, topic = _setting("TRADE_REPLY_KAFKA_TOPIC"), _setting("TRADE_KAFKA_TOPIC")
+    if replies and not topic:
+        raise RuntimeError("TRADE_REPLY_KAFKA_TOPIC needs TRADE_KAFKA_TOPIC: it answers the trades sent there")
+    if replies and replies == topic:
+        raise RuntimeError("TRADE_REPLY_KAFKA_TOPIC must not be the topic the trades are sent to")
+    return replies

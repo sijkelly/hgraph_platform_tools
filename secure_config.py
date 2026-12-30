@@ -71,6 +71,8 @@ def load_secure_config() -> Dict[str, str]:
         "TRADE_OUTPUT_DIR": os.getenv("TRADE_OUTPUT_DIR", ""),
         # Kafka topic booked trades are published to; empty disables delivery
         "TRADE_KAFKA_TOPIC": os.getenv("TRADE_KAFKA_TOPIC", ""),
+        # Kafka topic the ETRM side answers those trades on; empty if it does not
+        "TRADE_REPLY_KAFKA_TOPIC": os.getenv("TRADE_REPLY_KAFKA_TOPIC", ""),
         # --- Openlink Endur (docs/endur.md) ---
         "ENDUR_MAPPING_FILE": os.getenv("ENDUR_MAPPING_FILE", ""),
         "ENDUR_URL": os.getenv("ENDUR_URL", ""),

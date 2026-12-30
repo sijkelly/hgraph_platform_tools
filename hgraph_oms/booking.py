@@ -17,12 +17,23 @@ could be booked, a corrected one is booked as a new trade and a cancelled one is
 import logging
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Iterable
+from typing import Iterable, Sequence
 
 from hgraph_oms.db import Database, get_database
+from hgraph_oms.trade_replies import ACKNOWLEDGED, REJECTED, WAITING, TradeReply
 from hgraph_oms.trades import CANCEL, DEFAULT_PRODUCTS, NEW, ProductSpec, TradeTicket, ticket_to_trade_data
 
-__all__ = ("BOOKED", "FAILED", "NOT_NEEDED", "PENDING", "SENT", "TradeBooking", "init_booking_db", "TradeBooker")
+__all__ = (
+    "BOOKED",
+    "FAILED",
+    "NOT_NEEDED",
+    "PENDING",
+    "SENT",
+    "TradeBooking",
+    "init_booking_db",
+    "unconfirmed",
+    "TradeBooker",
+)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +83,19 @@ CREATE TABLE IF NOT EXISTS trade_version_deliveries (
 )
 """
 
+# One row per version sent somewhere that answers: waiting for the answer, or what it was
+_CREATE_REPLIES_SQL = """
+CREATE TABLE IF NOT EXISTS trade_version_replies (
+    trade_id     TEXT NOT NULL,
+    version      INTEGER NOT NULL,
+    status       TEXT NOT NULL,
+    deal_number  TEXT NOT NULL DEFAULT '',
+    detail       TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT NOT NULL,
+    PRIMARY KEY (trade_id, version)
+)
+"""
+
 # Before trades could be corrected they were kept in these tables, one row each.  Without the copy, every
 # trade would be booked and sent again after an upgrade
 _COPY_OLD_BOOKINGS = (
@@ -99,9 +123,12 @@ _UPSERT = (
 _SELECT = (
     f"SELECT {', '.join('b.' + column for column in _COLUMNS.split(', '))}, "
     "COALESCE(d.status, '') AS delivery_status, COALESCE(d.attempts, 0) AS delivery_attempts, "
-    "COALESCE(d.detail, '') AS delivery_detail, COALESCE(d.updated_at, '') AS delivery_updated_at "
+    "COALESCE(d.detail, '') AS delivery_detail, COALESCE(d.updated_at, '') AS delivery_updated_at, "
+    "COALESCE(r.status, '') AS reply_status, COALESCE(r.deal_number, '') AS deal_number, "
+    "COALESCE(r.detail, '') AS reply_detail, COALESCE(r.updated_at, '') AS reply_updated_at "
     "FROM trade_versions b "
     "LEFT JOIN trade_version_deliveries d ON d.trade_id = b.trade_id AND d.version = b.version "
+    "LEFT JOIN trade_version_replies r ON r.trade_id = b.trade_id AND r.version = b.version "
     "JOIN (SELECT t.trade_id, MAX(t.version) AS latest, MIN({row_order}) AS first_row "
     "FROM trade_versions t GROUP BY t.trade_id) v ON v.trade_id = b.trade_id"
 )
@@ -119,6 +146,10 @@ class TradeBooking:
     :param delivery_status: ``Sent`` once the downstream system has acknowledged the trade, ``Pending``
         while delivery is being retried, empty if delivery has not been attempted.
     :param delivery_detail: Where the trade was sent, or the latest delivery error.
+    :param reply_status: What the ETRM said: ``Acknowledged``, ``Rejected``, or ``Waiting`` for its answer.  Empty if
+        no answer is expected.
+    :param deal_number: The ETRM's number for the deal, once it has given one.
+    :param reply_detail: Why the ETRM rejected it, or what is odd about its answer.
     """
 
     trade_id: str
@@ -140,10 +171,27 @@ class TradeBooking:
     delivery_attempts: int = 0
     delivery_detail: str = ""
     delivery_updated_at: str = ""
+    reply_status: str = ""
+    deal_number: str = ""
+    reply_detail: str = ""
+    reply_updated_at: str = ""
 
     @property
     def cancelled(self) -> bool:
         return self.trade_type == CANCEL
+
+
+def unconfirmed(versions: Sequence[TradeBooking]) -> list[TradeBooking]:
+    """Return the versions of one trade, given oldest first, that leave us and the ETRM apart or unsure.
+
+    Acknowledging a version settles those before it.  A cancelled trade the ETRM never took is settled too.
+    """
+    acknowledged = [n for n, v in enumerate(versions) if v.reply_status == ACKNOWLEDGED]
+    if not acknowledged and versions and versions[-1].cancelled:
+        if all(v.reply_status == REJECTED for v in versions if v.status == BOOKED):
+            return []
+    later = versions[acknowledged[-1] + 1 :] if acknowledged else versions
+    return [v for v in later if v.reply_status in (WAITING, REJECTED)]
 
 
 def init_booking_db(db: str | Database) -> None:
@@ -156,6 +204,7 @@ def init_booking_db(db: str | Database) -> None:
         _CREATE_VERSIONS_SQL.format(seq_column=database.seq_column),
         _CREATE_IDX_ORDER_ID,
         _CREATE_DELIVERIES_SQL,
+        _CREATE_REPLIES_SQL,
     )
     if database.has_table("trade_bookings"):
         with database.transaction() as tx:
@@ -262,6 +311,62 @@ class TradeBooker:
             "attempts = trade_version_deliveries.attempts + 1, detail = excluded.detail, updated_at = excluded.updated_at",
             (trade_id, version, SENT if sent else PENDING, detail, datetime.now(timezone.utc).isoformat()),
         )
+
+    def expect_reply(self, trade_id: str, *, version: int = 1) -> None:
+        """Note that the ETRM owes an answer for this version, unless it has already given one."""
+        self._db.execute(
+            "INSERT INTO trade_version_replies (trade_id, version, status, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(trade_id, version) DO NOTHING",
+            (trade_id, version, WAITING, datetime.now(timezone.utc).isoformat()),
+        )
+
+    def record_reply(self, reply: TradeReply) -> bool:
+        """Record the ETRM's answer for one version of a trade.
+
+        A rejection can be followed by an acknowledgement, once someone has put right what was wrong.  An
+        acknowledgement stands: the deal exists, so a later rejection can only be of a repeat.
+
+        :returns: ``False`` if there is no such version here.
+        """
+        key = (reply.trade_id, reply.version)
+        if not self._db.query("SELECT 1 AS found FROM trade_versions WHERE trade_id = ? AND version = ?", key):
+            return False
+        self._db.execute(
+            "INSERT INTO trade_version_replies (trade_id, version, status, deal_number, detail, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(trade_id, version) DO UPDATE SET status = excluded.status, "
+            "deal_number = excluded.deal_number, detail = excluded.detail, updated_at = excluded.updated_at "
+            f"WHERE trade_version_replies.status != '{ACKNOWLEDGED}'",
+            (
+                *key,
+                ACKNOWLEDGED if reply.accepted else REJECTED,
+                reply.deal_number,
+                reply.reason,
+                datetime.now(timezone.utc).isoformat(),
+            ),
+        )
+        if not reply.accepted:
+            logger.error("The ETRM rejected trade %s version %d: %s", *key, reply.reason)
+            return True
+        (kept,) = self._db.query(
+            "SELECT deal_number FROM trade_version_replies WHERE trade_id = ? AND version = ?", key
+        )
+        if kept["deal_number"] != reply.deal_number:
+            detail = f"Also acknowledged as deal {reply.deal_number}: it may be booked twice"
+            logger.error("Trade %s version %d, deal %s: %s", *key, kept["deal_number"], detail)
+            self._db.execute(
+                "UPDATE trade_version_replies SET detail = ? WHERE trade_id = ? AND version = ?", (detail, *key)
+            )
+        return True
+
+    def unconfirmed(self) -> list[TradeBooking]:
+        """Return every version the ETRM rejected or has not answered for, unless a later answer settled it."""
+        versions: dict[str, list[TradeBooking]] = {}
+        for booking in self._query(
+            "WHERE b.trade_id IN (SELECT trade_id FROM trade_version_replies WHERE status IN (?, ?))",
+            (WAITING, REJECTED),
+        ):
+            versions.setdefault(booking.trade_id, []).append(booking)
+        return [booking for trade in versions.values() for booking in unconfirmed(trade)]
 
     # ------------------------------------------------------------------
     # Internals

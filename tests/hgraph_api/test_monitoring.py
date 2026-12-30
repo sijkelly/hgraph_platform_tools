@@ -1,5 +1,7 @@
 """Tests for the health, status and metrics endpoints."""
 
+import json
+import queue
 import threading
 import time
 from dataclasses import replace
@@ -235,6 +237,67 @@ def test_a_trade_the_etrm_does_not_take_shows_up(database, make_client, monkeypa
     assert 'oms_http_responses_total{code="2xx"}' in text
 
 
+class _AnswerTopic:
+    """Stands in for the topic the ETRM answers on."""
+
+    def __init__(self):
+        self.waiting: queue.Queue[bytes] = queue.Queue()
+
+    def poll(self, timeout_ms=0):
+        try:
+            return [{"value": self.waiting.get(timeout=0.02)}]
+        except queue.Empty:
+            return []
+
+    def commit(self):
+        pass
+
+    def close(self):
+        pass
+
+
+def _once(read, wanted):
+    deadline = time.monotonic() + 5
+    while (found := read()) != wanted and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return found
+
+
+def test_what_the_etrm_answers_shows_on_the_trade_and_in_the_alerts(database, make_client, monkeypatch):
+    monkeypatch.setenv("TRADE_KAFKA_TOPIC", "trades")
+    monkeypatch.setenv("TRADE_REPLY_KAFKA_TOPIC", "answers")
+    monkeypatch.setenv("METRICS_TOKEN", "s3cret")
+    monkeypatch.setattr(monitoring, "_WAITING_TOO_LONG", 0)
+    monkeypatch.setattr(monitoring, "_DISK_LOW", 0)
+    topic = _AnswerTopic()
+    with make_client(trade_sender=lambda *_args: None, trade_reply_receiver=lambda: topic) as client:
+        _filled_order(client)
+
+        def unconfirmed():
+            trades = client.get("/api/v1/trades", params={"unconfirmed": True}, headers=HEADERS).json()
+            return [(trade["reply_status"], trade["reply_detail"]) for trade in trades]
+
+        def attention_needed():
+            return client.get("/api/v1/status", headers=HEADERS).json()["needs_attention"]
+
+        assert _once(unconfirmed, [("Waiting", "")]) == [("Waiting", "")]
+        assert attention_needed() == ["The ETRM has not answered for 1 trade(s), the oldest for less than a minute"]
+
+        (trade,) = client.get("/api/v1/trades", headers=HEADERS).json()
+        answer = {"reference": trade["trade_id"], "version": 1}
+        topic.waiting.put(json.dumps(answer | {"status": "rejected", "error": "No template"}).encode())
+        assert _once(unconfirmed, [("Rejected", "No template")]) == [("Rejected", "No template")]
+        assert attention_needed()[0].startswith("The ETRM rejected 1 trade(s)")
+        text = client.get("/metrics", headers={"Authorization": "Bearer s3cret"}).text
+        assert "\noms_trades_rejected 1\n" in text and "\noms_trades_unanswered 0\n" in text
+
+        topic.waiting.put(json.dumps(answer | {"status": "acknowledged", "dealNumber": "100001"}).encode())
+        assert _once(unconfirmed, []) == []
+        assert attention_needed() == []
+        (trade,) = client.get("/api/v1/trades", headers=HEADERS).json()
+        assert (trade["reply_status"], trade["deal_number"]) == ("Acknowledged", "100001")
+
+
 def test_nothing_is_waiting_when_trades_are_not_sent_anywhere(make_client, monkeypatch):
     monkeypatch.setenv("TRADE_KAFKA_TOPIC", "")
     monkeypatch.setattr(monitoring, "_DISK_LOW", 0)
@@ -254,6 +317,9 @@ _FINE = Figures(disk_free=10 * 1024**3)
         ({"trades_stuck": 1}, "until someone puts them right"),
         ({"trades_waiting": 1, "oldest_trade_waiting": 60.0}, ""),
         ({"trades_waiting": 3, "oldest_trade_waiting": 7300.0}, "the oldest for 2 hours"),
+        ({"trades_rejected": 1}, "The ETRM rejected 1 trade(s)"),
+        ({"trades_unanswered": 1, "oldest_trade_unanswered": 60.0}, ""),
+        ({"trades_unanswered": 2, "oldest_trade_unanswered": 600.0}, "has not answered for 2 trade(s)"),
         ({"credit_messages_waiting": 1, "oldest_credit_message_waiting": 360.0}, "the oldest for 6 minutes"),
         ({"credit_report_age": 3600.0}, ""),
         ({"credit_report_age": 90000.0}, "last reported 1 day ago"),

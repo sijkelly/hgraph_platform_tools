@@ -29,6 +29,14 @@ groups:
         expr: oms_oldest_trade_waiting_seconds > 300
         labels: {severity: warning}
         annotations: {summary: "A trade has waited {{ $value | humanizeDuration }} to reach the ETRM"}
+      - alert: OmsTradesRejected
+        expr: oms_trades_rejected > 0
+        labels: {severity: critical}
+        annotations: {summary: "The ETRM rejected {{ $value }} trade(s)"}
+      - alert: OmsTradesUnanswered
+        expr: oms_oldest_trade_unanswered_seconds > 300
+        labels: {severity: critical}
+        annotations: {summary: "The ETRM has not answered for a trade sent {{ $value | humanizeDuration }} ago"}
       - alert: OmsCreditMessagesWaiting
         expr: oms_oldest_credit_message_waiting_seconds > 300
         labels: {severity: warning}
