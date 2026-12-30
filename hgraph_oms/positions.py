@@ -14,7 +14,15 @@ from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from hgraph_oms.model import OrderSnapshot
-from hgraph_oms.products import TERM, ProductSpec, find_product, parse_delivery_period, priced_quantity, quantity_terms
+from hgraph_oms.products import (
+    TERM,
+    ProductSpec,
+    find_product,
+    hours_delivered,
+    parse_delivery_period,
+    priced_quantity,
+    quantity_terms,
+)
 
 __all__ = ("Position", "UncountedTrade", "desk_positions")
 
@@ -61,6 +69,7 @@ def _monthly_amounts(unit: str, delivery_period: str, product: ProductSpec) -> t
     """Return how much one ``unit`` delivers in each month of the period, in the product's price unit.
 
     A total for a period longer than a month is spread evenly over its days, as the order does not say more.
+    Peak and off-peak power is spread over its hours instead.
     """
     start, end = parse_delivery_period(delivery_period)
     first, last = start.year * 12 + start.month - 1, end.year * 12 + end.month - 1
@@ -68,8 +77,12 @@ def _monthly_amounts(unit: str, delivery_period: str, product: ProductSpec) -> t
     terms = quantity_terms(unit, product)
     if terms.frequency != TERM:
         return tuple((month, priced_quantity(1.0, unit, month, product)) for month in months)
-    days = [(until - since).days + 1 for since, until in map(parse_delivery_period, months)]
-    return tuple((month, terms.size * count / sum(days)) for month, count in zip(months, days))
+    share: list[float]
+    if product.load:
+        share = [hours_delivered(month, product) for month in months]
+    else:
+        share = [(until - since).days + 1 for since, until in map(parse_delivery_period, months)]
+    return tuple((month, terms.size * part / sum(share)) for month, part in zip(months, share))
 
 
 def desk_positions(

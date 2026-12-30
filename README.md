@@ -79,7 +79,7 @@ refused with the reason, and recorded as `Rejected`.
   this time". If it is missing, unreadable or in the future, every fill counts. Buys and sells are added
   together, not netted.
 - **What an order is worth** — Quantity x price over the whole delivery period. `MW` is multiplied by every
-  hour of the period (round the clock, because an order does not say peak or off-peak; a month in which the
+  hour of the period (or of its peak or off-peak hours, if the product has them; a month in which the
   clocks change has an hour more or less), and `MMBtu/day` by every day. The unit must fit
   the product. Lots are multiplied up if the product says how big a lot is, and refused if not. An order for an
   instrument that is not in the [product list](#products) is refused.
@@ -196,6 +196,10 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   contracts (NYMEX `NG` and `CL`, ICE Endex TTF). Other contracts on the same product differ, so set the size
   your desk means.
 - **Time zone** — Where the product is delivered, for counting the hours of a `MW` quantity.
+- **Peak and off-peak power** — Make each one a product of its own, with `"load": "peak"` or `"load": "off-peak"`,
+  the `peak_hours` of a weekday in its time zone (`"07:00-23:00"` for PJM, `"08:00-20:00"` for Germany) and
+  `"peak_holidays": "NERC"` where those holidays count as off-peak. A product with no `load` is round the clock.
+  `MW` then counts only those hours, and `MWh/day` cannot be used. No other holiday calendar is available yet.
 - **Changing the list** — Keep a product while any order or recent fill uses it. Without it those cannot be
   valued, and new orders for the same counterparty are refused.
 - **Swap or future** — A product books as a fixed-for-floating swap on `commodity_reference`, unless it is an

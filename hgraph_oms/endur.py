@@ -14,6 +14,7 @@ import json
 from dataclasses import dataclass, field, fields
 from typing import Any, Iterable, Mapping
 
+from hgraph_oms.power_hours import OFF_PEAK, PEAK
 from hgraph_oms.products import ProductSpec, quantity_terms, usable_units
 from hgraph_oms.trades import AMEND, CANCEL, NEW
 
@@ -22,6 +23,8 @@ __all__ = ("EndurProduct", "EndurMapping", "parse_endur_mapping", "load_endur_ma
 REQUEST_VERSION = "1"
 
 _ACTIONS = {NEW: "new", AMEND: "amend", CANCEL: "cancel"}
+
+_LOADS = {"Peak": PEAK, "OffPeak": OFF_PEAK}
 
 # What an info field on the deal can be filled with
 _INFO_VALUES = ("tradeId", "version", "portfolio", "book", "trader", "changeReason", "executedAt", "exchange")
@@ -44,7 +47,8 @@ class EndurMapping:
     :param internal_business_unit: Our own side of every deal.
     :param counterparties: Endur business unit for each counterparty symbol.
     :param portfolios: Endur portfolio for each ``portfolio`` or, more precisely, ``portfolio/book``.
-    :param products: Template and index for each product's ``commodity_reference``.
+    :param products: Template and index for each product's ``commodity_reference``, followed by ``/peak`` or
+        ``/off-peak`` for power delivered only in those hours.
     :param futures: Holding instrument for each future, by exchange and contract code (``NYMEX NG``).
     :param units: Endur's name for each unit.
     :param traders: Endur name for each user ID.  Empty: deals are sent without a trader.
@@ -151,11 +155,17 @@ def _portfolio(mapping: EndurMapping, portfolio: str, book: str) -> str:
     return in_book or _lookup(mapping.portfolios, portfolio, "portfolio")
 
 
+def _product_key(reference: str, load: str) -> str:
+    return f"{reference}/{load}" if reference and load else reference
+
+
 def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: EndurMapping) -> dict[str, Any]:
     fixed = swap["fixedLeg"]
     price, quantity = fixed["fixedPrice"], fixed["notionalQuantity"]
     payer = fixed["payerPartyReference"]["href"]
-    product = _lookup(mapping.products, swap["floatingLeg"]["commodity"]["instrumentId"], "product")
+    periods = swap.get("settlementPeriods")
+    load = _LOADS[periods["loadType"]] if periods else ""
+    product = _lookup(mapping.products, _product_key(swap["floatingLeg"]["commodity"]["instrumentId"], load), "product")
     if payer not in (internal, external) or internal == external:
         raise ValueError("The trade does not say which side we are on")
     return {
@@ -173,6 +183,7 @@ def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: 
         "quantityFrequency": quantity["quantityFrequency"],
         "totalQuantity": fixed["totalNotionalQuantity"],
         "totalQuantityUnit": _lookup(mapping.units, fixed["totalNotionalQuantityUnit"], "unit"),
+        **({"settlementPeriods": dict(periods)} if periods else {}),
     }
 
 
@@ -263,7 +274,8 @@ def endur_gaps(
     gaps = {
         "counterparties": set(counterparties) - set(mapping.counterparties),
         "portfolios": set(portfolios) - mapped_portfolios,
-        "products": {product.commodity_reference for product in swaps} - set(mapping.products),
+        "products": {_product_key(product.commodity_reference, product.load) for product in swaps}
+        - set(mapping.products),
         "futures": {f"{product.exchange} {product.contract_code}" for product in futures} - set(mapping.futures),
         "units": units - set(mapping.units),
         "traders": set(traders) - set(mapping.traders) if mapping.traders else set(),

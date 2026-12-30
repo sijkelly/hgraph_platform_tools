@@ -13,6 +13,8 @@ class ProductResponse(BaseModel):
     :param kind: ``swap``, or ``future`` for one traded in whole lots of a single contract month.
     :param exchange: Where a future is listed, or whose settlement prices a swap; empty if none is given.
     :param contract_code: The exchange's code for a future; empty for a swap.
+    :param load: ``peak`` or ``off-peak``; empty for anything delivered round the clock.
+    :param peak_hours: When peak is on a weekday, where the power is delivered.
     """
 
     instrument: str
@@ -27,3 +29,5 @@ class ProductResponse(BaseModel):
     kind: str
     exchange: str
     contract_code: str
+    load: str
+    peak_hours: str

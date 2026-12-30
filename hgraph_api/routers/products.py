@@ -28,6 +28,8 @@ def list_products(request: Request) -> list[ProductResponse]:
             kind="future" if product.is_future else "swap",
             exchange=product.exchange,
             contract_code=product.contract_code,
+            load=product.load,
+            peak_hours=product.peak_hours,
         )
         for product in products_in_use(request.app)
     ]
