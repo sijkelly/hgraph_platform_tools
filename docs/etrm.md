@@ -61,8 +61,9 @@ the customer's counterparties, so **keep it out of this repository**.
 | `our_party` | Our side of every deal |
 | `counterparties` | Counterparty symbol → its name in the ETRM |
 | `portfolios` | Portfolio → the ETRM portfolio. `PORTFOLIO/BOOK` wins over `PORTFOLIO` where one book goes elsewhere |
-| `products` | A product's `commodity_reference` → the deal template or trade type to book, and the price index. Peak and off-peak power add `/peak` or `/off-peak` to it, and a product with a `pricing` adds that last: `/average`, `/last-day` or `/penultimate-day`. An option over the counter ends in `/option`, after those |
+| `products` | A product's `commodity_reference` → the deal template or trade type to book, and the price index. Peak and off-peak power add `/peak` or `/off-peak` to it, and a product with a `pricing` adds that last: `/average`, `/last-day` or `/penultimate-day`. An option over the counter ends in `/option`, after those, and a physical deal in `/physical`, or `/physical-index` if it is priced against an index |
 | `futures` | Exchange and contract code of each future, such as `NYMEX NG` → the instrument it is booked on. A listed option adds `/option`: `NYMEX LN/option`. Only needed for these |
+| `delivery_points` | Each physical product's `delivery_point` → the ETRM's location. Only needed for these |
 | `units` | `MMBtu`, `MWh`, `MW`, `bbl` → the ETRM's units |
 | `traders` | User ID → the ETRM trader. Leave it out to send no trader |
 | `extra_fields` | Extra fields to fill on the deal → one of `tradeId`, `version`, `portfolio`, `book`, `trader`, `changeReason`, `executedAt`, `exchange` |
@@ -177,6 +178,17 @@ One over the counter looks like a swap, with `template`, `index`, dates and `qua
 month's premium, and every month has the same strike. No expiry date is sent: the ETRM side finds it from the contract
 month and the instrument or template.
 
+A physical deal has `deliveryPoint`, the ETRM's name for where it is delivered, and `deliveryTerms` if the product
+list states them. Its `buySell` is `Buy` if we take delivery. At a fixed price it has `fixedPrice` and no `index`. Priced
+against an index, it has these instead of `fixedPrice`:
+
+```json
+{"index": "NG_HH_GD", "differential": -0.05}
+```
+
+The buyer then pays the index plus `differential`, which can be zero or less. In `months`, `price` is that month's
+fixed price or differential. Nominations, scheduling and what was in fact delivered stay in the ETRM.
+
 `tradeDate` is the date in UTC, which late in a US trading day is tomorrow's. Where the business day matters, work it
 out from `executedAt`, when the fill was recorded here, and `exchange`, the one whose price the product settles
 against. `exchange` is empty if the product list does not give one.
@@ -239,7 +251,7 @@ curl http://127.0.0.1:8095/    # the deals it holds
 
 ## Known limits
 
-- Only fixed-for-floating swaps, exchange futures and options on either: no physical deals.
+- Only fixed-for-floating swaps, exchange futures, options on either and physical deals at one delivery point.
 - An option's premium has no payment date, and its exercise or expiry is not followed here.
 - Over HTTP, a trade the ETRM refuses cannot be dropped by cancelling it here, because its cancellation waits behind
   it. Put right what the ETRM refused, and both go through. Over Kafka it can.

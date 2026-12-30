@@ -59,7 +59,10 @@ def test_the_demo_list_is_used_without_a_file_and_is_itself_valid(write, monkeyp
         ({"timezone": "London"}, "timezone 'London' is not known"),
         ({"aliases": "Brent"}, "aliases must be a list"),
         ({"pricing_instrument": "option"}, "an option also needs an exercise_style"),
-        ({"pricing_instrument": "future_spread"}, "must be 'future', 'option' or a fixed-for-floating swap"),
+        (
+            {"pricing_instrument": "future_spread"},
+            "must be 'future', 'option', 'physical', 'physical_index' or a fixed-for-floating swap",
+        ),
         ({"pricing_instrument": "future"}, "a future also needs exchange, contract_code"),
         ({"contract_code": "B"}, "contract_code is only for a future"),
         ({"load": "peak", "peak_hours": "07:00-23:00"}, "load is only for a product priced in MWh"),

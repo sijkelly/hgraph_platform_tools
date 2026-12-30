@@ -34,6 +34,7 @@ PRICING_TO_BOOKABLE = {
     "cash": ("cash", None),
     "physical": ("physical", "fixedPhysical"),
     "physical_cal_spread": ("physical", "fixedPhysical"),
+    "physical_index": ("physical", "indexPhysical"),
     "physical_index_spread": ("physical", "indexPhysical"),
     "physical_index_spread_box": ("physical", "indexPhysical"),
     "physical_strip": ("physical", "fixedPhysical"),

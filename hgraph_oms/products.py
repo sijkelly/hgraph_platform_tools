@@ -2,8 +2,8 @@
 The products the desk trades, and what an order's quantity means for each.
 
 A product turns the instrument name on an order into something that can be valued and booked: the
-index it settles against, its currency and price unit, and how big a lot is.  It is either a swap or an
-exchange future.  Each deployment gives
+index it settles against, its currency and price unit, and how big a lot is.  It is a swap, an exchange
+future, an option or a physical delivery.  Each deployment gives
 its own list in a JSON file (``PRODUCTS_FILE``); :data:`DEFAULT_PRODUCTS` is demo data.
 """
 
@@ -23,6 +23,7 @@ from hgraph_trade.hgraph_trade_mapping.instrument_mappings import map_pricing_in
 
 __all__ = (
     "ProductSpec",
+    "PHYSICAL_ASSETS",
     "DEFAULT_PRODUCTS",
     "find_product",
     "parse_delivery_period",
@@ -54,6 +55,7 @@ class ProductSpec:
     :param pricing_instrument: Key into the booking pipeline's instrument mappings (e.g. ``outright``).
         ``future`` makes it an exchange future, traded in whole lots of one contract month, and ``option`` an
         option: one listed on an exchange if it has a ``contract_code``, over the counter if not.
+        ``physical`` is delivered at a fixed price, and ``physical_index`` at the index plus the order's price.
     :param commodity_reference: The price index a swap settles against, or what a future is on.
     :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
     :param aliases: Other names traders use for exactly this product.  An order can use one in place of the name.
@@ -73,6 +75,8 @@ class ProductSpec:
         a bullet, the price on the futures contract's :data:`LAST_DAY` or :data:`PENULTIMATE_DAY` of trading.
         Empty: it is not stated.  A price index traded both ways is two products.
     :param exercise_style: ``European`` or ``American``, for an option.
+    :param delivery_point: Where a physical product is delivered.  Each place is a product of its own.
+    :param delivery_terms: The terms it is delivered on, such as ``Firm`` or ``FOB``, if the desk states them.
     """
 
     name: str
@@ -93,6 +97,8 @@ class ProductSpec:
     peak_holidays: str = ""
     pricing: str = ""
     exercise_style: str = ""
+    delivery_point: str = ""
+    delivery_terms: str = ""
 
     @property
     def is_future(self) -> bool:
@@ -103,19 +109,32 @@ class ProductSpec:
         return self.kind == "option"
 
     @property
+    def is_physical(self) -> bool:
+        return self.kind == "physical"
+
+    @property
+    def is_index_priced(self) -> bool:
+        """Whether an order's price is a differential to the index, which can be zero or less, not a price."""
+        return map_pricing_instrument(self.pricing_instrument) == ("physical", "indexPhysical")
+
+    @property
     def is_listed(self) -> bool:
         """Whether it is an exchange's own contract, traded in whole lots of one contract month."""
         return self.is_future or bool(self.is_option and self.contract_code)
 
     @property
     def kind(self) -> str:
-        """``swap``, ``future`` or ``option``."""
+        """``swap``, ``future``, ``option`` or ``physical``."""
         return map_pricing_instrument(self.pricing_instrument)[0]
 
     @property
     def described(self) -> str:
         """The product in an error message: ``Henry Hub Future is a future``."""
-        kind = {"future": "a future", "option": "an exchange option" if self.is_listed else "an option"}
+        kind = {
+            "future": "a future",
+            "option": "an exchange option" if self.is_listed else "an option",
+            "physical": "a physical product",
+        }
         return f"{self.name} is {kind.get(self.kind, 'a swap')}"
 
 
@@ -398,6 +417,14 @@ def priced_quantity(quantity: float, unit: str, delivery_period: str, product: P
 # ---------------------------------------------------------------------------
 
 _REQUIRED = ("name", "commodity_reference", "currency", "price_unit")
+# The assets that can be delivered, which decides how a physical trade is written
+PHYSICAL_ASSETS = {
+    "NaturalGas": "gasPhysical",
+    "Oil": "oilPhysical",
+    "Electricity": "electricityPhysical",
+    "Coal": "coalPhysical",
+}
+_NOT_SWAPS = ("future", "option", "physical", "physical_index")
 _EXERCISE_STYLES = ("European", "American")
 _LISTED_REQUIRED = ("exchange", "contract_code", "lot_size", "lot_unit")
 _LISTS = ("aliases", "tickers")
@@ -462,14 +489,12 @@ def _product(row: Any) -> ProductSpec:
         raise ValueError(f"{', '.join(missing)} must be given")
 
     product = ProductSpec(**values)
-    if product.pricing_instrument not in ("future", "option") and map_pricing_instrument(
-        product.pricing_instrument
-    ) != (
+    if product.pricing_instrument not in _NOT_SWAPS and map_pricing_instrument(product.pricing_instrument) != (
         "swap",
         "fixedFloat",
     ):
         raise ValueError(
-            "pricing_instrument must be 'future', 'option' or a fixed-for-floating swap, such as 'outright'"
+            "pricing_instrument must be 'future', 'option', 'physical', 'physical_index' or a fixed-for-floating swap, such as 'outright'"
         )
     if product.is_listed:
         if missing := [name for name in _LISTED_REQUIRED if not getattr(product, name)]:
@@ -480,6 +505,15 @@ def _product(row: Any) -> ProductSpec:
         raise ValueError(f"an option also needs an exercise_style: {' or '.join(_EXERCISE_STYLES)}")
     if product.exercise_style and not product.is_option:
         raise ValueError("exercise_style is only for an option")
+    if product.is_physical:
+        if not product.delivery_point:
+            raise ValueError("a physical product also needs a delivery_point")
+        if product.asset not in PHYSICAL_ASSETS:
+            raise ValueError(f"a physical product also needs an asset: {', '.join(PHYSICAL_ASSETS)}")
+        if product.pricing and not product.is_index_priced:
+            raise ValueError("pricing is not for a physical product at a fixed price")
+    elif product.delivery_point or product.delivery_terms:
+        raise ValueError("delivery_point and delivery_terms are only for a physical product")
     if not re.fullmatch(r"[A-Z]{3}", product.currency):
         raise ValueError(f"currency must be a code such as USD, not '{product.currency}'")
     try:
