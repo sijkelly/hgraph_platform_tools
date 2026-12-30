@@ -95,6 +95,10 @@ def _trade(client) -> None:
     correction = {"price": "3.4", "reason": "Naïve typo"}
     _ok(client.post(f"/api/v1/trades/{trade['trade_id']}/correct", json=correction, headers=TRADER))
     _ok(client.post("/api/v1/proposals", json={**_ORDER, "source_text": "buy 10k HH"}, headers=AGENT))
+    terms = {name: value for name, value in _ORDER.items() if name not in ("price", "order_type")}
+    asked = _ok(client.post("/api/v1/price-requests", json=terms, headers=SALES))
+    quote = {"price": "3.45", "valid_minutes": 5}
+    _ok(client.post(f"/api/v1/price-requests/{asked['request_id']}/quote", json=quote, headers=TRADER))
     for value in (4.1, 4.2):
         _ok(client.post("/api/v1/settings/prices", json={"name": "WTI", "value": value}, headers=ADMIN))
 
@@ -105,6 +109,7 @@ def _seen(client) -> dict:
         "orders",
         "trades",
         "proposals",
+        "price-requests",
         "parties/entities",
         "parties/relationships",
         "portfolios",
@@ -132,7 +137,7 @@ def test_a_restored_deployment_is_the_same_and_carries_on(place, backups, monkey
         before = _seen(client)
         made = create_backup(db_dir, backups)  # with the API running
     assert (made.orders, made.rows["trade_versions"], made.files) == (4, 3, 3)
-    assert before["proposals"] and before["orders"] and len(before["trades"]) == 2
+    assert before["proposals"] and before["price-requests"] and before["orders"] and len(before["trades"]) == 2
 
     db_dir = place("b", target)
     restored = restore_backup(made.path, db_dir)

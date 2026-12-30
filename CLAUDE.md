@@ -180,7 +180,7 @@ hgraph_platform_tools/
 │
 ├── hgraph_api/                         # FastAPI OMS service
 │   ├── app.py                          # Application factory
-│   ├── routers/                        # orders, overrides, proposals, positions, credit, credit_room, parties, portfolios, entitlements, settings, health
+│   ├── routers/                        # orders, overrides, proposals, price_requests, positions, credit, credit_room, parties, portfolios, entitlements, settings, health
 │   ├── services/                       # Order engine access, order_rules.py (reads orders without AI), language_model.py
 │   ├── websockets/                     # Live order and credit feeds
 │   ├── mcp_server.py                   # MCP tools for AI agents (read + propose only)
@@ -202,6 +202,7 @@ hgraph_platform_tools/
 │   ├── engine_inputs.py                # Records the credit, permissions, rates and settings decisions used
 │   ├── decision_replay.py              # Decides recorded messages again and compares (docs/decision-replay.md)
 │   ├── proposals.py                    # Orders drafted by an agent, awaiting a person's decision
+│   ├── price_requests.py               # Sales asks for a price, a trader quotes, the quote becomes an order
 │   ├── products.py                     # Product list (PRODUCTS_FILE), units, lots, delivery periods (pure)
 │   ├── power_hours.py                  # Peak and off-peak hours, NERC holidays (pure)
 │   ├── positions.py                    # Trades -> long or short by product and delivery month (pure)
