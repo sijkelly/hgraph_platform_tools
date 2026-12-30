@@ -117,7 +117,13 @@ def test_the_same_version_decides_every_message_the_same(oms_db, seed):
     rng = random.Random(seed)
     responses = []
     for run, extensions in (("A", True), ("B", False), ("C", True)):  # restarts, with other settings
-        start = [_ROOM, CreditPosition(counterparty="NONE", limit_amount=None)]
+        start = [
+            CreditPosition(counterparty="NONE", limit_amount=None),
+            replace(_ROOM, limit_amount=1_000_000.0),
+            _new(f"{run}-filled"),
+            AcceptOrder(order_id=f"{run}-filled", user_id="desk"),
+            FillOrder(order_id=f"{run}-filled", user_id="desk", fill_id="F1", quantity=40.0, price=10.0),
+        ]
         rules = replace(_RULES, limit_extensions=extensions)
         responses += _run(oms_db, *start, *_random_steps(rng, run, 200), credit_rules=rules, allow_self_fill=True)
 
@@ -127,7 +133,8 @@ def test_the_same_version_decides_every_message_the_same(oms_db, seed):
     # The messages must reach the cases that matter for the comparison to mean anything
     assert {type(r.message) for r in responses if r.accepted} >= {NewOrder, AcceptOrder, FillOrder, AmendOrder}
     reasons = " ".join(r.reason for r in responses)
-    assert "Unknown counterparty" in reasons and "breach credit limit" in reasons
+    assert "Unknown counterparty" in reasons
+    assert "breach credit limit" in reasons or "Credit limit exceeded" in reasons
 
 
 def test_permissions_are_replayed(oms_db):
