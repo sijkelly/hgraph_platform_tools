@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 #   place_order    enter orders and confirm proposals; amend and cancel the orders you entered
 #   execute_trade  accept, reject and fill orders; amend (with place_order) and cancel anyone's
 #   correct_trade  correct or cancel a booked trade
+#   resend_trade   send a trade the ETRM refused to it again; also lets them see the trades
 #   propose_order  draft an order for a person to confirm
 #   manage_settings  see and change who has which role; change reference prices and exchange rates
 #   draft_only     a restriction, not a right: whoever has it can only read and draft, whatever else they
@@ -49,14 +50,14 @@ STATIC_ROLES: Dict[str, Set[str]] = {
     "Trading Manager": {"view_data", "execute_trade", "place_order", "correct_trade", "approve_trade"},
     "Ops": {"view_data", "view_logs"},
     "Ops Manager": {"view_data", "view_logs", "manage_ops"},
-    "Middle Office": {"view_data", "settle_trade"},
-    "Middle Office Manager": {"view_data", "settle_trade", "approve_settlement"},
+    "Middle Office": {"view_data", "settle_trade", "resend_trade"},
+    "Middle Office Manager": {"view_data", "settle_trade", "approve_settlement", "resend_trade"},
     "FinCon": {"view_data", "view_financials"},
     "FinCon Manager": {"view_data", "view_financials", "approve_financials"},
     "Sales": {"view_data", "place_order", "access_sales_data"},
     "Sales Manager": {"view_data", "place_order", "access_sales_data", "approve_sales"},
-    "Production Support": {"view_system_status"},
-    "Production Support Manager": {"view_system_status", "manage_support"},
+    "Production Support": {"view_system_status", "resend_trade"},
+    "Production Support Manager": {"view_system_status", "manage_support", "resend_trade"},
     "Dev": {"view_dev_logs"},
     "Dev Manager": {"view_dev_logs", "manage_dev"},
     # Approvers of credit overrides, one approval each; see hgraph_oms.pre_trade.OVERRIDE_ACTIONS

@@ -9,7 +9,7 @@ HTTP requests into those messages and the engine's refusals into HTTP errors.
 import logging
 import os
 import re
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from typing import Iterable
 
@@ -24,7 +24,9 @@ from hgraph_api.schemas.orders import (
     NLPParseRequest,
     NLPParseResponse,
     OrderResponse,
+    ResendTradeRequest,
     TradeBookingResponse,
+    TradeResendResponse,
     UpdateOrderRequest,
 )
 
@@ -506,6 +508,35 @@ def cancel_trade(trade_id: str, request_body: CancelTradeRequest, request: Reque
         order_id=trade.order_id, user_id=_user_id(request), fill_id=trade.fill_id, reason=request_body.reason
     )
     return _change_trade(request, trade_id, message)
+
+
+@trades_router.post("/{trade_id}/resend", response_model=list[TradeResendResponse])
+def resend_trade(trade_id: str, request_body: ResendTradeRequest, request: Request) -> list[TradeResendResponse]:
+    """Send a trade the ETRM refused to it again, once what was wrong there has been put right.
+
+    It goes with the same trade ID and version, in the customer's names as they are now.  A trade the ETRM has booked, or
+    has not answered for, is not sent.  The answer lists the versions that will be sent.
+    """
+    _trade_history(request, trade_id)
+    if not request.app.state.trade_resend_allowed:
+        raise HTTPException(status_code=409, detail="Refused trades are processed again in the ETRM here, not resent")
+    if (publisher := getattr(request.app.state, "trade_publisher", None)) is None:
+        raise HTTPException(status_code=409, detail="Trades are not being sent anywhere")
+    if not request_body.reason.strip():
+        raise HTTPException(status_code=422, detail="A reason is required")
+    try:
+        resends = get_trade_booker(request.app).resend(trade_id, user_id=_user_id(request), reason=request_body.reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=f"{trade_id} cannot be sent again: {exc}")
+    publisher.notify()
+    return [TradeResendResponse(**asdict(resend)) for resend in resends]
+
+
+@trades_router.get("/{trade_id}/resends", response_model=list[TradeResendResponse])
+def list_trade_resends(trade_id: str, request: Request) -> list[TradeResendResponse]:
+    """List every time a refused version of this trade was sent again, by whom and why, oldest first."""
+    _trade_history(request, trade_id)
+    return [TradeResendResponse(**asdict(resend)) for resend in get_trade_booker(request.app).resends(trade_id)]
 
 
 def _require_change_allowed(versions: list[TradeBooking], allowed: bool, change: str) -> None:

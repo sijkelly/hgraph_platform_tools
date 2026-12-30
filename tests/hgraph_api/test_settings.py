@@ -54,6 +54,7 @@ def test_the_rules_in_force(make_client, monkeypatch):
         "self_fill_allowed": False,
         "trade_correct_allowed": True,
         "trade_cancel_allowed": True,
+        "trade_resend_allowed": False,
         "entitlements_enforced": True,
         "ai_reading": False,
     }

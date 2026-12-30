@@ -124,6 +124,8 @@ def create_app() -> FastAPI:
     # Whether a trade the ETRM may have can be changed from here, or only in the ETRM itself
     app.state.trade_correct_allowed = switch("TRADE_CORRECT_ALLOWED", default=True)
     app.state.trade_cancel_allowed = switch("TRADE_CANCEL_ALLOWED", default=True)
+    # Only safe once the ETRM side is known to ignore a request it has already booked
+    app.state.trade_resend_allowed = switch("TRADE_RESEND_ALLOWED", default=False)
 
     # How orders are valued for the credit check; a setting that makes no sense stops the start
     app.state.credit_rules = credit_rules_from_settings()
