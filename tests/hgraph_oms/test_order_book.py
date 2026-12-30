@@ -1,8 +1,10 @@
 """Tests for the order book graph node, run in simulation with ``eval_node``."""
 
+import random
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
+import pytest
 from hgraph import TS, TSB, TSD, graph
 from hgraph.test import eval_node
 
@@ -10,7 +12,9 @@ from hgraph_oms.exposure import CreditRules
 from hgraph_oms.model import (
     AcceptOrder,
     AmendOrder,
+    CancelFill,
     CancelOrder,
+    CorrectFill,
     CreditPosition,
     ExtensionTerms,
     FillOrder,
@@ -21,7 +25,7 @@ from hgraph_oms.model import (
     OrderStatus,
     RequestCreditExtension,
 )
-from hgraph_oms.order_book import OrderBookOutput, order_book, process_messages
+from hgraph_oms.order_book import OrderBookOutput, OrdersByCounterparty, order_book, process_messages
 
 
 @graph
@@ -286,3 +290,98 @@ def test_a_more_negative_price_is_credit_checked_not_taken_for_a_reduction():
     _, (entered, enlarged, reduced) = process_messages({}, messages, credit, {}, at=datetime.now(timezone.utc))
     assert entered.accepted and reduced.accepted
     assert "would breach credit limit" in enlarged.reason
+
+
+def test_only_orders_that_can_take_credit_are_kept_for_the_credit_check():
+    orders: dict[str, OrderSnapshot] = {}
+    kept = OrdersByCounterparty()
+
+    def send(*messages):
+        _, responses = process_messages(
+            orders, messages, _AMPLE[0], {}, at=datetime.now(timezone.utc), by_counterparty=kept
+        )
+        assert [r.reason for r in responses] == [""] * len(messages)
+        return [o.order_id for o in kept.of("ACME")]
+
+    accepted = [AcceptOrder(order_id=o) for o in ("O1", "O2")]
+    assert send(_new("O1"), _new("O2"), *accepted) == ["O1", "O2"]
+    assert send(CancelOrder(order_id="O1")) == ["O2"]
+    # A filled order takes credit until the fill is reported, and reopens if the fill is cancelled
+    assert send(FillOrder(order_id="O2", fill_id="F1", quantity=100.0, price=10.0)) == ["O2"]
+    assert send(CancelFill(order_id="O2", fill_id="F1", reason="Wrong order")) == ["O2"]
+    assert orders["O2"].is_open and list(kept.of("OTHER")) == []
+
+
+def _random_messages(rng: random.Random, count: int) -> list[OrderMessage]:
+    """New orders, and changes to the last few of them, so that most changes find an order to act on."""
+    messages: list[OrderMessage] = []
+    entered: list[str] = []
+    for number in range(count):
+        quantity = float(rng.randrange(1, 100))
+        if not entered or rng.random() < 0.2:
+            entered.append(f"O{number}")
+            counterparty = rng.choice(["ACME"] * 4 + ["BETA"] * 4 + ["NONE"])
+            messages.append(_new(entered[-1], quantity=quantity, counterparty=counterparty))
+            continue
+        order_id = rng.choice(entered[-4:])
+        fill_id = f"F{rng.randrange(2)}"
+        messages.append(
+            rng.choice(
+                [
+                    AcceptOrder(order_id=order_id),
+                    AcceptOrder(order_id=order_id),
+                    FillOrder(order_id=order_id, user_id="desk", fill_id=fill_id, quantity=quantity / 4, price=10.0),
+                    FillOrder(order_id=order_id, user_id="desk", fill_id=fill_id, quantity=quantity / 4, price=10.0),
+                    AmendOrder(order_id=order_id, user_id="trader1", quantity=quantity),
+                    CancelOrder(order_id=order_id),
+                    RequestCreditExtension(order_id=order_id, user_id="trader1", reason="Needed"),
+                    CorrectFill(
+                        order_id=order_id, user_id="desk", fill_id=fill_id, quantity=quantity / 4, reason="Typo"
+                    ),
+                    CancelFill(order_id=order_id, user_id="desk", fill_id=fill_id, reason="Wrong order"),
+                ]
+            )
+        )
+    return messages
+
+
+@pytest.mark.parametrize("extensions", [False, True])
+@pytest.mark.parametrize("seed", range(5))
+def test_keeping_orders_by_counterparty_changes_no_decision(seed, extensions):
+    """Compared with a credit check that is given every order, as it was before they were kept apart."""
+    rng = random.Random(seed)
+    rules = CreditRules(limit_extensions=extensions)
+    start = datetime(2027, 1, 4, tzinfo=timezone.utc)
+    messages = _random_messages(rng, 900)
+    batches = [tuple(messages[i : i + 3]) for i in range(0, len(messages), 3)]
+    reported = [start + timedelta(minutes=rng.randrange(len(batches))) if rng.random() < 0.5 else None for _ in batches]
+
+    def run(kept, orders):
+        responses = []
+        for i, batch in enumerate(batches):
+            credit = {
+                name: CreditPosition(counterparty=name, limit_amount=limit, utilized_as_of=reported[i])
+                for name, limit in (("ACME", 20_000.0), ("BETA", 10_000.0), ("NONE", None))
+            }
+            at = start + timedelta(minutes=i)
+            responses += process_messages(orders, batch, credit, {}, at=at, rules=rules, by_counterparty=kept)[1]
+        return orders, responses
+
+    class EveryOrder(OrdersByCounterparty):
+        """Reads the order book itself, so that it is right even if nothing tells it of a change."""
+
+        def __init__(self, orders):
+            super().__init__()
+            self.all = orders
+
+        def of(self, counterparty):
+            return self.all.values()
+
+    orders, responses = run(OrdersByCounterparty(), {})
+    every_order: dict[str, OrderSnapshot] = {}
+    assert (orders, responses) == run(EveryOrder(every_order), every_order)
+    # The messages must reach the cases that matter for the comparison to mean anything
+    reasons = [r.reason for r in responses]
+    assert any("credit limit" in reason.lower() for reason in reasons)
+    for kind in (FillOrder, CancelFill, CorrectFill, CancelOrder, AmendOrder):
+        assert any(isinstance(r.message, kind) and r.accepted for r in responses), kind.__name__

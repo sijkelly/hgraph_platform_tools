@@ -13,7 +13,7 @@ the credit system reports a utilisation that includes the fill.
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from typing import Mapping
+from typing import Iterable, Mapping
 
 from hgraph import STATE, TS, TSB, TSD, TimeSeriesSchema, compute_node
 
@@ -50,7 +50,34 @@ from hgraph_oms.pre_trade import (
 )
 from hgraph_oms.state_machine import amended_details, apply_message
 
-__all__ = ("OrderBookOutput", "process_messages", "order_book")
+__all__ = ("OrderBookOutput", "OrdersByCounterparty", "process_messages", "order_book")
+
+
+class OrdersByCounterparty:
+    """The orders that can take credit, by counterparty.
+
+    A credit check then looks only at the orders of one counterparty, not at every order ever entered.
+    An order that closed without a fill takes no credit and can never reopen, so it is left out.  One
+    with a fill stays: its fills count until the credit system reports them, and cancelling a fill can
+    open the order again.
+    """
+
+    def __init__(self, orders: Iterable[OrderSnapshot] = ()):
+        self._orders: dict[str, dict[str, OrderSnapshot]] = {}
+        for order in orders:
+            self.update(order)
+
+    def update(self, order: OrderSnapshot) -> None:
+        """Record an order as it now stands. An order's counterparty never changes."""
+        counterparty = order.details.counterparty
+        if order.is_open or order.fills:
+            self._orders.setdefault(counterparty, {})[order.order_id] = order
+        elif counterparty in self._orders:
+            self._orders[counterparty].pop(order.order_id, None)
+
+    def of(self, counterparty: str) -> Iterable[OrderSnapshot]:
+        """Return the counterparty's orders, in the order they were entered."""
+        return self._orders.get(counterparty, {}).values()
 
 
 def _reduces(current: OrderSnapshot, details: OrderDetails) -> bool:
@@ -76,7 +103,7 @@ def _is_held(order: OrderSnapshot) -> bool:
 def _credit_checked(
     message: OrderMessage,
     current: OrderSnapshot | None,
-    orders: Mapping[str, OrderSnapshot],
+    orders: OrdersByCounterparty,
     credit: Mapping[str, CreditPosition],
     rules: CreditRules,
     at: datetime,
@@ -112,7 +139,7 @@ def _credit_checked(
         return message, ""
 
     position = credit.get(order.details.counterparty)
-    others = [o for o in orders.values() if o.order_id != order.order_id]
+    others = [o for o in orders.of(order.details.counterparty) if o.order_id != order.order_id]
     # A held order takes no credit: it is checked again before it can be accepted
     failure = check_credit(order, (o for o in others if not _is_held(o)), position, rules, at=at)
     no_limit = position is not None and position.limit_amount is None and bool(failure)
@@ -176,6 +203,7 @@ def process_messages(
     enforce_entitlements: bool = False,
     allow_self_fill: bool = False,
     rules: CreditRules = CreditRules(),
+    by_counterparty: OrdersByCounterparty | None = None,
 ) -> tuple[dict[str, OrderSnapshot], tuple[OrderResponse, ...]]:
     """Check and apply a batch of messages in order.
 
@@ -188,8 +216,12 @@ def process_messages(
     :param enforce_entitlements: Whether every message needs its user to hold the matching action.
     :param allow_self_fill: Whether whoever entered or amended an order may also fill it.
     :param rules: How orders are valued for the credit check.
+    :param by_counterparty: The same orders by counterparty.  Updated in place.  Left out, it is built from
+        ``orders``, which takes longer the more orders there are.
     :returns: ``(changed, responses)`` — the orders that changed, and one response per message.
     """
+    if by_counterparty is None:
+        by_counterparty = OrdersByCounterparty(orders.values())
     changed: dict[str, OrderSnapshot] = {}
     responses: list[OrderResponse] = []
 
@@ -212,11 +244,12 @@ def process_messages(
         if not failure and isinstance(message, (CorrectFill, CancelFill)):
             failure = check_fill_change(message, current, allow_self_fill=allow_self_fill)
         if not failure:
-            message, failure = _credit_checked(message, current, orders, credit, rules, at)
+            message, failure = _credit_checked(message, current, by_counterparty, credit, rules, at)
 
         updated, reason = apply_message(current, message, check_failure=failure, at=at)
         if updated is not None and updated is not current:
             orders[updated.order_id] = updated
+            by_counterparty.update(updated)
             changed[updated.order_id] = updated
         responses.append(
             OrderResponse(message=message, accepted=not reason, reason=reason, snapshot=updated, processed_at=at)
@@ -228,6 +261,7 @@ def process_messages(
 @dataclass
 class _OrderBookState:
     orders: dict[str, OrderSnapshot] = field(default_factory=dict)
+    by_counterparty: OrdersByCounterparty = field(default_factory=OrdersByCounterparty)
     seeded: bool = False
 
 
@@ -275,6 +309,7 @@ def order_book(
     if not _state.seeded:
         _state.seeded = True
         _state.orders.update({o.order_id: o for o in initial_orders})
+        _state.by_counterparty = OrdersByCounterparty(_state.orders.values())
 
     credit_now = dict(credit.value) if credit.valid else {}
     held = dict(permissions.value) if permissions.valid else {}
@@ -290,5 +325,6 @@ def order_book(
         enforce_entitlements=enforce_entitlements,
         allow_self_fill=allow_self_fill,
         rules=rules_now,
+        by_counterparty=_state.by_counterparty,
     )
     return {"orders": changed, "responses": responses}
