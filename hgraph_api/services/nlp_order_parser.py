@@ -167,7 +167,7 @@ def review_parsed_order(parsed: dict[str, Any], products: Iterable[ProductSpec] 
     warnings = []
     product = None
     for name in ("instrument", "side", "quantity"):
-        if not value(name):
+        if not value(name) and not (name == "quantity" and parsed.get("months")):
             warnings.append(f"No {name} was found in the text")
 
     if value("instrument"):
@@ -178,8 +178,12 @@ def review_parsed_order(parsed: dict[str, Any], products: Iterable[ProductSpec] 
         else:
             if product.is_index_priced and value("price"):
                 warnings.append(f"The price is read as a differential to the index for {product.name}")
-            if product.is_option:
-                warnings.append("The call or put and the strike of an option are not read yet; enter it by hand")
+            if product.is_option and not (value("option_type") and value("strike")):
+                warnings.append(
+                    "An option needs a call or put and a strike, and they were not found; enter them by hand"
+                )
+            elif value("option_type") and not product.is_option:
+                warnings.append(f"{product.described}, so it cannot be a {value('option_type')}")
             try:
                 priced_quantity(1.0, value("unit"), "2027", product)  # any period: it is checked below
             except ValueError as exc:
@@ -207,7 +211,8 @@ def review_parsed_order(parsed: dict[str, Any], products: Iterable[ProductSpec] 
         warnings.append("No delivery period was found; one is needed to book the trade")
     if not value("counterparty"):
         warnings.append("No counterparty was found; one is needed for the credit check and to book the trade")
-    if value("order_type") == "Limit" and not value("price"):
+    by_month = any(month["price"] for month in parsed.get("months", ()))
+    if value("order_type") == "Limit" and not value("price") and not by_month:
         warnings.append("A Limit order needs a price")
     return warnings
 
@@ -280,7 +285,7 @@ def read_order(
     products, counterparties = tuple(products), tuple(counterparties)
     reading = read_with_rules(text, context, counterparties=counterparties, products=products, today=today)
     doubts = list(reading.doubts)
-    if doubts and os.getenv("AI_PROVIDER", "").strip():
+    if doubts and not reading.beyond_model and os.getenv("AI_PROVIDER", "").strip():
         try:
             return parse_order_text(
                 text, context=context, counterparties=counterparties, products=products, today=today
@@ -290,6 +295,8 @@ def read_order(
             doubts.append(f"Read without AI: {exc}")
 
     parsed: dict[str, Any] = dict(reading.fields)
+    if reading.months:
+        parsed["months"] = reading.months
     if reading.notes:
         parsed["notes"] = "; ".join(reading.notes)
     parsed["warnings"] = doubts + review_parsed_order(parsed, products)

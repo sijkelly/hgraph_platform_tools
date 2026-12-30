@@ -150,7 +150,9 @@ already seen.
   submitting or its trades booking.
 - **Rules first** — `hgraph_api/services/order_rules.py` reads ordinary trader shorthand ("buy 50k HH Feb 27 @ 3.42
   from ACME", `NGG27`) without AI. It must account for every word: anything it does not recognise is a doubt, and
-  only a message with doubts goes to a model. With no model, the doubts are shown as warnings instead. Product
+  only a message with doubts goes to a model. `order_products.py` reads options ("10 lots LNG27 4.00 calls @ 0.12"),
+  strips that vary by month ("WTI Q1 27: Jan 10k @ 72, Feb 15k @ 71, Mar 25k @ 70") and physical deals ("HH physical
+  at Henry Hub, index + 0.05"). Models are not asked about strikes or months yet, so those doubts go to a person. With no model, the doubts are shown as warnings instead. Product
   nicknames and futures roots are `aliases` and `tickers` on each product in the [product list](#products).
 - **Any model, or none** — `AI_PROVIDER`, `AI_MODEL`, `AI_BASE_URL` and `AI_API_KEY` choose the model: ChatGPT,
   Gemini, Claude, or an open-source model on your own server (see `.env.example`). With no provider set, no AI

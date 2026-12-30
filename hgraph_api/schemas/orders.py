@@ -38,7 +38,8 @@ class NLPParseResponse(BaseModel):
     """Response from NLP order parsing — structured fields extracted from free text.
 
     ``warnings`` lists what a reviewer must fix or accept before the order would submit and book,
-    such as an instrument that is not in the product reference data.
+    such as an instrument that is not in the product reference data.  ``months`` is there for a strip that varies
+    by month, as an order takes it; ``quantity`` is then left out, and ``price`` if each month has its own.
     """
 
     instrument: Optional[OrderField] = None
@@ -51,6 +52,9 @@ class NLPParseResponse(BaseModel):
     order_type: Optional[OrderField] = None
     portfolio: Optional[OrderField] = None
     book: Optional[OrderField] = None
+    option_type: Optional[OrderField] = None
+    strike: Optional[OrderField] = None
+    months: list["StripMonthField"] = []
     notes: Optional[str] = None
     warnings: list[str] = []
     raw_text: str

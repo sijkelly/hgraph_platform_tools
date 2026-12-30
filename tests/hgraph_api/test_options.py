@@ -130,3 +130,21 @@ def test_an_option_can_be_priced_and_ordered_at_its_premium(client):
     client.post(f"{quoted}/quote", json={"price": "0.26", "valid_minutes": 5}, headers=trader)
     order = client.post(f"{quoted}/order", json={"price": "0.26"}).json()
     assert (order["option_type"], order["strike"], order["price"]) == ("Call", "4", "0.26")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "buy 5 lots HH Feb 2090 4.00 calls @ 0.25",
+        "buy WTI Q1 2090: Jan 0.5k @ 72, Feb 1k @ 71, Mar 1.5k @ 70",
+    ],
+)
+def test_a_typed_order_can_be_sent_as_it_was_read(client, text):
+    read = client.post("/api/v1/orders/parse-nlp", json={"text": f"{text} from ACME"}).json()
+    assert read["warnings"] == []
+    fields = {name: field["value"] for name, field in read.items() if isinstance(field, dict)}
+    order = {**fields, "months": read["months"], "portfolio": "GAS", "book": "B1"}
+    r = client.post("/api/v1/orders", json=order)
+    assert r.status_code in (200, 201), r.text
+    assert (r.json()["strike"] or None) == ("4" if "calls" in text else None)
+    assert len(r.json()["months"]) == (0 if "calls" in text else 3)
