@@ -37,7 +37,6 @@ permissions:
   contents: write
   pull-requests: write
   issues: write
-  actions: write # Starts ci.yml on the upgrade PR
 
 jobs:
   newest-release:
@@ -110,8 +109,10 @@ jobs:
             echo "pr=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # GitHub holds CI on a PR opened with the workflow token until a person approves it.
+      # Starting ci.yml from here instead would not help: runs started by workflow_dispatch
+      # do not count towards the checks that main requires.
       - name: Open or update upgrade PR
-        id: pr
         if: steps.due.outputs.pr == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
@@ -127,12 +128,9 @@ jobs:
             Weekly upgrade of hgraph and hgraph-web from ${{ steps.check.outputs.locked }} to ${{ steps.check.outputs.newest }}.
 
             The platform tests (SQLite and PostgreSQL), the type check and hg_oap's own tests all passed on it in
-            [this run](${{ env.RUN_URL }}). CI, including the Docker image, was started separately on this branch.
+            [this run](${{ env.RUN_URL }}).
 
-      # GitHub does not start ci.yml for a PR opened with the workflow token
-      - name: Run CI on the upgrade PR
-        if: contains(fromJSON('["created", "updated"]'), steps.pr.outputs.pull-request-operation)
-        run: gh workflow run ci.yml --ref automation/upstream-upgrade
+            **To merge:** press **Approve workflows to run** below, wait for `checks` and `image` to pass, then merge.
 
       - name: Open or update issue
         id: issue

@@ -79,7 +79,7 @@ uv run pytest tests/ -q
 | Workflow | When | What |
 |----------|------|------|
 | ``ci.yml`` | push to ``main``, every PR | Black, mypy, pytest (SQLite and PostgreSQL); builds and smoke-tests the image |
-| ``upstream-check.yml`` | daily 06:17 UTC, manual | Runs the platform tests, mypy and hg_oap's tests on the newest hgraph the pin allows, new or not. Red → issue labelled ``upstream-break`` naming the release that broke them. Green on a Monday → PR ``automation/upstream-upgrade``. Also tests the newest release outside the pin and reports it as an issue labelled ``upstream-outside-pin`` |
+| ``upstream-check.yml`` | daily 06:17 UTC, manual | Runs the platform tests, mypy and hg_oap's tests on the newest hgraph the pin allows, new or not. Red → issue labelled ``upstream-break`` naming the release that broke them. Green on a Monday → PR ``automation/upstream-upgrade``, whose CI starts once a person presses "Approve workflows to run". Also tests the newest release outside the pin and reports it as an issue labelled ``upstream-outside-pin`` |
 | ``hg-oap-fork-check.yml`` | daily 06:47 UTC, manual | Rebases ``platform-tools-extensions`` onto ``hhenson/hg_oap`` main (never pushes) and runs both test suites on the hgraph version in ``uv.lock``. Conflict or red → issue labelled ``hg-oap-fork``. New upstream commits that pass → issue labelled ``hg-oap-fork-ready``, Mondays only |
 
 Each problem is reported once: its issue is then updated silently until the problem changes, and closed when it is
