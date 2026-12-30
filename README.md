@@ -102,7 +102,8 @@ refused with the reason, and recorded as `Rejected`.
 **Seeing it beforehand** — `GET /api/v1/credit/check` takes the fields of an order as query parameters and
 `GET /api/v1/credit/orders/{id}` an order already entered. Both give what the order is worth, what is already
 used, the limit and what would be left, from the same sums as the check, and `problem` if it would be refused.
-They record nothing and reserve nothing.
+They record nothing and reserve nothing. For a strip that varies, give the check
+`months=2027-01:10000` for each month, or `2027-01:10000:72` if the months have their own prices.
 
 **Credit overrides** are off by default. To switch them on, set `CREDIT_OVERRIDE_APPROVALS` to the approvals
 an override needs, normally `compliance,credit,senior_management`, and `CREDIT_SYSTEM_KAFKA_TOPIC` to where
@@ -165,8 +166,10 @@ already seen.
   confirm it.
 - **Price requests** — Sales asks the desk for a price with `POST /api/v1/price-requests`. A trader answers with a
   price and how many minutes it stands (`/{id}/quote`), and can change it or decline. Sales can ask again
-  (`/{id}/ask-again`) or place the order at that price (`/{id}/order`), which goes through the normal credit check. A quote that has expired, changed or
-  been used is refused, nobody can quote their own request, and an AI agent can only read them.
+  (`/{id}/ask-again`) or place the order at that price (`/{id}/order`), which goes through the normal credit
+  check. A quote that has expired, changed or been used is refused, nobody can quote their own request, and an AI
+  agent can only read them. The quote for an option is its premium; a strip with a volume for each month gets one
+  price for them all.
 - **MCP server** — `hgraph-tools mcp --api-url http://localhost:8000 --user-id ai-agent` gives an AI agent
   tools to read orders, trades, counterparties, credit and products and to draft proposals. There is no tool
   that submits, amends, fills or cancels an order. The agent's user needs the `AI Agent` role

@@ -2,22 +2,30 @@
 
 from pydantic import BaseModel, Field
 
+from hgraph_api.schemas.orders import StripMonthField
 from hgraph_oms.price_requests import MAX_VALID_MINUTES
 
 __all__ = ("AskPriceRequest", "QuotePriceRequest", "OrderAtQuoteRequest", "ClosePriceRequest", "PriceRequestResponse")
 
 
 class PricedTerms(BaseModel):
-    """What is to be priced: an order without its price."""
+    """What is to be priced: an order without its price.
+
+    A strip can have a volume for each month, and is then priced with one price for them all.  It is asked for
+    without a ``quantity``, which is worked out as it is for an order.
+    """
 
     instrument: str
     side: str
-    quantity: str
+    quantity: str = ""
     unit: str = ""
     counterparty: str = ""
     delivery_period: str = ""
     portfolio: str = ""
     book: str = ""
+    option_type: str = ""
+    strike: str = ""
+    months: list[StripMonthField] = []
 
 
 class AskPriceRequest(PricedTerms):

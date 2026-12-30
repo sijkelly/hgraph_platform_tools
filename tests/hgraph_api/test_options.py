@@ -118,6 +118,20 @@ def test_the_screens_are_told_which_products_are_options(client):
     assert (products["WTI Crude Oil"]["kind"], products["WTI Crude Oil"]["exercise_style"]) == ("swap", "")
 
 
+def test_an_option_can_be_priced_and_ordered_at_its_premium(client):
+    url = "/api/v1/price-requests"
+    terms = {name: value for name, value in ORDER.items() if name not in ("price", "order_type")}
+    assert client.post(url, json={**terms, "strike": ""}).status_code == 400
+    asked = client.post(url, json=terms).json()
+    assert (asked["terms"]["option_type"], asked["terms"]["strike"]) == ("Call", "4")
+    quoted, trader = f"{url}/{asked['request_id']}", {"X-User-Id": "trader1"}
+    free = client.post(f"{quoted}/quote", json={"price": "0", "valid_minutes": 5}, headers=trader)
+    assert free.status_code == 400 and "premium" in free.json()["detail"]
+    client.post(f"{quoted}/quote", json={"price": "0.26", "valid_minutes": 5}, headers=trader)
+    order = client.post(f"{quoted}/order", json={"price": "0.26"}).json()
+    assert (order["option_type"], order["strike"], order["price"]) == ("Call", "4", "0.26")
+
+
 @pytest.mark.parametrize(
     "text",
     [

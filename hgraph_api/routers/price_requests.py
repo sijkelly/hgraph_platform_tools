@@ -6,6 +6,7 @@ same checks as any other order.
 
 import logging
 from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -19,7 +20,7 @@ from hgraph_api.schemas.price_requests import (
     PricedTerms,
     QuotePriceRequest,
 )
-from hgraph_api.services.order_engine import new_order_id, order_db_target
+from hgraph_api.services.order_engine import format_number, new_order_id, order_db_target
 from hgraph_oms.price_requests import (
     ASKED,
     DECLINED,
@@ -75,6 +76,11 @@ def _response(found: PriceRequest) -> PriceRequestResponse:
     )
 
 
+def _as_order(terms: dict[str, Any], **price: str) -> CreateOrderRequest:
+    """The order these terms would make. A strip's quantity follows from its months, so an order leaves it out."""
+    return CreateOrderRequest(**{**terms, **price, "quantity": "" if terms.get("months") else terms["quantity"]})
+
+
 def _existing(store: PriceRequestStore, request_id: str) -> PriceRequest:
     found = store.get(request_id)
     if found is None:
@@ -99,11 +105,16 @@ def _changed(store: PriceRequestStore, request_id: str, changed: PriceRequest | 
 @router.post("", response_model=PriceRequestResponse, status_code=201)
 def ask_for_price(request_body: AskPriceRequest, request: Request) -> PriceRequestResponse:
     """Ask the desk for a price. Terms that could never become an order are refused with 400."""
+    if any(month.price for month in request_body.months):
+        raise HTTPException(status_code=400, detail="Leave out the price of each month: the trader gives one price")
+    if request_body.months and request_body.quantity.strip():
+        raise HTTPException(status_code=400, detail="Give the quantity by month or for the whole order, not both")
     fields = request_body.model_dump(include=set(PricedTerms.model_fields))
-    details = order_details_from_request(CreateOrderRequest(**fields, order_type="Market"), request)
-    found = _store(request).ask(
-        {**fields, "instrument": details.instrument}, asked_by=_user_id(request), note=request_body.note
-    )
+    details = order_details_from_request(_as_order(fields, order_type="Market"), request)
+    fields |= {"instrument": details.instrument}
+    if details.months:
+        fields["quantity"] = format_number(details.quantity)
+    found = _store(request).ask(fields, asked_by=_user_id(request), note=request_body.note)
     logger.info("Price request %s made by %s", found.request_id, found.asked_by)
     return _response(found)
 
@@ -128,7 +139,7 @@ def quote_price(request_id: str, request_body: QuotePriceRequest, request: Reque
     if _user_id(request) == found.asked_by:
         raise HTTPException(status_code=403, detail="A price must be given by someone other than whoever asked for it")
     price = request_body.price.strip()
-    order_details_from_request(CreateOrderRequest(**found.fields, price=price), request)  # refuse an unusable price
+    order_details_from_request(_as_order(found.fields, price=price), request)  # refuse an unusable price
     quoted = store.quote(request_id, price=price, valid_minutes=request_body.valid_minutes, quoted_by=_user_id(request))
     return _changed(store, request_id, quoted)
 
@@ -150,7 +161,7 @@ def order_at_quote(request_id: str, request_body: OrderAtQuoteRequest, request: 
     if user_id == found.quoted_by:
         raise HTTPException(status_code=403, detail="The order must be placed by someone other than who quoted it")
 
-    details = order_details_from_request(CreateOrderRequest(**found.fields, price=price), request)
+    details = order_details_from_request(_as_order(found.fields, price=price), request)
     order_id = new_order_id()
     # Use up the quote first, so that two people ordering at once cannot both submit
     if store.order(request_id, price=price, order_id=order_id, ordered_by=user_id) is None:
