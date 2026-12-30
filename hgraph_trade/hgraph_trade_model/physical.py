@@ -28,6 +28,7 @@ from hgraph_trade.hgraph_trade_mapping.fpml_mappings import (
     get_instrument_mapping,
     map_hgraph_to_fpml,
 )
+from hgraph_trade.hgraph_trade_model.swap import build_settlement_periods
 
 __all__ = (
     "PHYSICAL_SUB_INSTRUMENTS",
@@ -91,6 +92,13 @@ def create_commodity_physical(trade_data: Dict[str, Any]) -> list:
     else:
         if value_date:
             top_level["valueDate"] = value_date
+
+    # What only some deliveries have: the index they go by, a quantity or price that varies by month, or peak hours
+    for name in ("commodityReference", "deliveryMonths", "pricing"):
+        if fpml_data.get(name):
+            top_level[name] = fpml_data[name]
+    if settlement_periods := build_settlement_periods(fpml_data):
+        top_level["settlementPeriods"] = settlement_periods
 
     # Build the physical leg
     physical_leg = _build_physical_leg(fpml_data, sub_instrument_type)
@@ -198,8 +206,6 @@ def _build_delivery_conditions(fpml_data: Dict[str, Any], sub_instrument_type: s
         conditions["deliveryLocation"] = fpml_data.get("deliveryLocation", "")
         if fpml_data.get("pipeline"):
             conditions["pipeline"] = fpml_data.get("pipeline", "")
-        if fpml_data.get("deliveryTerms"):
-            conditions["deliveryTerms"] = fpml_data.get("deliveryTerms", "")
 
     elif sub_instrument_type == "electricityPhysical":
         conditions["deliveryPoint"] = fpml_data.get("deliveryPoint", "")
@@ -222,6 +228,9 @@ def _build_delivery_conditions(fpml_data: Dict[str, Any], sub_instrument_type: s
             conditions["bullionType"] = fpml_data.get("bullionType", "")
         if fpml_data.get("fineness"):
             conditions["fineness"] = fpml_data.get("fineness", "")
+
+    if fpml_data.get("deliveryTerms"):
+        conditions["deliveryTerms"] = fpml_data["deliveryTerms"]
 
     return conditions
 
