@@ -20,6 +20,15 @@ docker compose run --rm api hgraph-tools replay
 It exits with an error if any decision differs. A difference is not always a fault: a change made on purpose, even to
 the wording of a refusal, shows up as well. Read each one before deciding.
 
+## Where the time goes
+
+`hgraph-tools replay --timings` also shows how often each part of the engine ran and how long it took, slowest first.
+Use it when the engine seems slow, or to compare two versions on the same orders. It measures the engine only, not the
+database or the API. `recorded` and `collect` belong to the replay itself.
+
+hgraph has a browser tool for this too, its Inspector. We don't use it on a deployment: it needs more software, and
+shows the engine's data to anyone who can reach the server, with no sign-in.
+
 ## What it relies on
 
 The engine records what each decision was checked against, in the table `engine_inputs` beside the order log: credit

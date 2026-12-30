@@ -26,6 +26,7 @@ from hgraph import (
     sink_node,
     stop_engine,
 )
+from hgraph.debug import GraphDiagnosticEntityKind, GraphDiagnostics
 
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.model import (
@@ -41,7 +42,7 @@ from hgraph_oms.model import (
 from hgraph_oms.order_book import OrderBookOutput, order_book
 from hgraph_oms.trades import TradeTicket, tickets_from_responses
 
-__all__ = ("Ping", "Stop", "Envelope", "build_engine_graph", "replay_through_graph")
+__all__ = ("Ping", "Stop", "Envelope", "NodeWork", "build_engine_graph", "replay_through_graph")
 
 
 @dataclass(frozen=True)
@@ -179,10 +180,21 @@ def build_engine_graph(
     return order_engine_graph
 
 
-def replay_through_graph(batches: Sequence[tuple[datetime, tuple[OmsInput, ...]]], **settings) -> list[OrderResponse]:
+@dataclass
+class NodeWork:
+    """How often a node of the graph ran, and how long that took in all."""
+
+    runs: int = 0
+    seconds: float = 0.0
+
+
+def replay_through_graph(
+    batches: Sequence[tuple[datetime, tuple[OmsInput, ...]]], *, work: dict[str, NodeWork] | None = None, **settings
+) -> list[OrderResponse]:
     """Run recorded inputs through the order book in simulation, at the times they first arrived.
 
     :param batches: What arrived in each engine cycle and when (UTC), oldest first, each time only once.
+    :param work: What each node did is added to this, by the node's name.
     :param settings: As for :func:`~hgraph_oms.order_book.order_book`.
     :returns: The response to every order message, in order.
     """
@@ -208,5 +220,17 @@ def replay_through_graph(batches: Sequence[tuple[datetime, tuple[OmsInput, ...]]
 
     # The end is not itself evaluated
     end = cycles[-1][0] + timedelta(seconds=1)
-    evaluate_graph(replay_graph, GraphConfiguration(start_time=cycles[0][0], end_time=end))
+    diagnostics = GraphDiagnostics()
+    evaluate_graph(
+        replay_graph,
+        GraphConfiguration(
+            start_time=cycles[0][0], end_time=end, life_cycle_observers=() if work is None else (diagnostics,)
+        ),
+    )
+    if work is not None:
+        for entry in diagnostics.snapshot().entries:
+            if entry.kind == GraphDiagnosticEntityKind.NODE:
+                node = work.setdefault(entry.label.rsplit(".", 1)[-1], NodeWork())
+                node.runs += entry.evaluation.count
+                node.seconds += entry.evaluation.total_time.total_seconds()
     return answered

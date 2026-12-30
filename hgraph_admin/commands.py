@@ -64,6 +64,7 @@ def add_admin_parsers(subparsers: argparse._SubParsersAction) -> None:
         "replay", help="Decide every recorded order message again, and say where this version differs"
     )
     _add_db_dir(replaying)
+    replaying.add_argument("--timings", action="store_true", help="Show how long each part of the engine took")
     replaying.set_defaults(func=_run_replay)
 
     backup = subparsers.add_parser("backup", help="Back a deployment up to one file, and restore it")
@@ -251,9 +252,11 @@ def _print_backup(summary) -> None:
 def _run_replay(args: argparse.Namespace) -> int:
     from hgraph_api.services.order_engine import ORDER_EVENTS_DB, order_db_target
     from hgraph_oms.decision_replay import replay_decisions
+    from hgraph_oms.engine_graph import NodeWork
 
+    work: dict[str, NodeWork] | None = {} if args.timings else None
     try:
-        report = replay_decisions(order_db_target(None, _db_dir(args), ORDER_EVENTS_DB))
+        report = replay_decisions(order_db_target(None, _db_dir(args), ORDER_EVENTS_DB), work=work)
     except ValueError as exc:
         return _fail(exc)
     print(f"Decided {report.checked:,} order messages again.")
@@ -261,6 +264,11 @@ def _run_replay(args: argparse.Namespace) -> int:
         print(f"They were first decided on hgraph {', '.join(report.hgraph_versions)}.")
     if report.not_recorded:
         print(f"Left out {report.not_recorded:,} earlier ones: what they were checked against was not recorded yet.")
+    if work:
+        print(f"{'Part of the engine':<20}{'runs':>10}{'total ms':>12}{'ms a run':>12}")
+        for name, node in sorted(work.items(), key=lambda item: -item[1].seconds):
+            each = node.seconds / node.runs if node.runs else 0.0
+            print(f"{name:<20}{node.runs:>10,}{node.seconds * 1000:>12,.1f}{each * 1000:>12,.3f}")
     for difference in report.differences:
         print(f"- {difference}")
     if report.differences:

@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from hgraph_oms.db import SQLITE, Database, get_database
-from hgraph_oms.engine_graph import replay_through_graph
+from hgraph_oms.engine_graph import NodeWork, replay_through_graph
 from hgraph_oms.engine_inputs import EngineStarted, RecordedInput, read_inputs
 from hgraph_oms.event_log import LoggedEvent, read_events, replay
 from hgraph_oms.model import OmsInput, OrderResponse, OrderSnapshot
@@ -67,10 +67,11 @@ def _batches(inputs: list[RecordedInput], events: list[LoggedEvent]) -> list[tup
     return [(at, tuple(cycles[at])) for at in sorted(cycles)]
 
 
-def replay_decisions(db: str | Database) -> ReplayReport:
+def replay_decisions(db: str | Database, *, work: dict[str, NodeWork] | None = None) -> ReplayReport:
     """Decide every recorded message again, with the credit, permissions, rates and settings of the time.
 
     :param db: The database holding the engine's event log.  The engine can be running on it.
+    :param work: What each node of the graph did is added to this, by the node's name.
     :raises ValueError: If there is no record to replay, or it does not fit together.
     """
     database = get_database(db)
@@ -104,6 +105,7 @@ def replay_decisions(db: str | Database) -> ReplayReport:
         versions[settings.hgraph_version] = None
         responses = replay_through_graph(
             _batches(inputs[start + 1 : following], run),
+            work=work,
             enforce_entitlements=settings.enforce_entitlements,
             allow_self_fill=settings.allow_self_fill,
             initial_orders=tuple(orders.values()),

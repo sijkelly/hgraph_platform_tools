@@ -210,10 +210,10 @@ def test_inputs_are_read_back_as_they_were_and_recorded_only_when_they_change(om
     assert found[1].recorded_at == at and found[-1].recorded_at == at + timedelta(minutes=3)
 
 
-def _command(db_dir) -> int:
+def _command(db_dir, *options) -> int:
     parser = argparse.ArgumentParser()
     add_admin_parsers(parser.add_subparsers())
-    args = parser.parse_args(["replay", "--db-dir", str(db_dir)], argparse.Namespace(verbose=False))
+    args = parser.parse_args(["replay", "--db-dir", str(db_dir), *options], argparse.Namespace(verbose=False))
     return args.func(args)
 
 
@@ -232,3 +232,12 @@ def test_command(tmp_path, monkeypatch, capsys):
     captured = capsys.readouterr()
     assert "O1: was accepted; now refused (No)" in captured.out and "1 would be decided differently" in captured.err
     assert (read_events(db), read_inputs(db)) == before
+
+
+def test_timings_show_what_each_part_of_the_engine_did(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    for order_id in ("O1", "O2"):  # each engine run is replayed separately, and counted together
+        _run(str(tmp_path / "order_events.db"), _ROOM, _new(order_id))
+    assert _command(tmp_path, "--timings") == 0
+    runs = {line.split()[0]: line.split()[1] for line in capsys.readouterr().out.splitlines() if "." in line}
+    assert runs["order_book"] == "2"
