@@ -103,7 +103,9 @@ def test_an_option_over_the_counter_uses_the_units_of_a_swap(client):
 
 
 def test_an_option_strip_keeps_its_strike(client):
-    months = [{"month": f"2090-0{i}", "quantity": "1000", "price": premium} for i, premium in ((1, "2"), (2, "3"), (3, "4"))]
+    months = [
+        {"month": f"2090-0{i}", "quantity": "1000", "price": premium} for i, premium in ((1, "2"), (2, "3"), (3, "4"))
+    ]
     changes = {"instrument": OTC.name, "unit": "bbl", "strike": "60", "delivery_period": "Q1 2090"}
     entered = client.post(
         "/api/v1/orders", json={**ORDER, **changes, "months": months, "quantity": "", "price": ""}
