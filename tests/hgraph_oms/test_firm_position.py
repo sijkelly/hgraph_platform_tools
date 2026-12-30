@@ -9,16 +9,19 @@ import pytest
 from hgraph_oms.booking import TradeBooker
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.firm_position import (
+    FirmLimitsStore,
     FirmPositionStore,
     PositionReport,
     ReportedContract,
     contracts_by_name,
+    firm_limits,
     held_elsewhere,
     parse_position_report,
 )
-from hgraph_oms.model import FirmPosition, HeldElsewhere
+from hgraph_oms.model import ContractLimits, FirmLimits, FirmPosition, HeldElsewhere
 from hgraph_oms.order_book import process_messages
-from hgraph_oms.position_limits import ListedPositions
+from hgraph_oms.position_limits import ListedPositions, with_firm_limits
+from hgraph_oms.products import limited_with
 from hgraph_oms.trade_replies import TradeReply
 from hgraph_oms.trades import AMEND, CANCEL
 from tests.hgraph_oms.test_options import LISTED
@@ -197,5 +200,81 @@ def test_the_engine_uses_the_last_position_it_was_given(tmp_path):
             engine.set_firm_position(FirmPosition(as_of=JANUARY, elsewhere=(_elsewhere(lots, "2090-06"),)))
             reason = engine.submit(_new(order_id, "Buy", 1, "June 2090")).reason
             assert ("would be passed" in reason) is refused
+    finally:
+        engine.stop()
+
+
+def _limits(*rows, **changes):
+    return json.dumps({"asOf": "2027-01-04T12:00:00Z", "limits": list(rows), **changes})
+
+
+CONTRACTS = contracts_by_name(RULES.products, None)
+
+
+def test_the_firms_limits_are_read_and_replace_all_the_others():
+    row = {"instrument": "NYMEX NG", "singleMonth": 30, "allMonths": 0}
+    limits, unknown = firm_limits(_limits(row, {"instrument": "ICE B", "allMonths": 9}), CONTRACTS, now=JANUARY)
+    contract = ContractLimits(instrument=NG.name, position_limits=(("single_month", 30.0), ("all_months", 0.0)))
+    assert (limits, unknown) == (FirmLimits(as_of=JANUARY, contracts=(contract,)), ("ICE B",))
+    products = {product.name: product for product in with_firm_limits(RULES.products, limits)}
+    assert products[NG.name] == replace(NG, position_limits=contract.position_limits)  # its own spot month days stay
+    assert limited_with(products[LISTED.name], products.values()) is products[NG.name]
+    dated = {**row, "spotMonthFrom": {"2027-02": "2027-01-20"}}
+    limits, _ = firm_limits(_limits(dated), CONTRACTS, now=JANUARY)
+    assert with_firm_limits([NG], limits)[0].spot_month_from == (("2027-02", "2027-01-20"),)
+    for nothing in (None, FirmLimits(as_of=JANUARY)):
+        assert not any(product.position_limits for product in with_firm_limits(RULES.products, nothing))
+
+
+@pytest.mark.parametrize(
+    "rows,problem",
+    [
+        ([{"allMonths": 5}], "Limit 1: it has no instrument"),
+        ([{"instrument": "NYMEX NG"}], "one or more of spotMonth, singleMonth, allMonths"),
+        ([{"instrument": "NYMEX NG", "allMonths": -1}], "one or more of"),
+        ([{"instrument": "NYMEX NG", "allMonths": "5"}], "allMonths must be a number"),
+        ([{"instrument": "NYMEX NG", "allMonths": 5, "spotMonthFrom": {"2027-02": "soon"}}], "spotMonthFrom"),
+        ([{"instrument": "NYMEX NG", "allMonths": 5, "spotMonthFrom": {"Feb": "2027-01-22"}}], "spotMonthFrom"),
+        ([{"instrument": "NYMEX NG", "allMonths": 5}, {"instrument": "NYMEX QG", "allMonths": 5}], "the same limits"),
+        ([{"instrument": "NYMEX NG", "allMonths": 5}, {"instrument": "NYMEX NG", "allMonths": 6}], "the same limits"),
+    ],
+)
+def test_limits_that_are_not_understood_are_refused_whole(rows, problem):
+    with pytest.raises(ValueError, match=problem):
+        firm_limits(_limits(*rows), CONTRACTS, now=JANUARY)
+
+
+def test_the_latest_limits_are_kept(oms_db):
+    limits = FirmLimits(as_of=JANUARY, contracts=(ContractLimits(instrument="NG", position_limits=(("a", 1.0),)),))
+    FirmLimitsStore(oms_db).save(limits)
+    assert FirmLimitsStore(oms_db).latest() == limits
+    assert FirmPositionStore(oms_db).latest() is None
+
+
+def test_new_limits_count_the_trades_and_the_firms_position_already_known(tmp_path):
+    rules = replace(NEEDED, needs_firm_limits=True, products=(NG, MINI))
+    engine = OrderEngine(str(tmp_path / "orders.db"), credit_rules=rules)
+    engine.start()
+    june = "June 2090"
+
+    def limit(instrument, lots):
+        contract = ContractLimits(instrument=instrument, position_limits=(("all_months", float(lots)),))
+        engine.set_firm_limits(FirmLimits(as_of=JANUARY, contracts=(contract,)))
+
+    try:
+        engine.set_credit(CREDIT["BROKER"])
+        engine.set_firm_position(FirmPosition(as_of=JANUARY, elsewhere=(_elsewhere(4, "2090-06"),)))
+        assert "limits have not arrived" in engine.submit(_new("A", "Buy", 1, june)).reason
+        limit(NG.name, 10)
+        for message in _filled("B", "Buy", 5, june):
+            assert engine.submit(message).reason == ""
+        assert "11 lots long" in engine.submit(_new("C", "Buy", 2, june)).reason
+        limit(NG.name, 9)
+        assert "10 lots long" in engine.submit(_new("D", "Buy", 1, june)).reason
+        assert engine.submit(_new("E", "Sell", 9, june)).reason == ""
+        limit(MINI.name, 39)  # the same 9 lots are 36 of the mini, which now has the limits
+        assert "40 lots long" in engine.submit(_new("F", "Buy", 1, june)).reason
+        engine.set_firm_position(FirmPosition(as_of=JANUARY, elsewhere=()))
+        assert engine.submit(_new("G", "Buy", 4, june)).reason == ""
     finally:
         engine.stop()

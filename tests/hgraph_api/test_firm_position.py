@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from hgraph_api.app import create_app
 from hgraph_api.services.monitoring import Figures, attention
-from hgraph_api.services.trade_delivery import firm_position_topic
+from hgraph_api.services.trade_delivery import firm_limits_topic, firm_position_topic
 from tests.credit_lines import grant_credit
 from tests.hgraph_api.test_futures import LISTED, ORDER
 
@@ -114,6 +114,38 @@ def test_a_trade_counts_once_before_and_after_it_is_in_the_firms_position(start,
         room_for_three_only()
 
 
+def test_the_firms_limits_replace_those_in_the_product_list(start, topics, monkeypatch):
+    monkeypatch.setenv("FIRM_LIMITS_KAFKA_TOPIC", "limits")
+    monkeypatch.setenv("FIRM_POSITION_KAFKA_TOPIC", "")
+    limits = _Topic()
+
+    def in_force(client):
+        return client.get("/api/v1/products").json()[0]["position_limits"]
+
+    def running():
+        client = start()
+        client.app.state.firm_limits_receiver = lambda: limits
+        return client
+
+    with running() as client:
+        assert in_force(client) == {}
+        assert "limits have not arrived" in _order(client, 1).json()["detail"]
+        now = datetime.now(timezone.utc).isoformat()
+        limits.send(asOf=now, limits=[{"instrument": "NYMEX NG", "allMonths": 3}])
+        limits.send(asOf="2026-01-01T00:00:00Z", limits=[])  # older, so passed over
+        limits.send(limits="?")
+        limits.waiting.join()
+        assert in_force(client) == {"all_months": 3}
+        assert "the limit is 3" in _order(client, 4).json()["detail"]
+    with running() as client:  # still known after a restart
+        assert in_force(client) == {"all_months": 3}
+        assert _order(client, 3).status_code == 201
+
+    monkeypatch.setenv("FIRM_LIMITS_KAFKA_TOPIC", "answers")
+    with pytest.raises(RuntimeError, match="a topic of its own"):
+        firm_limits_topic()
+
+
 @pytest.mark.parametrize(
     "changes,problem",
     [
@@ -133,6 +165,7 @@ def test_settings_that_could_not_work_are_refused(monkeypatch, changes, problem)
     "figures,wanted",
     [
         ({"firm_position_missing": True}, "has never arrived"),
+        ({"firm_limits_missing": True}, "limits never arrived"),
         ({"firm_position_age": 90000.0}, "is 1 day old"),
         ({"firm_position_age": 60.0}, ""),
     ],

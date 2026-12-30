@@ -39,6 +39,7 @@ customer that calls the ETRM's own API, is then the likely way in.
 | `TRADE_KAFKA_TOPIC` | Instead of `ETRM_URL`: put the same requests on this topic |
 | `TRADE_REPLY_KAFKA_TOPIC` | With `TRADE_KAFKA_TOPIC`: the topic the ETRM side answers on |
 | `FIRM_POSITION_KAFKA_TOPIC` | The topic [the firm's position](#the-firms-position) in exchange contracts arrives on |
+| `FIRM_LIMITS_KAFKA_TOPIC` | The topic [the firm's limits](#the-firms-limits) on that position arrive on |
 
 Most customers already have something that consumes trades and maps them to their ETRM's templates: the
 vendor's own gateway, a Kafka consumer or a mapping layer of their own. Use whichever of the two it takes.
@@ -265,6 +266,29 @@ position limit check counts it. Send the whole position each time, every few min
 - A trade booked just before `asOf` whose answer arrives just after it counts twice until the next report.
 - A report that cannot be read, or is no newer than the last, is passed over whole and the last one stands. Until
   the first arrives, orders for futures and listed options are refused.
+
+## The firm's limits
+
+With `FIRM_LIMITS_KAFKA_TOPIC` set, the firm sends the limits on that position as well, from the ETRM or from whichever
+system holds them. Send all of them each time one changes:
+
+```json
+{
+  "asOf": "2027-01-04T07:00:00Z",
+  "limits": [
+    {"instrument": "NG FUTURE NYMEX", "spotMonth": 2000, "singleMonth": 6000, "allMonths": 12000,
+     "spotMonthFrom": {"2027-02": "2027-01-22"}}
+  ]
+}
+```
+
+- They replace every limit in the product list. A contract that is left out has no limit, so its orders are refused.
+- Give one or more of the three limits, in lots. A limit of 0 stops the desk adding to a position.
+- `spotMonthFrom` is the day each month's spot limit starts. Left out, the product list's days are used, and without
+  those the spot limit always applies.
+- A mini or an option that counts towards a future's limit must not have its own.
+- Names, times and messages that cannot be read work as they do for the position.
+- They apply to the next order entered, made bigger or accepted. Trades already made are not touched.
 
 ## Trying it without the ETRM
 
