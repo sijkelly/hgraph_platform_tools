@@ -149,15 +149,18 @@ class OmsApiTools:
         self,
         instrument: str,
         side: str,
-        quantity: str,
         counterparty: str,
         delivery_period: str,
         rationale: str,
+        quantity: str = "",
         price: str = "",
         unit: str = "",
         portfolio: str = "",
         book: str = "",
         source_text: str = "",
+        option_type: str = "",
+        strike: str = "",
+        months: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         """Draft an order for a person on the desk to confirm. This does not place the order.
 
@@ -168,17 +171,24 @@ class OmsApiTools:
         :param instrument: Product name exactly as given by list_products.
         :param side: "Buy" or "Sell", from the desk's point of view.
         :param quantity: Total quantity for the delivery period, digits only (for example "50000").
+            Required, except with months.
         :param counterparty: Counterparty symbol as given by list_counterparties.
         :param delivery_period: A month ("January 2027"), a quarter ("Q3 2026") or a year ("Cal 2027").
         :param rationale: How you read the request, and anything you were unsure of. The person
             deciding sees this.
-        :param price: Limit price per unit. Leave empty for a market order.
+        :param price: Limit price per unit. Leave empty for a market order. For an option it is the premium.
         :param unit: Unit of the quantity: MMBtu, MWh or bbl to match the product, or MW for power and
             TTF gas. An order without a unit is refused by the credit check.
         :param portfolio: Portfolio to book into, if known.
         :param book: Book to book into, if known.
         :param source_text: The original message the order comes from, word for word.
+        :param option_type: "Call" or "Put" for an option, and only for one.
+        :param strike: The option's strike, in the product's currency and price unit.
+        :param months: Only for a strip whose volume or price differs by month: every month of the delivery
+            period in order, each as {"month": "2027-01", "quantity": "10000", "price": "72"}. Leave out
+            quantity, and leave out price too if the months have their own.
         """
+        by_month = any(month.get("price", "").strip() for month in months or [])
         return self._call(
             "POST",
             "/api/v1/proposals",
@@ -190,7 +200,10 @@ class OmsApiTools:
                 "price": price,
                 "counterparty": counterparty,
                 "delivery_period": delivery_period,
-                "order_type": "Limit" if price.strip() else "Market",
+                "order_type": "Limit" if price.strip() or by_month else "Market",
+                "option_type": option_type,
+                "strike": strike,
+                "months": months or [],
                 "portfolio": portfolio,
                 "book": book,
                 "source_text": source_text,

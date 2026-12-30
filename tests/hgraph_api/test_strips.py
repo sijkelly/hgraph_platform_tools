@@ -78,10 +78,20 @@ def test_volumes_can_vary_at_one_price(client):
     assert (entered["quantity"], entered["price"], entered["months"]) == ("50000", "70", VOLUMES_ONLY)
 
 
-def test_an_agent_cannot_draft_a_strip_yet(client):
-    """The person confirming it is not shown the months."""
-    assert client.post("/api/v1/proposals", json=ORDER).status_code == 422
-    assert client.post("/api/v1/proposals", json={**ORDER, "quantity": "1", "price": "1"}).status_code == 422
+@pytest.mark.parametrize("terms,price", [({}, "70.7"), ({"months": VOLUMES_ONLY, "price": "70"}, "70")])
+def test_a_strip_can_be_drafted_and_confirmed_with_its_months(client, terms, price):
+    draft = client.post("/api/v1/proposals", json={**ORDER, **terms}).json()
+    assert client.get(f"/api/v1/proposals/{draft['proposal_id']}").json() == draft
+    order = client.post(f"/api/v1/proposals/{draft['proposal_id']}/confirm", headers={"X-User-Id": "trader1"}).json()
+    # Whoever confirms sees what the order then is
+    for shown in (draft["order"], order):
+        assert (shown["quantity"], shown["price"]) == ("50000", price)
+        assert shown["months"] == terms.get("months", MONTHS)
+
+
+def test_a_draft_of_a_strip_that_could_not_be_ordered_is_refused(client):
+    for changes in ({"quantity": "1"}, {"price": "1"}, {"months": MONTHS[:2]}):
+        assert client.post("/api/v1/proposals", json={**ORDER, **changes}).status_code == 400
 
 
 def test_a_strip_can_be_priced_and_ordered_at_one_price_for_every_month(tmp_path, users):

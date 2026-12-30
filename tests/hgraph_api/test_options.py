@@ -97,9 +97,16 @@ def test_an_option_is_checked_against_credit_at_its_strike(client):
     assert client.post("/api/v1/orders", json={**ORDER, "quantity": "10"}).status_code == 201
 
 
-def test_an_agent_cannot_draft_an_option_yet(client):
-    """The person confirming it is not shown the strike."""
-    assert client.post("/api/v1/proposals", json=ORDER).status_code == 422
+def test_an_option_can_be_drafted_and_confirmed_with_its_strike(client):
+    draft = client.post("/api/v1/proposals", json=ORDER).json()
+    assert (draft["order"]["option_type"], draft["order"]["strike"], draft["order"]["price"]) == ("Call", "4", "0.25")
+    assert client.get("/api/v1/orders").json() == []
+    confirm = f"/api/v1/proposals/{draft['proposal_id']}/confirm"
+    order = client.post(confirm, headers={"X-User-Id": "trader1"}).json()
+    assert (order["option_type"], order["strike"], order["price"]) == ("Call", "4", "0.25")
+
+
+def test_a_draft_of_an_option_without_its_terms_is_refused(client):
     drafted = client.post("/api/v1/proposals", json={**ORDER, "option_type": "", "strike": ""})
     assert drafted.status_code == 400
 

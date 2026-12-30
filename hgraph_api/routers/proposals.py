@@ -7,18 +7,19 @@ must not be the one who drafted it.
 
 import logging
 import os
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
 from hgraph_api.routers.orders import order_details_from_request, submit_new_order
 from hgraph_api.schemas.orders import (
-    OrderTerms,
+    CreateOrderRequest,
     OrderResponse,
     ProposalDecisionRequest,
     ProposalResponse,
     ProposeOrderRequest,
 )
-from hgraph_api.services.order_engine import new_order_id, order_db_target
+from hgraph_api.services.order_engine import format_number, new_order_id, order_db_target
 from hgraph_oms.proposals import CONFIRMED, DISMISSED, PROPOSED, OrderProposal, ProposalStore
 
 __all__ = ("router", "PROPOSALS_DB")
@@ -49,7 +50,7 @@ def _response(proposal: OrderProposal) -> ProposalResponse:
     return ProposalResponse(
         proposal_id=proposal.proposal_id,
         status=proposal.status,
-        order=OrderTerms(**proposal.fields),
+        order=CreateOrderRequest(**proposal.fields),
         proposed_by=proposal.proposed_by,
         source_text=proposal.source_text,
         rationale=proposal.rationale,
@@ -59,6 +60,15 @@ def _response(proposal: OrderProposal) -> ProposalResponse:
         order_id=proposal.order_id,
         reason=proposal.reason,
     )
+
+
+def _as_order(fields: dict[str, Any]) -> CreateOrderRequest:
+    """The order a draft would make. What follows from a strip's months is shown, but an order leaves it out."""
+    months = fields.get("months") or []
+    if not months:
+        return CreateOrderRequest(**fields)
+    worked_out = {"quantity": "", "price": ""} if any(month["price"] for month in months) else {"quantity": ""}
+    return CreateOrderRequest(**{**fields, **worked_out})
 
 
 def _open_proposal(store: ProposalStore, proposal_id: str) -> OrderProposal:
@@ -73,8 +83,10 @@ def _open_proposal(store: ProposalStore, proposal_id: str) -> OrderProposal:
 @router.post("", response_model=ProposalResponse, status_code=201)
 def propose_order(request_body: ProposeOrderRequest, request: Request) -> ProposalResponse:
     """Draft an order for a person to confirm. A malformed order is refused with 400."""
-    order_details_from_request(request_body, request)  # refuse what could never be submitted
-    fields = request_body.model_dump(include=set(OrderTerms.model_fields))
+    details = order_details_from_request(request_body, request)  # refuse what could never be submitted
+    fields = request_body.model_dump(include=set(CreateOrderRequest.model_fields))
+    if details.months:
+        fields |= {"quantity": format_number(details.quantity), "price": format_number(details.price)}
     proposal = _store(request).create(
         fields,
         proposed_by=_user_id(request),
@@ -112,7 +124,7 @@ def confirm_proposal(proposal_id: str, request: Request) -> OrderResponse:
     if user_id == proposal.proposed_by:
         raise HTTPException(status_code=403, detail="A proposal must be confirmed by someone other than its author")
 
-    details = order_details_from_request(OrderTerms(**proposal.fields), request)
+    details = order_details_from_request(_as_order(proposal.fields), request)
     order_id = new_order_id()
     # Claim the proposal first so two people confirming at once cannot both submit an order
     if store.decide(proposal_id, CONFIRMED, decided_by=user_id, order_id=order_id) is None:
