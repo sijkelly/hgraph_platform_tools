@@ -12,6 +12,9 @@ correction and cancellation from its event log on start without creating duplica
 
 The ETRM is only told of changes to trades it has.  If no earlier version of a trade
 could be booked, a corrected one is booked as a new trade and a cancelled one is not sent.
+
+A version the ETRM refused can be sent again, under the same trade ID and version, which is how the ETRM side
+recognises one it has booked in the meantime.  See :func:`to_resend` for when that is not safe.
 """
 
 import logging
@@ -31,7 +34,9 @@ __all__ = (
     "SENT",
     "TradeBooking",
     "init_booking_db",
+    "TradeResend",
     "unconfirmed",
+    "to_resend",
     "TradeBooker",
 )
 
@@ -96,6 +101,19 @@ CREATE TABLE IF NOT EXISTS trade_version_replies (
 )
 """
 
+# One row each time a person had a refused version sent again
+_CREATE_RESENDS_SQL = """
+CREATE TABLE IF NOT EXISTS trade_version_resends (
+    {seq_column}
+    trade_id     TEXT NOT NULL,
+    version      INTEGER NOT NULL,
+    refusal      TEXT NOT NULL,
+    resent_by    TEXT NOT NULL,
+    reason       TEXT NOT NULL,
+    resent_at    TEXT NOT NULL
+)
+"""
+
 # Before trades could be corrected they were kept in these tables, one row each.  Without the copy, every
 # trade would be booked and sent again after an upgrade
 _COPY_OLD_BOOKINGS = (
@@ -112,6 +130,7 @@ _COLUMNS = (
     "trade_id, version, trade_type, order_id, fill_id, quantity, price, portfolio, book, executed_at, "
     "changed_by, change_reason, status, detail, updated_at"
 )
+_RESEND_COLUMNS = "trade_id, version, refusal, resent_by, reason, resent_at"
 _UPSERT = (
     f"INSERT INTO trade_versions ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
     "ON CONFLICT(trade_id, version) DO UPDATE SET trade_type = excluded.trade_type, order_id = excluded.order_id, "
@@ -181,6 +200,22 @@ class TradeBooking:
         return self.trade_type == CANCEL
 
 
+@dataclass(frozen=True, kw_only=True)
+class TradeResend:
+    """One time a refused version was sent again.
+
+    :param refusal: Why the ETRM had refused it.
+    :param reason: What the person said had been put right.
+    """
+
+    trade_id: str
+    version: int
+    refusal: str
+    resent_by: str
+    reason: str
+    resent_at: str
+
+
 def unconfirmed(versions: Sequence[TradeBooking]) -> list[TradeBooking]:
     """Return the versions of one trade, given oldest first, that leave us and the ETRM apart or unsure.
 
@@ -194,6 +229,31 @@ def unconfirmed(versions: Sequence[TradeBooking]) -> list[TradeBooking]:
     return [v for v in later if v.reply_status in (WAITING, REJECTED)]
 
 
+def to_resend(versions: Sequence[TradeBooking]) -> list[TradeBooking]:
+    """Return the versions of one trade, given oldest first, to send again so that the ETRM has it as it stands.
+
+    Only refused ones, and only while there is no version that the ETRM may have booked without our knowing.
+
+    :raises ValueError: If sending it again is not safe, or there is nothing to send.
+    """
+    if not versions:
+        raise ValueError("There is no such trade")
+    latest = versions[-1]
+    if latest.status == FAILED:
+        raise ValueError(f"Version {latest.version} could not be booked here, so put that right first")
+    if latest.cancelled and not any(v.reply_status == ACKNOWLEDGED for v in versions):
+        raise ValueError("It has been cancelled, and the ETRM has not booked it")
+    left = unconfirmed(versions)
+    if waiting := [v.version for v in left if v.reply_status == WAITING]:
+        raise ValueError(f"The ETRM has not answered for version {waiting[0]} yet, so it may have booked it")
+    # One that is being sent already is not sent twice
+    if refused := [v for v in left if v.delivery_status == SENT]:
+        return refused
+    if any(v.status == BOOKED and v.delivery_status != SENT for v in versions):
+        raise ValueError("It is already waiting to be sent, and is tried again by itself")
+    raise ValueError("The ETRM has not refused it")
+
+
 def init_booking_db(db: str | Database) -> None:
     """Create the booking tables if they do not exist, and bring over trades booked before they did.
 
@@ -205,6 +265,7 @@ def init_booking_db(db: str | Database) -> None:
         _CREATE_IDX_ORDER_ID,
         _CREATE_DELIVERIES_SQL,
         _CREATE_REPLIES_SQL,
+        _CREATE_RESENDS_SQL.format(seq_column=database.seq_column),
     )
     if database.has_table("trade_bookings"):
         with database.transaction() as tx:
@@ -344,7 +405,13 @@ class TradeBooker:
                 datetime.now(timezone.utc).isoformat(),
             ),
         )
-        if not reply.accepted:
+        if reply.accepted:
+            # It may have been about to be sent again
+            self._db.execute(
+                "UPDATE trade_version_deliveries SET status = ? WHERE trade_id = ? AND version = ? AND status = ?",
+                (SENT, *key, PENDING),
+            )
+        else:
             logger.error("The ETRM rejected trade %s version %d: %s", *key, reply.reason)
             return True
         (kept,) = self._db.query(
@@ -357,6 +424,58 @@ class TradeBooker:
                 "UPDATE trade_version_replies SET detail = ? WHERE trade_id = ? AND version = ?", (detail, *key)
             )
         return True
+
+    def resend(self, trade_id: str, *, user_id: str, reason: str) -> list[TradeResend]:
+        """Put the refused versions of a trade back in the outbox, for the publisher to send again.
+
+        All of them or none.  If two people ask at once, or the ETRM answers meanwhile, only the first counts.
+
+        :raises ValueError: As for :func:`to_resend`, or if no reason is given.
+        """
+        if not reason.strip():
+            raise ValueError("A reason is required")
+        now = datetime.now(timezone.utc).isoformat()
+        resends = [
+            TradeResend(
+                trade_id=trade_id,
+                version=v.version,
+                refusal=v.reply_detail,
+                resent_by=user_id,
+                reason=reason.strip(),
+                resent_at=now,
+            )
+            for v in to_resend(self.history(trade_id))
+        ]
+        with self._db.transaction() as tx:
+            for resend in resends:
+                key = (trade_id, resend.version)
+                # The refusal goes, so that the next answer is waited for as the first one was
+                refused = tx.execute(
+                    "DELETE FROM trade_version_replies WHERE trade_id = ? AND version = ? AND status = ?",
+                    (*key, REJECTED),
+                )
+                sent = tx.execute(
+                    "UPDATE trade_version_deliveries SET status = ?, detail = ?, updated_at = ? "
+                    "WHERE trade_id = ? AND version = ? AND status = ?",
+                    (PENDING, "To be sent again", now, *key, SENT),
+                )
+                if not (refused and sent):
+                    raise ValueError("It has just changed, so look at it again")
+                tx.execute(
+                    f"INSERT INTO trade_version_resends ({_RESEND_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?)",
+                    (*key, resend.refusal, resend.resent_by, resend.reason, resend.resent_at),
+                )
+        for resend in resends:
+            logger.warning("%s had trade %s version %d sent again: %s", user_id, trade_id, resend.version, reason)
+        return resends
+
+    def resends(self, trade_id: str) -> list[TradeResend]:
+        """Return every time a version of this trade was sent again, oldest first."""
+        rows = self._db.query(
+            f"SELECT {_RESEND_COLUMNS} FROM trade_version_resends WHERE trade_id = ? ORDER BY {self._db.row_order()}",
+            (trade_id,),
+        )
+        return [TradeResend(**row) for row in rows]
 
     def held_by_etrm(self, at: datetime) -> list[tuple[str, float]]:
         """Return the order and quantity of each trade the ETRM had acknowledged by then, as it was then."""

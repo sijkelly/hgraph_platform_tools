@@ -181,7 +181,7 @@ def test_reading_needs_a_role_that_may_view_data(start):
     with start() as api:
         for path in _DATA:
             assert api.get(f"/api/v1/{path}", headers=_as("viewer")).status_code == 200, path
-            _refused(api.get(f"/api/v1/{path}", headers=_as("dev")), "lacks permission 'view_data'")
+            _refused(api.get(f"/api/v1/{path}", headers=_as("dev")), "'view_data'")
             _refused(api.get(f"/api/v1/{path}", headers=_as("stranger")), "have not been given a role")
             assert api.get(f"/api/v1/{path}").status_code == 401
         # Anyone can find out who the API takes them to be
@@ -369,6 +369,28 @@ def test_an_agent_can_never_change_a_trade(start, monkeypatch, enforce, action, 
         _refused(_change(api, trade_id, action, "agent2", **body), "is an AI agent")
         monkeypatch.setattr("hgraph_api.middleware.auth._refusal", lambda *_, **__: "")  # and the engine refuses it too
         _refused(_change(api, trade_id, action, "agent2", **body), "is an AI agent")
+
+
+def test_who_can_send_a_refused_trade_again(start, users):
+    users(support="Production Support", middle="Middle Office Manager")
+    with start(TRADE_RESEND_ALLOWED="true") as api:
+        trade_id = _trade(api)
+        for user in ("sales1", "trader1", "viewer", "dev"):
+            _refused(_change(api, trade_id, "resend", user, not_in_etrm=True), "lacks permission 'resend_trade'")
+        for user in ("support", "middle", "boss"):  # allowed to ask, but nothing here is sent anywhere
+            _refused(_change(api, trade_id, "resend", user, not_in_etrm=True), "not being sent anywhere", 409)
+
+        for path in ("", f"/{trade_id}/history", f"/{trade_id}/resends"):
+            assert api.get(f"/api/v1/trades{path}", headers=_as("support")).status_code == 200
+        for path in ("orders", "positions", "credit/limits"):
+            _refused(api.get(f"/api/v1/{path}", headers=_as("support")), "lacks permission")
+
+
+@pytest.mark.parametrize("enforce", ["true", "false"])
+def test_an_agent_can_never_send_a_trade_again(start, monkeypatch, enforce):
+    monkeypatch.setitem(STATIC_ROLES, "AI Agent", STATIC_ROLES["AI Agent"] | {"resend_trade"})
+    with start(API_ENFORCE_ENTITLEMENTS=enforce, TRADE_RESEND_ALLOWED="true") as api:
+        _refused(_change(api, _trade(api), "resend", "agent2", not_in_etrm=True), "is an AI agent")
 
 
 def test_a_corrected_price_worse_than_the_limit_is_refused(start):

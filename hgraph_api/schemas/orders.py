@@ -1,6 +1,6 @@
 """Pydantic models for order API request/response serialisation."""
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel
 
@@ -154,6 +154,28 @@ class CancelTradeRequest(BaseModel):
     """Why a trade is being cancelled."""
 
     reason: str
+
+
+class ResendTradeRequest(BaseModel):
+    """Why a refused trade can now be booked.
+
+    ``not_in_etrm`` says that the caller has looked, and that nobody has booked it there by hand.  Only a person can
+    know that, and if somebody has, sending it again could book it twice.
+    """
+
+    reason: str
+    not_in_etrm: Literal[True]
+
+
+class TradeResendResponse(BaseModel):
+    """One time a refused version of a trade was sent again. ``refusal`` is why the ETRM had refused it."""
+
+    trade_id: str
+    version: int
+    refusal: str
+    resent_by: str
+    reason: str
+    resent_at: str
 
 
 class CreditApprovalResponse(BaseModel):

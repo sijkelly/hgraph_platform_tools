@@ -50,6 +50,7 @@ _MANAGE = frozenset({"manage_settings"})
 _ENTER = frozenset({"place_order"})
 _EXECUTE = frozenset({"execute_trade"})
 _CORRECT = frozenset({"correct_trade"})
+_RESEND = frozenset({"resend_trade"})
 _ENTER_OR_EXECUTE = _ENTER | _EXECUTE
 _DRAFT = frozenset({"place_order", "propose_order"})
 _NOTHING: frozenset[str] = frozenset()
@@ -58,6 +59,8 @@ _READ_METHODS = ("GET", "HEAD")
 
 # Reads that need no role, so that a caller can find out what theirs is
 _ANY_USER_PREFIXES = ("/api/v1/me", "/api/v1/entitlements")
+
+_TRADE_PATHS = re.compile(r"/api/v1/trades(/.*)?")
 
 # (method, path) -> actions, any one of which lets a user call it.  The order engine then checks exactly
 # what each message does.  A write that is not listed here is refused.
@@ -70,6 +73,7 @@ _WRITE_RULES = tuple(
         ("POST", r"/api/v1/orders/[^/]+/fills", _EXECUTE),
         ("POST", r"/api/v1/orders/[^/]+/cancel", _ENTER_OR_EXECUTE),
         ("POST", r"/api/v1/trades/[^/]+/(correct|cancel)", _CORRECT),
+        ("POST", r"/api/v1/trades/[^/]+/resend", _RESEND),
         ("POST", r"/api/v1/proposals/?", _DRAFT),
         ("POST", r"/api/v1/proposals/[^/]+/(confirm|dismiss)", _ENTER),
         ("POST", r"/api/v1/price-requests/?", _ENTER),
@@ -93,6 +97,8 @@ def _required_actions(method: str, path: str) -> frozenset[str] | None:
             return _STATUS
         if path.rstrip("/") in ("/api/v1/settings/people", "/api/v1/settings/changes"):
             return _MANAGE
+        if _TRADE_PATHS.fullmatch(path):
+            return _VIEW | _RESEND  # support has to see a refused trade to put it right
         return _NOTHING if path.startswith(_ANY_USER_PREFIXES) else _VIEW
     for rule_method, pattern, actions in _WRITE_RULES:
         if method == rule_method and pattern.fullmatch(path):
