@@ -162,8 +162,8 @@ already seen.
   order under their name through the normal credit check, or dismisses it. The author of a proposal cannot
   confirm it.
 - **Price requests** — Sales asks the desk for a price with `POST /api/v1/price-requests`. A trader answers with a
-  price and how many minutes it stands (`/{id}/quote`), and can change it or decline. Sales then places the order
-  at that price (`/{id}/order`), which goes through the normal credit check. A quote that has expired, changed or
+  price and how many minutes it stands (`/{id}/quote`), and can change it or decline. Sales can ask again
+  (`/{id}/ask-again`) or place the order at that price (`/{id}/order`), which goes through the normal credit check. A quote that has expired, changed or
   been used is refused, nobody can quote their own request, and an AI agent can only read them.
 - **MCP server** — `hgraph-tools mcp --api-url http://localhost:8000 --user-id ai-agent` gives an AI agent
   tools to read orders, trades, counterparties, credit and products and to draft proposals. There is no tool

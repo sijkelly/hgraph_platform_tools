@@ -70,6 +70,20 @@ def test_an_order_that_could_not_be_submitted_gives_the_quote_back(store):
     assert store.undo_order(quoted.request_id, order_id="ORD-1") == quoted
 
 
+def test_asking_again_gives_up_the_quote(store):
+    quoted = _quoted(store)
+    again = store.ask_again(quoted.request_id, asked_by="sales2")
+    assert (again.status, again.asked_by, again.price, again.valid_until, again.quoted_by) == (
+        ASKED,
+        "sales2",
+        "",
+        "",
+        "",
+    )
+    assert store.ask_again(quoted.request_id, asked_by="sales1") is None  # already asked
+    assert store.order(quoted.request_id, price="3.45", order_id="ORD-1", ordered_by="sales1") is None
+
+
 @pytest.mark.parametrize("status", [DECLINED, WITHDRAWN])
 def test_a_closed_request_stays_closed(store, status):
     request_id = _quoted(store).request_id

@@ -73,7 +73,7 @@ _WRITE_RULES = tuple(
         ("POST", r"/api/v1/proposals/?", _DRAFT),
         ("POST", r"/api/v1/proposals/[^/]+/(confirm|dismiss)", _ENTER),
         ("POST", r"/api/v1/price-requests/?", _ENTER),
-        ("POST", r"/api/v1/price-requests/[^/]+/(order|withdraw)", _ENTER),
+        ("POST", r"/api/v1/price-requests/[^/]+/(ask-again|order|withdraw)", _ENTER),
         ("POST", r"/api/v1/price-requests/[^/]+/(quote|decline)", _EXECUTE),
         ("POST", r"/api/v1/overrides/[^/]+/request-extension", _ENTER),
         ("POST", r"/api/v1/settings/(prices|fx-rates|people)", _MANAGE),

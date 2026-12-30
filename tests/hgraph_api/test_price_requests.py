@@ -113,6 +113,14 @@ def test_an_expired_quote_is_refused(api, quoted, tmp_path):
     assert refused.status_code == 409 and "expired" in refused.json()["detail"]
 
 
+def test_sales_can_ask_again(api, quoted):
+    assert api.post(f"{_URL}/{quoted}/ask-again", headers=_as("ai-agent")).status_code == 403
+    again = api.post(f"{_URL}/{quoted}/ask-again", headers=_as("sales1")).json()
+    assert (again["status"], again["price"], again["expired"]) == ("Asked", "", False)
+    assert "not been priced" in _order(api, quoted).json()["detail"]
+    assert _quote(api, quoted, price="3.40").json()["price"] == "3.40"
+
+
 def test_an_order_at_a_quote_still_goes_through_the_credit_check(api):
     request_id = _ask(api, quantity="1000000").json()["request_id"]  # $3.45m against a $1m limit
     _quote(api, request_id)

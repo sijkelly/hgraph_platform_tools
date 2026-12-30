@@ -164,6 +164,14 @@ def order_at_quote(request_id: str, request_body: OrderAtQuoteRequest, request: 
         raise
 
 
+@router.post("/{request_id}/ask-again", response_model=PriceRequestResponse)
+def ask_again(request_id: str, request: Request) -> PriceRequestResponse:
+    """Ask for a fresh price, for when the quote has expired or is no good."""
+    store = _store(request)
+    _require_open(_existing(store, request_id))
+    return _changed(store, request_id, store.ask_again(request_id, asked_by=_user_id(request)))
+
+
 def _close(request_id: str, status: str, request: Request, body: ClosePriceRequest | None) -> PriceRequestResponse:
     store = _store(request)
     _require_open(_existing(store, request_id))

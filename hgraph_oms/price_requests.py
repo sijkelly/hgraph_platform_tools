@@ -159,6 +159,16 @@ class PriceRequestStore:
             (ASKED, QUOTED),
         )
 
+    def ask_again(self, request_id: str, *, asked_by: str) -> PriceRequest | None:
+        """Ask for a fresh price, giving up the one quoted."""
+        return self._change(
+            request_id,
+            "status = ?, asked_by = ?, asked_at = ?, price = '', valid_until = '', quoted_by = '', quoted_at = ''",
+            (ASKED, asked_by, _text(_now())),
+            "status = ?",
+            (QUOTED,),
+        )
+
     def order(self, request_id: str, *, price: str, order_id: str, ordered_by: str) -> PriceRequest | None:
         """Use up the quote for an order, if it still stands at ``price``."""
         now = _text(_now())
