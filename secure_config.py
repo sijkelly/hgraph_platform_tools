@@ -73,6 +73,8 @@ def load_secure_config() -> Dict[str, str]:
         "TRADE_KAFKA_TOPIC": os.getenv("TRADE_KAFKA_TOPIC", ""),
         # Kafka topic the ETRM side answers those trades on; empty if it does not
         "TRADE_REPLY_KAFKA_TOPIC": os.getenv("TRADE_REPLY_KAFKA_TOPIC", ""),
+        # Kafka topic the ETRM reports the whole firm's position in exchange contracts on; empty if it does not
+        "FIRM_POSITION_KAFKA_TOPIC": os.getenv("FIRM_POSITION_KAFKA_TOPIC", ""),
         # --- ETRM (docs/etrm.md) ---
         "ETRM_MAPPING_FILE": os.getenv("ETRM_MAPPING_FILE", ""),
         "ETRM_URL": os.getenv("ETRM_URL", ""),

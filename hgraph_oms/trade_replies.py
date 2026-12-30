@@ -12,9 +12,10 @@ the rest: the trade it was meant for stays unanswered, and is reported as that.
 
 import json
 import logging
-import threading
 from dataclasses import dataclass
-from typing import Any, Callable, Protocol
+from typing import Any, Callable
+
+from hgraph_oms.topic_listener import Receiver, TopicListener
 
 __all__ = (
     "ACKNOWLEDGED",
@@ -24,7 +25,6 @@ __all__ = (
     "TradeReply",
     "parse_trade_reply",
     "TradeReplyListener",
-    "kafka_reply_receiver",
 )
 
 logger = logging.getLogger(__name__)
@@ -93,56 +93,16 @@ def parse_trade_reply(raw: bytes | str | None) -> TradeReply:
     raise ValueError(f"Its status for {trade_id} is '{status}', not acknowledged or rejected")
 
 
-# ---------------------------------------------------------------------------
-# Listening for answers
-# ---------------------------------------------------------------------------
-
-
-class _Receiver(Protocol):
-    def poll(self, timeout_ms: int = ...) -> list[dict[str, Any]]: ...
-
-    def commit(self) -> None: ...
-
-    def close(self) -> None: ...
-
-
-class TradeReplyListener:
+class TradeReplyListener(TopicListener):
     """Records the ETRM's answers on a background thread.
 
     :param record: Stores one answer; returns ``False`` if it is not about a trade of ours.
-    :param connect: Opens the topic.  Called again after a failure, when reading resumes from the last answer
-        that was safely stored.
-    :param retry_backoff: Seconds to wait after a failure; doubled after each further one.
-    :param max_backoff: Upper limit for that delay.
+    :param connect: As for :class:`~hgraph_oms.topic_listener.TopicListener`, like the other settings.
     """
 
-    def __init__(
-        self,
-        record: Callable[[TradeReply], bool],
-        connect: Callable[[], _Receiver],
-        *,
-        retry_backoff: float = 1.0,
-        max_backoff: float = 60.0,
-    ):
+    def __init__(self, record: Callable[[TradeReply], bool], connect: Callable[[], Receiver], **settings: float):
+        super().__init__("Answers from the ETRM", self.handle, connect, **settings)
         self._record = record
-        self._connect = connect
-        self._retry_backoff = retry_backoff
-        self._max_backoff = max_backoff
-        self._stopping = threading.Event()
-        self._thread: threading.Thread | None = None
-
-    def start(self) -> None:
-        if self._thread is not None:
-            raise RuntimeError("Listener already started")
-        self._stopping.clear()
-        self._thread = threading.Thread(target=self._run, name="trade-reply-listener", daemon=True)
-        self._thread.start()
-
-    def stop(self, *, timeout: float = 10.0) -> None:
-        thread, self._thread = self._thread, None
-        if thread is not None:
-            self._stopping.set()
-            thread.join(timeout)
 
     def handle(self, raw: bytes | str | None) -> None:
         """Record one message.
@@ -156,37 +116,3 @@ class TradeReplyListener:
             return
         if not self._record(reply):
             logger.error("The ETRM answered for %s version %d, which is not here", reply.trade_id, reply.version)
-
-    def _run(self) -> None:
-        backoff = self._retry_backoff
-        while not self._stopping.is_set():
-            receiver = None
-            try:
-                receiver = self._connect()
-                while not self._stopping.is_set():
-                    records = receiver.poll(timeout_ms=500)
-                    for record in records:
-                        self.handle(record["value"])
-                    if records:
-                        receiver.commit()  # only once they are all stored
-                    backoff = self._retry_backoff
-            except Exception as exc:
-                logger.error("Answers from the ETRM cannot be read; trying again in %gs: %s", backoff, exc)
-                self._stopping.wait(backoff)
-                backoff = min(backoff * 2, self._max_backoff)
-            finally:
-                if receiver is not None:
-                    try:
-                        receiver.close()
-                    except Exception as exc:
-                        logger.warning("The connection for the ETRM's answers did not close cleanly: %s", exc)
-
-
-def kafka_reply_receiver(topic: str, group_id: str, bootstrap_servers: str | None = None) -> _Receiver:
-    """Open ``topic``, from its start the first time this ``group_id`` reads it."""
-    from hgraph_trade.hgraph_trade_booker.kafka_consumer import KafkaReceiver
-
-    # Left as bytes: a message that is not JSON would otherwise fail inside poll, and again on every retry
-    return KafkaReceiver(
-        [topic], bootstrap_servers=bootstrap_servers, group_id=group_id, value_deserializer=lambda raw: raw
-    )

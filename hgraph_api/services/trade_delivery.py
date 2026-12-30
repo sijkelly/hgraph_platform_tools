@@ -6,6 +6,7 @@ Where booked trades are sent, from the deployment's settings.
 * ``ETRM_MAPPING_FILE`` and ``TRADE_KAFKA_TOPIC``: the same deal request, to Kafka.
 
 ``TRADE_REPLY_KAFKA_TOPIC`` is where the ETRM side answers trades sent to Kafka.  Over HTTP the reply is the answer.
+``FIRM_POSITION_KAFKA_TOPIC`` is where it reports what the whole firm holds in exchange contracts.
 """
 
 import os
@@ -15,7 +16,7 @@ from hgraph_oms.delivery import TradeSender, kafka_trade_sender
 from hgraph_oms.etrm import load_etrm_mapping
 from hgraph_oms.etrm_sender import etrm_http_sender, etrm_messages
 
-__all__ = ("trade_destination", "trade_reply_topic")
+__all__ = ("trade_destination", "trade_reply_topic", "firm_position_topic")
 
 
 def _setting(name: str) -> str:
@@ -60,3 +61,19 @@ def trade_reply_topic() -> str:
     if replies and replies == topic:
         raise RuntimeError("TRADE_REPLY_KAFKA_TOPIC must not be the topic the trades are sent to")
     return replies
+
+
+def firm_position_topic() -> str:
+    """Return the topic the firm's position arrives on, or an empty string if it is not reported.
+
+    :raises RuntimeError: If it could not be told which of our own trades are in that position.
+    """
+    topic = _setting("FIRM_POSITION_KAFKA_TOPIC")
+    if topic and not (_setting("ETRM_URL") or trade_reply_topic()):
+        raise RuntimeError(
+            "FIRM_POSITION_KAFKA_TOPIC needs ETRM_URL or TRADE_REPLY_KAFKA_TOPIC: without the ETRM's answers, "
+            "trades made here could be counted twice"
+        )
+    if topic and topic in (_setting("TRADE_KAFKA_TOPIC"), trade_reply_topic()):
+        raise RuntimeError("FIRM_POSITION_KAFKA_TOPIC must be a topic of its own")
+    return topic

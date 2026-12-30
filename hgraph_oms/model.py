@@ -36,6 +36,8 @@ __all__ = (
     "CreditApproval",
     "CreditPosition",
     "CreditRemoved",
+    "HeldElsewhere",
+    "FirmPosition",
     "MarketRates",
     "PermissionUpdate",
     "FillTerms",
@@ -318,6 +320,33 @@ class MarketRates(OmsInput):
 
     reference_prices: tuple[tuple[str, float], ...] = ()
     fx_rates: tuple[tuple[str, float], ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class HeldElsewhere:
+    """What the firm holds of one exchange contract, not counting the trades made on this platform.
+
+    :param instrument: The product's name in the product list.
+    :param month: The contract month, as ``2027-02``.
+    :param lots: Above zero if bought, below if sold.
+    """
+
+    instrument: str
+    month: str
+    lots: float
+    option_type: str = ""
+    strike: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class FirmPosition(OmsInput):
+    """What the firm holds in exchange contracts beyond this platform's own trades.
+
+    :param as_of: The time of the ETRM's report it was worked out from.
+    """
+
+    as_of: datetime
+    elsewhere: tuple[HeldElsewhere, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)

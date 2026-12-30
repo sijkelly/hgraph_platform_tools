@@ -215,6 +215,8 @@ hgraph_platform_tools/
 │   ├── trade_replies.py                # The ETRM's answers: booked with a deal number, or refused
 │   ├── etrm.py                        # Trade message -> deal request, in the customer's names (docs/etrm.md)
 │   ├── etrm_sender.py                 # Sends deal requests over HTTP or Kafka
+│   ├── firm_position.py                # The firm's position from the ETRM, less our own trades (pure, and its store)
+│   ├── topic_listener.py               # Reads a Kafka topic on a background thread
 │   ├── market_rates.py                 # Reference prices and FX rates set while running
 │   ├── settings_log.py                 # Who changed a price, rate or role on screen
 │   ├── engine_graph.py                 # hgraph wiring for the real-time engine

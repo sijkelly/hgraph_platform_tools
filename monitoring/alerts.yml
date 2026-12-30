@@ -45,6 +45,15 @@ groups:
         expr: oms_credit_report_age_seconds > 86400
         labels: {severity: warning}
         annotations: {summary: "The credit system last reported {{ $value | humanizeDuration }} ago"}
+      - alert: OmsFirmPositionMissing
+        expr: oms_firm_position_missing > 0
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "The firm's position never arrived, so orders for exchange contracts are refused"}
+      - alert: OmsFirmPositionOld
+        expr: oms_firm_position_age_seconds > 86400
+        labels: {severity: warning}
+        annotations: {summary: "The firm's position is {{ $value | humanizeDuration }} old"}
       - alert: OmsDiskLow
         expr: oms_disk_free_bytes < 1e9
         labels: {severity: warning}

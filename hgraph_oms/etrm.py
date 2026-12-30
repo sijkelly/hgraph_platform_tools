@@ -19,7 +19,15 @@ from hgraph_oms.products import ProductSpec, quantity_terms, usable_units
 from hgraph_oms.trades import AMEND, CANCEL, NEW
 from hgraph_trade.hgraph_trade_model.physical import SUB_INSTRUMENT_TO_LEG_KEY
 
-__all__ = ("EtrmProduct", "EtrmMapping", "parse_etrm_mapping", "load_etrm_mapping", "deal_request", "etrm_gaps")
+__all__ = (
+    "EtrmProduct",
+    "EtrmMapping",
+    "parse_etrm_mapping",
+    "load_etrm_mapping",
+    "contract_key",
+    "deal_request",
+    "etrm_gaps",
+)
 
 REQUEST_VERSION = "1"
 
@@ -249,7 +257,7 @@ def _physical_terms(
     }
 
 
-def _contract_key(exchange: str, contract_code: str, *, option: bool = False) -> str:
+def contract_key(exchange: str, contract_code: str, *, option: bool = False) -> str:
     """Return what an exchange's contract is mapped by.  An option can have the same code as its future."""
     return f"{exchange} {contract_code}{'/option' if option else ''}"
 
@@ -272,7 +280,7 @@ def _option_terms(option: Mapping[str, Any], mapping: EtrmMapping) -> dict[str, 
     if "contractCode" in option:
         return terms | {
             "instrument": _lookup(
-                mapping.futures, _contract_key(option["exchange"], option["contractCode"], option=True), "listed option"
+                mapping.futures, contract_key(option["exchange"], option["contractCode"], option=True), "listed option"
             ),
             "contractMonth": option["contractMonth"],
             "lots": option["numberOfLots"],
@@ -394,7 +402,7 @@ def etrm_gaps(
             for product in swaps
         }
         - set(mapping.products),
-        "futures": {_contract_key(p.exchange, p.contract_code, option=p.is_option) for p in futures}
+        "futures": {contract_key(p.exchange, p.contract_code, option=p.is_option) for p in futures}
         - set(mapping.futures),
         "delivery_points": {p.delivery_point for p in products if p.is_physical} - set(mapping.delivery_points),
         "units": units - set(mapping.units),

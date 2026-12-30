@@ -25,17 +25,20 @@ from hgraph_api.config import api_config
 from hgraph_api.schemas.orders import StripMonthField
 from hgraph_api.services.credit_email import credit_email_sender, email_settings
 from hgraph_api.services.credit_rules import credit_rules_from_settings
-from hgraph_api.services.trade_delivery import trade_destination, trade_reply_topic
+from hgraph_api.services.firm_position import FirmPositionFeed
+from hgraph_api.services.trade_delivery import firm_position_topic, trade_destination, trade_reply_topic
 from hgraph_oms.booking import BOOKED, PENDING, TradeBooker, TradeBooking
 from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM, CreditMessageStore
 from hgraph_oms.delivery import CreditMessagePublisher, TradePublisher, TradeSender, kafka_trade_sender
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.exposure import CreditRules, with_market_rates
+from hgraph_oms.firm_position import FirmPositionStore
 from hgraph_oms.market_rates import MarketRateStore
 from hgraph_oms.products import ProductSpec, find_product, products_from_settings
 from hgraph_oms.settings import database_target, tenant_id
 from hgraph_oms.strips import with_months
-from hgraph_oms.trade_replies import TradeReplyListener, kafka_reply_receiver
+from hgraph_oms.topic_listener import TopicListener, kafka_topic_receiver
+from hgraph_oms.trade_replies import TradeReplyListener
 from hgraph_oms.model import CreditExtension, CreditPosition, OrderDetails, OrderSnapshot, StripMonth
 
 __all__ = (
@@ -44,6 +47,7 @@ __all__ = (
     "MARKET_RATES_DB",
     "SETTINGS_LOG_DB",
     "CREDIT_MESSAGES_DB",
+    "FIRM_POSITION_DB",
     "order_db_target",
     "get_order_engine",
     "get_trade_booker",
@@ -75,6 +79,7 @@ TRADE_BOOKINGS_DB = "trade_bookings.db"
 CREDIT_MESSAGES_DB = "credit_messages.db"
 MARKET_RATES_DB = "market_rates.db"
 SETTINGS_LOG_DB = "settings_changes.db"
+FIRM_POSITION_DB = "firm_position.db"
 
 _engine_lock = threading.Lock()
 
@@ -123,12 +128,30 @@ def _reply_listener(app: FastAPI, booker: TradeBooker) -> TradeReplyListener | N
     topic = trade_reply_topic()
     if not topic:
         return None
-    # A group of our own: sharing one with another reader, or another customer, would split the answers between us
-    group = "-".join(filter(None, (_setting("KAFKA_CONSUMER_GROUP", "hgraph_platform"), tenant_id(), "trade-replies")))
-    connect = getattr(app.state, "trade_reply_receiver", None) or partial(
-        kafka_reply_receiver, topic, group, _setting("KAFKA_BOOTSTRAP_SERVERS") or None
-    )
+    connect = getattr(app.state, "trade_reply_receiver", None) or _kafka_topic(topic, "trade-replies")
     return TradeReplyListener(booker.record_reply, connect)
+
+
+def _kafka_topic(topic: str, reader: str) -> partial:
+    # A group of our own: sharing one with another reader, or another customer, would split the messages between us
+    group = "-".join(filter(None, (_setting("KAFKA_CONSUMER_GROUP", "hgraph_platform"), tenant_id(), reader)))
+    return partial(kafka_topic_receiver, topic, group, _setting("KAFKA_BOOTSTRAP_SERVERS") or None)
+
+
+def _firm_position_feed(
+    app: FastAPI, engine: OrderEngine, booker: TradeBooker, db_dir: str
+) -> tuple[FirmPositionFeed, TopicListener] | None:
+    """Build what takes in the firm's position, or ``None`` if it is not reported.
+
+    ``app.state.firm_position_receiver`` replaces the connection to Kafka, e.g. in tests.
+    """
+    topic = firm_position_topic()
+    if not topic:
+        return None
+    store = FirmPositionStore(order_db_target(app, db_dir, FIRM_POSITION_DB))
+    feed = FirmPositionFeed(engine, booker, store, _setting("ETRM_MAPPING_FILE"))
+    connect = getattr(app.state, "firm_position_receiver", None) or _kafka_topic(topic, "firm-position")
+    return feed, TopicListener("The firm's position", feed.handle, connect)
 
 
 def check_credit_message_settings(rules: CreditRules) -> None:
@@ -164,9 +187,11 @@ def _credit_publishers(app: FastAPI, store: CreditMessageStore) -> list[CreditMe
     return publishers
 
 
-def _background(app: FastAPI) -> list[TradePublisher | TradeReplyListener | CreditMessagePublisher]:
+def _background(app: FastAPI) -> list[TradePublisher | TopicListener | CreditMessagePublisher]:
     """Everything that sends or receives messages beside the app's order engine."""
-    trades = [getattr(app.state, name, None) for name in ("trade_publisher", "trade_reply_listener")]
+    trades = [
+        getattr(app.state, name, None) for name in ("trade_publisher", "trade_reply_listener", "firm_position_listener")
+    ]
     return [part for part in trades if part is not None] + getattr(app.state, "credit_publishers", [])
 
 
@@ -225,7 +250,11 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
             trade_sink=trade_sink,
             credit_sink=credit_sink,
         )
+        firm = _firm_position_feed(app, engine, booker, db_dir)
         engine.start()
+        if firm is not None:
+            firm[0].restore()
+            firm[1].start()
         if publisher is not None:
             publisher.start()
         if reply_listener is not None:
@@ -238,6 +267,7 @@ def get_order_engine(app: FastAPI) -> OrderEngine:
         app.state.trade_booker = booker
         app.state.trade_publisher = publisher
         app.state.trade_reply_listener = reply_listener
+        app.state.firm_position_listener = firm[1] if firm is not None else None
         return engine
 
 
@@ -273,6 +303,7 @@ def stop_order_engine(app: FastAPI) -> None:
         app.state.order_engine = None
         app.state.trade_publisher = None
         app.state.trade_reply_listener = None
+        app.state.firm_position_listener = None
         app.state.credit_publishers = []
     if engine is not None:
         engine.stop()

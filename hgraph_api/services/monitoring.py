@@ -23,10 +23,11 @@ from typing import Iterable
 
 from fastapi import FastAPI
 
-from hgraph_api.services.order_engine import ORDER_EVENTS_DB, order_db_target
+from hgraph_api.services.order_engine import FIRM_POSITION_DB, ORDER_EVENTS_DB, order_db_target
 from hgraph_oms.booking import FAILED
 from hgraph_oms.credit_messages import CREDIT_OFFICER, CREDIT_SYSTEM
 from hgraph_oms.db import get_database
+from hgraph_oms.firm_position import FirmPositionStore
 from hgraph_oms.model import OrderStatus
 from hgraph_oms.trade_replies import REJECTED, WAITING
 
@@ -39,6 +40,7 @@ _REUSE = 1.0  # seconds a result is good for, so that frequent callers cost noth
 
 # When something waiting or old is worth telling someone about, in seconds
 _WAITING_TOO_LONG = 5 * 60
+_FIRM_POSITION_OLD = 24 * 60 * 60
 _CREDIT_REPORT_OLD = 24 * 60 * 60
 _DISK_LOW = 1024**3
 
@@ -133,6 +135,8 @@ class Figures:
     :param trades_unanswered: Trades sent to the ETRM that it has not said anything about.
     :param credit_messages_waiting: Messages the credit system or officer has not received.
     :param credit_report_age: Time since the credit system last reported on any counterparty.
+    :param firm_position_missing: The ETRM should report the firm's position in exchange contracts, and never has.
+    :param firm_position_age: How old its last report is.
     """
 
     orders: dict[str, int] = field(default_factory=dict)
@@ -146,6 +150,8 @@ class Figures:
     credit_messages_waiting: int = 0
     oldest_credit_message_waiting: float | None = None
     credit_report_age: float | None = None
+    firm_position_missing: bool = False
+    firm_position_age: float | None = None
     disk_free: int = 0
     responses: dict[str, int] = field(default_factory=dict)
 
@@ -187,6 +193,8 @@ def read_figures(app: FastAPI) -> Figures:
     ]
     credit_db = order_db_target(app, db_dir, "credit_data.db")
     init_credit_db(credit_db)
+    reporting = getattr(app.state, "firm_position_listener", None) is not None
+    firm = FirmPositionStore(order_db_target(app, db_dir, FIRM_POSITION_DB)).latest() if reporting else None
     return Figures(
         orders={status.value: orders[status.value] for status in OrderStatus},
         trades_not_booked=len(not_booked),
@@ -199,6 +207,8 @@ def read_figures(app: FastAPI) -> Figures:
         credit_messages_waiting=len(credit_waiting),
         oldest_credit_message_waiting=_age((message.happened_at for message in credit_waiting), now),
         credit_report_age=_age(get_credit_report_times(credit_db), now, newest=True),
+        firm_position_missing=reporting and firm is None,
+        firm_position_age=_age([firm.as_of.isoformat()], now) if firm is not None else None,
         disk_free=shutil.disk_usage(os.path.abspath(db_dir)).free,
         responses=dict(getattr(app.state, "response_counts", {})),
     )
@@ -238,6 +248,10 @@ def attention(figures: Figures) -> tuple[str, ...]:
         )
     if (figures.credit_report_age or 0) > _CREDIT_REPORT_OLD:
         found.append(f"The credit system last reported {_duration(figures.credit_report_age or 0)} ago")
+    if figures.firm_position_missing:
+        found.append("The firm's position has never arrived, so orders for exchange contracts are refused")
+    if (figures.firm_position_age or 0) > _FIRM_POSITION_OLD:
+        found.append(f"The firm's position is {_duration(figures.firm_position_age or 0)} old")
     if figures.disk_free < _DISK_LOW:
         found.append(f"Only {figures.disk_free / 1024**2:,.0f} MB of disk space is left")
     return tuple(found)
@@ -292,6 +306,16 @@ def render_metrics(checks: Iterable[Check], figures: Figures | None) -> str:
             "oms_credit_report_age_seconds",
             "Time since the credit system last reported. Absent if it never has.",
             [("", f.credit_report_age)],
+        )
+        metric(
+            "oms_firm_position_missing",
+            "1 if the firm's position should arrive and never has.",
+            [("", float(f.firm_position_missing))],
+        )
+        metric(
+            "oms_firm_position_age_seconds",
+            "How old the last report of the firm's position is. Absent if there is none.",
+            [("", f.firm_position_age)],
         )
         metric("oms_disk_free_bytes", "Free space where the data is kept.", [("", f.disk_free)])
         metric(

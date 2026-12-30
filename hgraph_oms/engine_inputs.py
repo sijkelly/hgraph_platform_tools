@@ -2,7 +2,7 @@
 Record of what the order engine knew when it made each decision.
 
 The event log holds every order message and its outcome.  This holds the rest of what an outcome
-depends on: credit positions, permissions, market rates and the engine's settings.  With both,
+depends on: credit positions, the firm's position, permissions, market rates and the engine's settings.  With both,
 :mod:`hgraph_oms.decision_replay` can put the same messages through the engine again.
 
 A value is recorded only when it changes, stamped with the time of the engine cycle that used it.
@@ -15,10 +15,26 @@ from typing import Any, Iterable, NamedTuple
 
 from hgraph_oms.db import Database, get_database
 from hgraph_oms.exposure import CreditRules
-from hgraph_oms.model import CreditPosition, CreditRemoved, MarketRates, OmsInput, PermissionUpdate
+from hgraph_oms.model import (
+    CreditPosition,
+    CreditRemoved,
+    FirmPosition,
+    HeldElsewhere,
+    MarketRates,
+    OmsInput,
+    PermissionUpdate,
+)
 from hgraph_oms.products import ProductSpec
 
-__all__ = ("EngineStarted", "RecordedInput", "InputRecorder", "init_engine_inputs", "read_inputs")
+__all__ = (
+    "EngineStarted",
+    "RecordedInput",
+    "InputRecorder",
+    "init_engine_inputs",
+    "input_from_json",
+    "input_to_json",
+    "read_inputs",
+)
 
 _CREATE_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS engine_inputs (
@@ -106,7 +122,11 @@ def _rules(fields: dict[str, Any]) -> CreditRules:
     )
 
 
-def _from_json(input_type: str, payload: str) -> OmsInput:
+def input_to_json(value: OmsInput) -> str:
+    return json.dumps(asdict(value), default=_to_json)
+
+
+def input_from_json(input_type: str, payload: str) -> OmsInput:
     fields = json.loads(payload)
     if input_type == "CreditPosition":
         for name, parse in (
@@ -122,6 +142,9 @@ def _from_json(input_type: str, payload: str) -> OmsInput:
         return PermissionUpdate(user_id=fields["user_id"], actions=frozenset(fields["actions"]))
     if input_type == "MarketRates":
         return MarketRates(**{name: _pairs(values) for name, values in fields.items()})
+    if input_type == "FirmPosition":
+        elsewhere = tuple(HeldElsewhere(**row) for row in fields["elsewhere"])
+        return FirmPosition(as_of=datetime.fromisoformat(fields["as_of"]), elsewhere=elsewhere)
     if input_type == "EngineStarted":
         return EngineStarted(**{**fields, "credit_rules": _rules(fields["credit_rules"])})
     raise ValueError(f"Unknown engine input: {input_type!r}")
@@ -149,7 +172,7 @@ class InputRecorder:
             return
         self._db.executemany(
             "INSERT INTO engine_inputs (recorded_at, input_type, payload) VALUES (?, ?, ?)",
-            [(at.isoformat(), type(v).__name__, json.dumps(asdict(v), default=_to_json)) for v in changed.values()],
+            [(at.isoformat(), type(v).__name__, input_to_json(v)) for v in changed.values()],
         )
         self._latest.update(changed)
 
@@ -158,6 +181,6 @@ def read_inputs(db: str | Database) -> list[RecordedInput]:
     """Return everything recorded, oldest first."""
     rows = get_database(db).query("SELECT recorded_at, input_type, payload FROM engine_inputs ORDER BY seq")
     return [
-        RecordedInput(_from_json(row["input_type"], row["payload"]), datetime.fromisoformat(row["recorded_at"]))
+        RecordedInput(input_from_json(row["input_type"], row["payload"]), datetime.fromisoformat(row["recorded_at"]))
         for row in rows
     ]

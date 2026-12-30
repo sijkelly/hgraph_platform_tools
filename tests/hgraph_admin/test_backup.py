@@ -15,7 +15,9 @@ from hgraph_admin.backup import BackupError, create_backup, prune_backups, resto
 from hgraph_admin.customer_file import EXAMPLE
 from hgraph_admin.customer_setup import LIMITS_FROM_FILE, Stores, plan_changes, read_customer
 from hgraph_api.app import create_app
+from hgraph_api.services.order_engine import FIRM_POSITION_DB
 from hgraph_oms.db import close_databases, get_database
+from hgraph_oms.firm_position import FirmPositionStore
 
 _ORDER = {
     "instrument": "Henry Hub Natural Gas",
@@ -159,6 +161,7 @@ def test_every_table_the_platform_creates_is_in_a_backup(place, backups, monkeyp
     with TestClient(create_app()) as client:
         _trade(client)
         _seen(client)
+    FirmPositionStore(os.path.join(db_dir, FIRM_POSITION_DB))  # made only where the ETRM reports the position
     close_databases()
     created = {
         table

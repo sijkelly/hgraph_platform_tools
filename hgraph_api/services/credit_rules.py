@@ -10,6 +10,7 @@ products that orders are valued and booked as come from ``PRODUCTS_FILE``.
 import math
 import os
 
+from hgraph_api.services.trade_delivery import firm_position_topic
 from hgraph_oms.exposure import CreditRules
 from hgraph_oms.pre_trade import OVERRIDE_ACTIONS
 from hgraph_oms.products import find_product, products_from_settings
@@ -85,6 +86,7 @@ def credit_rules_from_settings() -> CreditRules:
     return CreditRules(
         override_approvals=approvals,
         clearing_broker_credit=broker == "true",
+        needs_firm_position=bool(firm_position_topic()),
         limit_extensions=extensions == "true",
         products=products,
         reference_prices=prices,

@@ -37,6 +37,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       TRADE_KAFKA_TOPIC: ${TRADE_KAFKA_TOPIC:-trades.booked}
       TRADE_REPLY_KAFKA_TOPIC: ${TRADE_REPLY_KAFKA_TOPIC:-}
+      FIRM_POSITION_KAFKA_TOPIC: ${FIRM_POSITION_KAFKA_TOPIC:-}
     depends_on:
       kafka:
         condition: service_healthy
