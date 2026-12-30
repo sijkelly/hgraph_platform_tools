@@ -116,3 +116,21 @@ def test_the_screens_are_told_which_products_are_options(client):
     products = {p["instrument"]: p for p in client.get("/api/v1/products").json()}
     assert (products[OTC.name]["kind"], products[OTC.name]["exercise_style"]) == ("option", "European")
     assert (products["WTI Crude Oil"]["kind"], products["WTI Crude Oil"]["exercise_style"]) == ("swap", "")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "buy 5 lots HH Feb 2090 4.00 calls @ 0.25",
+        "buy WTI Q1 2090: Jan 0.5k @ 72, Feb 1k @ 71, Mar 1.5k @ 70",
+    ],
+)
+def test_a_typed_order_can_be_sent_as_it_was_read(client, text):
+    read = client.post("/api/v1/orders/parse-nlp", json={"text": f"{text} from ACME"}).json()
+    assert read["warnings"] == []
+    fields = {name: field["value"] for name, field in read.items() if isinstance(field, dict)}
+    order = {**fields, "months": read["months"], "portfolio": "GAS", "book": "B1"}
+    r = client.post("/api/v1/orders", json=order)
+    assert r.status_code in (200, 201), r.text
+    assert (r.json()["strike"] or None) == ("4" if "calls" in text else None)
+    assert len(r.json()["months"]) == (0 if "calls" in text else 3)
