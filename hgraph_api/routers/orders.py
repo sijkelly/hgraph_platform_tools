@@ -63,7 +63,7 @@ from hgraph_oms.model import (
     RequestCreditExtension,
 )
 from hgraph_oms.model import OrderResponse as EngineResponse
-from hgraph_oms.products import find_product
+from hgraph_oms.products import check_contract, check_whole_lots, find_product
 from hgraph_oms.state_machine import validate_details
 from hgraph_oms.trade_replies import REJECTED
 
@@ -258,9 +258,27 @@ def order_details_from_request(request_body: CreateOrderRequest, request: Reques
     if invalid:
         raise HTTPException(status_code=400, detail=invalid)
     try:
-        return replace(details, instrument=find_product(details.instrument, products_in_use(request.app)).name)
+        product = find_product(details.instrument, products_in_use(request.app))
     except ValueError:
         return details  # not one of ours: the credit check refuses it, which puts it on record
+    try:
+        check_contract(details.quantity, details.unit, details.delivery_period, product)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return replace(details, instrument=product.name)
+
+
+def _require_whole_lots(request: Request, order: OrderSnapshot, quantity: float | None) -> None:
+    """Refuse part of a lot of a future with 400, whether it amends the order, fills it or corrects a trade."""
+    try:
+        product = find_product(order.details.instrument, products_in_use(request.app))
+    except ValueError:
+        return  # it has left the product list since, so nothing says that it is a future
+    if quantity is not None:
+        try:
+            check_whole_lots(quantity, product)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
 
 def submit_new_order(request: Request, details: OrderDetails, *, order_id: str | None = None) -> OrderResponse:
@@ -327,6 +345,7 @@ def update_order(order_id: str, request_body: UpdateOrderRequest, request: Reque
             quantity=None if body.quantity is None else _number(body.quantity, "Quantity"),
             price=None if body.price is None else _number(body.price, "Price"),
         )
+        _require_whole_lots(request, order, message.quantity)
         _refresh_credit(request, engine, order.details.counterparty)
     elif body.status == OrderStatus.PENDING.value:
         raise HTTPException(status_code=409, detail="An order cannot be moved back to 'Pending'")
@@ -340,6 +359,7 @@ def update_order(order_id: str, request_body: UpdateOrderRequest, request: Reque
         message = CancelOrder(order_id=order_id, user_id=user_id, reason=body.reason)
     else:
         message = _fill_to_status(order, body, user_id)
+        _require_whole_lots(request, order, message.quantity)
 
     return _apply(request, engine, message)
 
@@ -372,6 +392,7 @@ def fill_order_endpoint(order_id: str, request_body: FillRequest, request: Reque
     engine = _engine(request)
     order = _existing(engine, order_id)
     quantity = _number(request_body.quantity, "Quantity")
+    _require_whole_lots(request, order, quantity)
     message = _fill_message(order, _user_id(request), quantity, request_body.price, request_body.fill_id.strip())
     return _apply(request, engine, message)
 
@@ -461,6 +482,7 @@ def correct_trade(trade_id: str, request_body: CorrectTradeRequest, request: Req
         portfolio=None if body.portfolio is None else body.portfolio.strip(),
         book=None if body.book is None else body.book.strip(),
     )
+    _require_whole_lots(request, _existing(_engine(request), trade.order_id), message.quantity)
     return _change_trade(request, trade_id, message)
 
 

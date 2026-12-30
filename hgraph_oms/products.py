@@ -2,7 +2,8 @@
 The products the desk trades, and what an order's quantity means for each.
 
 A product turns the instrument name on an order into something that can be valued and booked: the
-index it settles against, its currency and price unit, and how big a lot is.  Each deployment gives
+index it settles against, its currency and price unit, and how big a lot is.  It is either a swap or an
+exchange future.  Each deployment gives
 its own list in a JSON file (``PRODUCTS_FILE``); :data:`DEFAULT_PRODUCTS` is demo data.
 """
 
@@ -26,6 +27,8 @@ __all__ = (
     "parse_delivery_period",
     "QuantityTerms",
     "usable_units",
+    "check_contract",
+    "check_whole_lots",
     "quantity_terms",
     "priced_quantity",
     "load_products",
@@ -38,17 +41,19 @@ class ProductSpec:
     """Reference data that turns an order's instrument name into a bookable product.
 
     :param pricing_instrument: Key into the booking pipeline's instrument mappings (e.g. ``outright``).
-    :param commodity_reference: The floating price index the swap settles against.
+        ``future`` makes it an exchange future, traded in whole lots of one contract month.
+    :param commodity_reference: The price index a swap settles against, or what a future is on.
     :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
     :param aliases: Other names traders use for exactly this product.  An order can use one in place of the name.
     :param tickers: Futures roots for it, so that ``NG`` lets ``NGG27`` be read as February 2027.
     :param timezone: Where the commodity is delivered, as an IANA name.  A month in which the clocks change
         there has an hour more or less of delivery.
-    :param exchange: The exchange whose settlement prices it, if there is one.  It goes with each trade, because
+    :param exchange: The exchange a future is listed on, or whose settlement prices a swap, if any.  It goes with each trade, because
         exchanges end their business day at different times.
     :param lot_size: How much one lot is, in ``lot_unit``.  Without it, orders in lots are refused.
     :param lot_unit: The unit of ``lot_size``.  A lot is normally per month of delivery (``MMBtu/month``) or a
         rate (``MW``), so that 10 lots of a quarter are three times 10 lots of a month.
+    :param contract_code: The exchange's own code for a future (``NG``).  Swaps have none.
     """
 
     name: str
@@ -63,6 +68,11 @@ class ProductSpec:
     lot_size: float = 0.0
     lot_unit: str = ""
     exchange: str = ""
+    contract_code: str = ""
+
+    @property
+    def is_future(self) -> bool:
+        return map_pricing_instrument(self.pricing_instrument)[0] == "future"
 
 
 # Demo reference data, used until a deployment gives its own list in PRODUCTS_FILE
@@ -220,6 +230,8 @@ def _unit_name(unit: str) -> str:
 
 def usable_units(product: ProductSpec) -> tuple[str, ...]:
     """Return the units an order for this product can be in."""
+    if product.is_future:
+        return ("lots",)
     unit = product.price_unit
     return (
         *((unit, f"{unit}/day", f"{unit}/month") if unit else ()),
@@ -257,6 +269,29 @@ def quantity_terms(unit: str, product: ProductSpec) -> QuantityTerms:
     raise ValueError(f"{problem} for {product.name} (use {usable})")
 
 
+def check_whole_lots(quantity: float, product: ProductSpec) -> None:
+    """:raises ValueError: If this is part of a lot of a future.  Other products can be any size."""
+    if product.is_future and quantity != int(quantity):
+        raise ValueError(f"{product.name} trades in whole lots, not {quantity:g}")
+
+
+def check_contract(quantity: float, unit: str, delivery_period: str, product: ProductSpec) -> None:
+    """Check that an order for a future names something the exchange lists: whole lots of one contract month.
+
+    :raises ValueError: If it does not.  Any other product passes.
+    """
+    if not product.is_future:
+        return
+    if _unit_name(unit) not in _LOTS:
+        raise ValueError(f"{product.name} is a future, so its quantity must be in lots, not '{unit}'")
+    check_whole_lots(quantity, product)
+    if not delivery_period.strip():
+        raise ValueError(f"{product.name} is a future, so it needs a contract month")
+    start, end = parse_delivery_period(delivery_period)
+    if (start.year, start.month) != (end.year, end.month):
+        raise ValueError(f"{product.name} is a future, so it is for one contract month, not '{delivery_period}'")
+
+
 @lru_cache(maxsize=1024)
 def _deliveries(delivery_period: str, frequency: str, zone: str) -> float:
     """How many times a quantity is delivered. Cached: every open order is valued again on each credit check."""
@@ -287,6 +322,7 @@ def priced_quantity(quantity: float, unit: str, delivery_period: str, product: P
 # ---------------------------------------------------------------------------
 
 _REQUIRED = ("name", "commodity_reference", "currency", "price_unit")
+_FUTURE_REQUIRED = ("exchange", "contract_code", "lot_size", "lot_unit")
 _LISTS = ("aliases", "tickers")
 
 
@@ -349,8 +385,16 @@ def _product(row: Any) -> ProductSpec:
         raise ValueError(f"{', '.join(missing)} must be given")
 
     product = ProductSpec(**values)
-    if map_pricing_instrument(product.pricing_instrument) != ("swap", "fixedFloat"):
-        raise ValueError("pricing_instrument must be a fixed-for-floating swap, such as 'outright'")
+    if product.pricing_instrument != "future" and map_pricing_instrument(product.pricing_instrument) != (
+        "swap",
+        "fixedFloat",
+    ):
+        raise ValueError("pricing_instrument must be 'future' or a fixed-for-floating swap, such as 'outright'")
+    if product.is_future:
+        if missing := [name for name in _FUTURE_REQUIRED if not getattr(product, name)]:
+            raise ValueError(f"a future also needs {', '.join(missing)}")
+    elif product.contract_code:
+        raise ValueError("contract_code is only for a future")
     if not re.fullmatch(r"[A-Z]{3}", product.currency):
         raise ValueError(f"currency must be a code such as USD, not '{product.currency}'")
     try:

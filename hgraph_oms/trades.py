@@ -25,6 +25,7 @@ from hgraph_oms.model import CancelFill, CorrectFill, FillOrder, OrderMessage, O
 from hgraph_oms.products import (
     DEFAULT_PRODUCTS,
     ProductSpec,
+    check_contract,
     find_product,
     parse_delivery_period,
     priced_quantity,
@@ -172,7 +173,8 @@ def ticket_to_trade_data(
     """Convert a ticket into the booking pipeline's trade input.
 
     Orders are booked as fixed-for-floating swaps on the product's price index over the
-    delivery period: the buyer pays the fill price and receives the index.
+    delivery period: the buyer pays the fill price and receives the index.  A product that is an exchange
+    future is booked as one, in lots of its contract month.
 
     :param internal_party: Our own legal entity on the trade.
     :raises ValueError: If the ticket cannot be booked as it stands — unknown instrument,
@@ -189,20 +191,7 @@ def ticket_to_trade_data(
     start, end = parse_delivery_period(ticket.delivery_period)
     trade_date = ticket.executed_at.date().isoformat() if ticket.executed_at else ""
 
-    buying = ticket.side == "Buy"
-    fixed_payer, fixed_receiver = (
-        (internal_party, ticket.counterparty) if buying else (ticket.counterparty, internal_party)
-    )
-    terms = quantity_terms(ticket.unit, product)
-    leg_quantity: dict[str, Any] = {
-        "quantityUnit": terms.unit,
-        "quantityFrequency": terms.frequency,
-        "quantity": ticket.quantity * terms.size,
-        "totalNotionalQuantity": priced_quantity(ticket.quantity, ticket.unit, ticket.delivery_period, product),
-        "totalNotionalQuantityUnit": product.price_unit,
-    }
-
-    return {
+    common = {
         "tradeType": ticket.trade_type,
         "instrument": product.pricing_instrument,
         "trade_id": ticket.trade_id,
@@ -218,14 +207,43 @@ def ticket_to_trade_data(
         "book": {"internal": ticket.book, "external": ""},
         "traders": {"internal": ticket.trader, "external": ""},
         "buy_sell": ticket.side.lower(),
-        "effective_date": start.isoformat(),
-        "termination_date": end.isoformat(),
         "commodity": product.commodity_reference,
         "asset": product.asset,
-        "qty": ticket.quantity,
-        "unit": ticket.unit,
         "price": ticket.price,
         "currency": product.currency,
+    }
+    total = priced_quantity(ticket.quantity, ticket.unit, ticket.delivery_period, product)
+    if product.is_future:
+        check_contract(ticket.quantity, ticket.unit, ticket.delivery_period, product)
+        return common | {
+            "contract_code": product.contract_code,
+            "contract_month": f"{start:%Y-%m}",
+            "contract_price": ticket.price,
+            "price_unit": product.price_unit,
+            "paymentCurrency": product.currency,
+            "lots": int(ticket.quantity),
+            "qty": total,
+            "unit": product.price_unit,
+        }
+
+    buying = ticket.side == "Buy"
+    fixed_payer, fixed_receiver = (
+        (internal_party, ticket.counterparty) if buying else (ticket.counterparty, internal_party)
+    )
+    terms = quantity_terms(ticket.unit, product)
+    leg_quantity: dict[str, Any] = {
+        "quantityUnit": terms.unit,
+        "quantityFrequency": terms.frequency,
+        "quantity": ticket.quantity * terms.size,
+        "totalNotionalQuantity": total,
+        "totalNotionalQuantityUnit": product.price_unit,
+    }
+
+    return common | {
+        "effective_date": start.isoformat(),
+        "termination_date": end.isoformat(),
+        "qty": ticket.quantity,
+        "unit": ticket.unit,
         "fixed_leg_price": ticket.price,
         "float_leg_reference": product.commodity_reference,
         # The keys the swap builder reads for the economics

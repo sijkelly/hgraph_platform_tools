@@ -2,7 +2,7 @@
 Turns a booked trade message into a request to book a deal in Openlink Endur.
 
 Endur identifies counterparties, portfolios, price indexes and units by names each customer has chosen,
-and books a deal from one of the customer's own templates.  :class:`EndurMapping` holds those names, and
+and books a deal from one of the customer's own templates, or on a holding instrument if it is a future.  :class:`EndurMapping` holds those names, and
 :func:`endur_request` applies them.  Nothing is guessed: a trade that needs a name the mapping does not have
 cannot be sent until someone adds it.
 
@@ -45,6 +45,7 @@ class EndurMapping:
     :param counterparties: Endur business unit for each counterparty symbol.
     :param portfolios: Endur portfolio for each ``portfolio`` or, more precisely, ``portfolio/book``.
     :param products: Template and index for each product's ``commodity_reference``.
+    :param futures: Holding instrument for each future, by exchange and contract code (``NYMEX NG``).
     :param units: Endur's name for each unit.
     :param traders: Endur name for each user ID.  Empty: deals are sent without a trader.
     :param info_fields: Extra fields to fill on the deal: the Endur field name, and which of our values goes in it.
@@ -56,6 +57,7 @@ class EndurMapping:
     portfolios: Mapping[str, str]
     products: Mapping[str, EndurProduct]
     units: Mapping[str, str]
+    futures: Mapping[str, str] = field(default_factory=dict)
     traders: Mapping[str, str] = field(default_factory=dict)
     info_fields: Mapping[str, str] = field(default_factory=dict)
 
@@ -113,6 +115,7 @@ def parse_endur_mapping(data: Any) -> EndurMapping:
         portfolios=_names(data["portfolios"], "portfolios"),
         products=products,
         units=_names(data["units"], "units"),
+        futures=_names(data.get("futures", {}), "futures"),
         traders=_names(data.get("traders", {}), "traders"),
         info_fields=info_fields,
     )
@@ -148,20 +151,61 @@ def _portfolio(mapping: EndurMapping, portfolio: str, book: str) -> str:
     return in_book or _lookup(mapping.portfolios, portfolio, "portfolio")
 
 
+def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: EndurMapping) -> dict[str, Any]:
+    fixed = swap["fixedLeg"]
+    price, quantity = fixed["fixedPrice"], fixed["notionalQuantity"]
+    payer = fixed["payerPartyReference"]["href"]
+    product = _lookup(mapping.products, swap["floatingLeg"]["commodity"]["instrumentId"], "product")
+    if payer not in (internal, external) or internal == external:
+        raise ValueError("The trade does not say which side we are on")
+    return {
+        "template": product.template,
+        # The buyer pays the fixed price and receives the index
+        "buySell": "Buy" if payer == internal else "Sell",
+        "startDate": swap["effectiveDate"]["adjustableDate"]["unadjustedDate"],
+        "endDate": swap["terminationDate"]["adjustableDate"]["unadjustedDate"],
+        "index": product.index,
+        "fixedPrice": price["price"],
+        "currency": price["priceCurrency"],
+        "priceUnit": _lookup(mapping.units, price["priceUnit"], "unit"),
+        "quantity": quantity["quantity"],
+        "quantityUnit": _lookup(mapping.units, quantity["quantityUnit"], "unit"),
+        "quantityFrequency": quantity["quantityFrequency"],
+        "totalQuantity": fixed["totalNotionalQuantity"],
+        "totalQuantityUnit": _lookup(mapping.units, fixed["totalNotionalQuantityUnit"], "unit"),
+    }
+
+
+def _future_terms(future: Mapping[str, Any], mapping: EndurMapping) -> dict[str, Any]:
+    if future["buySell"] not in ("buy", "sell"):
+        raise ValueError("The trade does not say which side we are on")
+    quantity = future["notionalQuantity"]
+    return {
+        "holdingInstrument": _lookup(mapping.futures, f"{future['exchange']} {future['contractCode']}", "future"),
+        "contractMonth": future["contractMonth"],
+        "buySell": future["buySell"].capitalize(),
+        "lots": future["numberOfLots"],
+        "price": future["contractPrice"],
+        "currency": future["paymentCurrency"],
+        "priceUnit": _lookup(mapping.units, future["priceUnit"], "unit"),
+        "totalQuantity": quantity["quantity"],
+        "totalQuantityUnit": _lookup(mapping.units, quantity["unit"], "unit"),
+    }
+
+
 def endur_request(message: Mapping[str, Any], mapping: EndurMapping) -> dict[str, Any]:
     """Convert a booked trade message into a deal request.
 
     ``reference`` is the same on every version of a trade, so the Endur side can find the deal again.
 
-    :raises ValueError: If the trade is not a commodity swap, or needs a name the mapping does not have.
+    :raises ValueError: If the trade is not a commodity swap or future, or needs a name the mapping does not have.
     """
     try:
         action = _ACTIONS[message["messageHeader"]["messageType"]]
         header = message["tradeHeader"]["tradeHeader"]
-        swap = message["tradeEconomics"]["commoditySwap"]
+        economics = message["tradeEconomics"]
         internal, external = (header["parties"][0]["internalParty"], header["parties"][1]["externalParty"])
         portfolio, book = header["portfolio"]["internalPortfolio"], header["book"]["internalBook"]
-        fixed, floating = swap["fixedLeg"], swap["floatingLeg"]
         values = {
             "tradeId": header["partyTradeIdentifier"]["tradeId"],
             "version": header["partyTradeIdentifier"]["version"],
@@ -173,11 +217,10 @@ def endur_request(message: Mapping[str, Any], mapping: EndurMapping) -> dict[str
             "executedAt": header.get("executedAt", ""),
             "exchange": header.get("exchange", ""),
         }
-        price, quantity = fixed["fixedPrice"], fixed["notionalQuantity"]
-        payer = fixed["payerPartyReference"]["href"]
-        product = _lookup(mapping.products, floating["commodity"]["instrumentId"], "product")
-        if payer not in (internal, external) or internal == external:
-            raise ValueError("The trade does not say which side we are on")
+        if "commodityFuture" in economics:
+            terms = _future_terms(economics["commodityFuture"], mapping)
+        else:
+            terms = _swap_terms(economics["commoditySwap"], internal, external, mapping)
         request = {
             "requestVersion": REQUEST_VERSION,
             "action": action,
@@ -185,26 +228,13 @@ def endur_request(message: Mapping[str, Any], mapping: EndurMapping) -> dict[str
             "version": values["version"],
             "changeReason": values["changeReason"],
             "dealStatus": mapping.deal_status,
-            "template": product.template,
             "tradeDate": header["tradeDate"],
             "executedAt": values["executedAt"],
             "exchange": values["exchange"],
             "internalBusinessUnit": mapping.internal_business_unit,
             "externalBusinessUnit": _lookup(mapping.counterparties, external, "counterparty"),
             "internalPortfolio": _portfolio(mapping, portfolio, book),
-            # The buyer pays the fixed price and receives the index
-            "buySell": "Buy" if payer == internal else "Sell",
-            "startDate": swap["effectiveDate"]["adjustableDate"]["unadjustedDate"],
-            "endDate": swap["terminationDate"]["adjustableDate"]["unadjustedDate"],
-            "index": product.index,
-            "fixedPrice": price["price"],
-            "currency": price["priceCurrency"],
-            "priceUnit": _lookup(mapping.units, price["priceUnit"], "unit"),
-            "quantity": quantity["quantity"],
-            "quantityUnit": _lookup(mapping.units, quantity["quantityUnit"], "unit"),
-            "quantityFrequency": quantity["quantityFrequency"],
-            "totalQuantity": fixed["totalNotionalQuantity"],
-            "totalQuantityUnit": _lookup(mapping.units, fixed["totalNotionalQuantityUnit"], "unit"),
+            **terms,
             "infoFields": {name: str(values[value]) for name, value in mapping.info_fields.items()},
         }
     except (KeyError, IndexError, TypeError) as exc:
@@ -224,13 +254,17 @@ def endur_gaps(
 ) -> dict[str, tuple[str, ...]]:
     """Return the names this deployment uses that the mapping does not have, by kind."""
     products = tuple(products)
-    units = {quantity_terms(unit, product).unit for product in products for unit in usable_units(product)}
+    swaps = [product for product in products if not product.is_future]
+    futures = [product for product in products if product.is_future]
+    units = {quantity_terms(unit, product).unit for product in swaps for unit in usable_units(product)}
+    units |= {product.price_unit for product in futures}
     # A portfolio may be mapped book by book instead
     mapped_portfolios = {name for key in mapping.portfolios for name in (key, key.partition("/")[0])}
     gaps = {
         "counterparties": set(counterparties) - set(mapping.counterparties),
         "portfolios": set(portfolios) - mapped_portfolios,
-        "products": {product.commodity_reference for product in products} - set(mapping.products),
+        "products": {product.commodity_reference for product in swaps} - set(mapping.products),
+        "futures": {f"{product.exchange} {product.contract_code}" for product in futures} - set(mapping.futures),
         "units": units - set(mapping.units),
         "traders": set(traders) - set(mapping.traders) if mapping.traders else set(),
     }
