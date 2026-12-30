@@ -53,7 +53,8 @@ notification pipelines for commodity and financial trade processing.
   used is not given back until the credit system reports again.
   `GET /api/v1/trades/{id}/history` shows every version, who made it and why.
 - **Desk position** — `GET /api/v1/positions` gives what the desk has bought, sold and is long or short, by product
-  and delivery month, in the unit the product is priced in. It counts every trade made here that is not cancelled,
+  and delivery month, in the unit the product is priced in. `net_lots` is the net in lots: above zero is long, below
+  is short, and it is empty if the product has no lot size. It counts every trade made here that is not cancelled,
   booked or not, but knows nothing of trades entered straight into the ETRM. A quarter or year is split into its
   months; a total volume is spread evenly over the days. The current month counts in full, and past months are left
   out. Trades that cannot be counted are listed in `uncounted` with the reason.

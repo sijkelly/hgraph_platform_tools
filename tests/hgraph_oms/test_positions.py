@@ -36,6 +36,23 @@ def test_buys_and_sells_are_netted_across_units_and_names():
     assert (position.bought, position.sold, position.net, position.trades) == (15_000, 20_000, -5_000, 3)
 
 
+@pytest.mark.parametrize(
+    "instrument,quantity,unit,expected",
+    [
+        (_GAS, 5.0, "lots", [5, 5, 5]),
+        (_GAS, 90_000.0, "MMBtu", [3.1, 2.8, 3.1]),  # a total over 90 days
+        ("TTF", 3.0, "MW", [3, 3, 3]),  # however many hours the month has
+        ("TTF", 744.0, "MWh/month", [1, 744 / 672, 744 / 743]),
+        ("PJM West", 3.0, "MW", [None, None, None]),  # no lot size
+    ],
+)
+def test_the_net_is_also_in_lots(instrument, quantity, unit, expected):
+    for side, sign in (("Buy", 1), ("Sell", -1)):
+        order = _order(quantities=(quantity,), instrument=instrument, unit=unit, side=side, period="Q1 2027")
+        wanted = [lots and pytest.approx(sign * lots, abs=1e-6) for lots in expected]
+        assert [p.net_lots for p in _positions(order)] == wanted
+
+
 def test_opposite_trades_leave_exactly_nothing():
     (position,) = _positions(_order("O1", quantities=(0.1, 0.2)), _order("O2", quantities=(0.3,), side="Sell"))
     assert position.net == 0

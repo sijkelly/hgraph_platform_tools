@@ -25,6 +25,7 @@ class Position:
 
     :param month: The delivery month, as ``2027-01``.
     :param unit: The unit the product is priced in, which every quantity here is in.
+    :param lot: How much one lot delivers in the month, in ``unit``; 0 if the product has no lot size.
     :param trades: How many trades deliver in the month.  A trade for a quarter counts in all three.
     """
 
@@ -33,12 +34,18 @@ class Position:
     unit: str
     bought: float
     sold: float
+    lot: float
     trades: int
 
     @property
     def net(self) -> float:
         """Above zero when the desk is long, below when it is short."""
         return round(self.bought - self.sold, 6)
+
+    @property
+    def net_lots(self) -> float | None:
+        """The same in lots, or ``None`` if the product has no lot size."""
+        return round((self.bought - self.sold) / self.lot, 6) if self.lot else None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -111,6 +118,7 @@ def desk_positions(
             unit=product.price_unit,
             bought=round(bought[product.name, month], 6),
             sold=round(sold[product.name, month], 6),
+            lot=priced_quantity(1.0, "lots", month, product) if product.lot_size else 0.0,
             trades=trades[product.name, month],
         )
         for product in products
