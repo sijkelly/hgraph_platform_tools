@@ -17,10 +17,12 @@ from hgraph_oms.model import (
     CorrectFill,
     CreditPosition,
     FillOrder,
+    FirmPosition,
+    HeldElsewhere,
     NewOrder,
     RequestCreditExtension,
 )
-from hgraph_oms.order_book import process_messages
+from hgraph_oms.order_book import listed_positions, process_messages
 from hgraph_oms.position_limits import ListedPositions
 from hgraph_oms.products import DEFAULT_PRODUCTS, load_products, product_row
 from tests.hgraph_oms.test_futures import FUTURE
@@ -255,3 +257,43 @@ def test_a_contract_has_one_set_of_limits_and_a_swap_has_none(tmp_path):
         _load(tmp_path, product_row(NG), {**product_row(MINI), "position_limits": limits})
     with pytest.raises(ValueError, match="only for a future or a listed option"):
         _load(tmp_path, {**product_row(DEFAULT_PRODUCTS[0]), "position_limits": limits})
+
+
+def _use(orders, firm=None, at=JANUARY):
+    return listed_positions(orders.values(), RULES, firm=firm).against_limits(at=at)
+
+
+def test_the_use_of_each_limit_is_what_the_check_goes_by():
+    orders = {}
+    _reasons(
+        *_filled("A", "Buy", 12),
+        _new("B", "Buy", 5),
+        *_filled("C", "Sell", 30, "March 2027"),
+        *_filled("D", "Buy", 7, "April 2027", LISTED.name, option_type="Call", strike=4.0),
+        orders=orders,
+    )
+    elsewhere = HeldElsewhere(instrument=NG.name, month="2027-03", lots=-9.0)
+    firm = FirmPosition(as_of=JANUARY, elsewhere=(elsewhere,))
+    in_spot = JANUARY.replace(day=23)
+    (used,) = _use(orders, firm, at=in_spot)
+    assert used.instrument == NG.name
+    assert [(m.month, m.net, m.most_long, m.most_short, m.limit, m.is_spot) for m in used.months] == [
+        ("2027-02", 12, 17, -12, 20, True),
+        ("2027-03", -39, -39, 39, 60, False),
+        ("2027-04", 0, 7, 0, 60, False),
+    ]
+    every = used.all_months
+    assert (every.net, every.most_long, every.most_short, every.limit) == (-27, -15, 27, 100)
+
+    for month, side, room in (("February 2027", "Buy", 3), ("March 2027", "Sell", 21), ("April 2027", "Buy", 53)):
+        for lots, fits in ((room, True), (room + 1, False)):
+            positions = listed_positions(orders.values(), RULES, firm=firm)
+            _, (answer,) = process_messages(
+                dict(orders), (_new("N", side, lots, month),), CREDIT, {}, at=in_spot, rules=RULES, positions=positions
+            )
+            assert (answer.reason == "") is fits, answer.reason
+
+
+def test_a_contract_with_nothing_held_still_shows_its_limit():
+    (used,) = _use({})
+    assert used.months == () and (used.all_months.net, used.all_months.limit) == (0, 100)

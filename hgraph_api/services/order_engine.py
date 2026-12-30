@@ -45,7 +45,15 @@ from hgraph_oms.settings import database_target, tenant_id
 from hgraph_oms.strips import with_months
 from hgraph_oms.topic_listener import TopicListener, kafka_topic_receiver
 from hgraph_oms.trade_replies import TradeReplyListener
-from hgraph_oms.model import CreditExtension, CreditPosition, OrderDetails, OrderSnapshot, StripMonth
+from hgraph_oms.model import (
+    CreditExtension,
+    CreditPosition,
+    FirmLimits,
+    FirmPosition,
+    OrderDetails,
+    OrderSnapshot,
+    StripMonth,
+)
 
 __all__ = (
     "ORDER_EVENTS_DB",
@@ -59,6 +67,7 @@ __all__ = (
     "get_trade_booker",
     "products_in_use",
     "products_with_limits",
+    "firm_reports",
     "check_credit_message_settings",
     "stop_order_engine",
     "stop_engine_without_lock",
@@ -304,10 +313,14 @@ def products_in_use(app: FastAPI) -> tuple[ProductSpec, ...]:
 def products_with_limits(app: FastAPI) -> tuple[ProductSpec, ...]:
     """Return the same with the position limits in force, which can be the firm's."""
     products = products_in_use(app)
-    if not firm_limits_topic():
-        return products
-    store = FirmLimitsStore(order_db_target(app, getattr(app.state, "db_dir", "."), FIRM_POSITION_DB))
-    return with_firm_limits(products, store.latest())
+    return with_firm_limits(products, firm_reports(app)[1]) if firm_limits_topic() else products
+
+
+def firm_reports(app: FastAPI) -> tuple[FirmPosition | None, FirmLimits | None]:
+    """Return what the firm holds elsewhere and its limits, each as last reported if this deployment takes it in."""
+    db = order_db_target(app, getattr(app.state, "db_dir", "."), FIRM_POSITION_DB)
+    position = FirmPositionStore(db).latest() if firm_position_topic() else None
+    return position, FirmLimitsStore(db).latest() if firm_limits_topic() else None
 
 
 def get_trade_booker(app: FastAPI) -> TradeBooker:

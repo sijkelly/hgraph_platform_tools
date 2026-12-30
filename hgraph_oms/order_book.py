@@ -54,7 +54,7 @@ from hgraph_oms.pre_trade import (
 from hgraph_oms.products import ProductSpec, find_product
 from hgraph_oms.state_machine import amended_details, apply_message
 
-__all__ = ("OrderBookOutput", "OrdersByCounterparty", "process_messages", "order_book")
+__all__ = ("OrderBookOutput", "OrdersByCounterparty", "listed_positions", "process_messages", "order_book")
 
 
 class OrdersByCounterparty:
@@ -225,12 +225,17 @@ def _accepted_without_room(
     return message, ". ".join([failure, *waiting])
 
 
-def _positions_from(
+def listed_positions(
     orders: Iterable[OrderSnapshot],
     rules: CreditRules,
     limits: FirmLimits | None = None,
     firm: FirmPosition | None = None,
 ) -> ListedPositions:
+    """Work out the positions in exchange contracts from every order.
+
+    :param limits: The firm's limits, if the rules say it sends them and it has.
+    :param firm: What the firm holds elsewhere, if it has reported it.
+    """
     positions = ListedPositions(
         with_firm_limits(rules.products, limits) if rules.needs_firm_limits else rules.products,
         needs_firm=rules.needs_firm_position,
@@ -275,7 +280,7 @@ def process_messages(
     if by_counterparty is None:
         by_counterparty = OrdersByCounterparty(orders.values())
     if positions is None:
-        positions = _positions_from(orders.values(), rules)
+        positions = listed_positions(orders.values(), rules)
     changed: dict[str, OrderSnapshot] = {}
     responses: list[OrderResponse] = []
 
@@ -374,7 +379,7 @@ def order_book(
         _state.seeded = True
         _state.orders.update({o.order_id: o for o in initial_orders})
         _state.by_counterparty = OrdersByCounterparty(_state.orders.values())
-        _state.positions = _positions_from(_state.orders.values(), rules)
+        _state.positions = listed_positions(_state.orders.values(), rules)
 
     if firm is not None and firm.valid and firm.last_modified_time != _state.firm_set_at:
         _state.firm_set_at = firm.last_modified_time
@@ -383,7 +388,7 @@ def order_book(
         # Which contracts count together can change with them, so this goes through every order; it is seldom
         _state.limits_set_at = limits.last_modified_time
         held_by_firm = firm.value if firm is not None and firm.valid else None
-        _state.positions = _positions_from(_state.orders.values(), rules, limits.value, held_by_firm)
+        _state.positions = listed_positions(_state.orders.values(), rules, limits.value, held_by_firm)
 
     credit_now = dict(credit.value) if credit.valid else {}
     held = dict(permissions.value) if permissions.valid else {}
