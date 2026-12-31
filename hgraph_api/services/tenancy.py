@@ -9,7 +9,7 @@ apart when they share infrastructure:
 * its PostgreSQL schema (:func:`database_schema`), so tenants can share one
   database server, and
 * the organisation its users' tokens must belong to (``OIDC_TENANT_CLAIM``,
-  checked in :mod:`hgraph_api.services.tokens`), so tenants can share one
+  checked in :mod:`hgraph_sign_in.tokens`), so tenants can share one
   identity provider.
 
 With ``TENANT_ID`` unset the deployment is single-tenant and neither applies.

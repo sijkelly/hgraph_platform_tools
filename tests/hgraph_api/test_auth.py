@@ -16,7 +16,8 @@ from hgraph_api.app import create_app
 from tests.credit_lines import grant_credit
 from hgraph_api.client_auth import BearerTokenAuth, ClientAuthError, ClientCredentialsAuth, client_auth_from_env
 from hgraph_api.services import tokens
-from hgraph_api.services.tokens import OIDC, TokenError, TokenServiceError, TokenVerifier, auth_settings
+from hgraph_api.services.tokens import OIDC, auth_settings
+from hgraph_sign_in import TokenError, TokenServiceError, TokenVerifier
 
 ISSUER = "https://idp.example.test/"
 AUDIENCE = "oms-api"

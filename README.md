@@ -549,6 +549,7 @@ hgraph_platform_tools/
 │
 ├── hgraph_api/                         # FastAPI OMS service (REST + WebSocket)
 ├── hgraph_oms/                         # Order core: state machine, pre-trade checks, hgraph order book, engine
+├── hgraph_sign_in/                     # Company sign-on, shared with our other products
 ├── hgraph_admin/                       # Setting up a customer and checking a deployment is ready
 ├── hgraph_oap_adapter/                 # Adapters between hg_oap domain objects and the pipeline
 ├── hgraph_entitlements/                # Role-based access control

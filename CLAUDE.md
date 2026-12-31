@@ -1,6 +1,6 @@
 # AI Helper
 
-**Last Updated:** 2026-12-30
+**Last Updated:** 2026-12-31
 **Purpose:** Quick-start reference for initialising debugging/development sessions on the hgraph_platform_tools project.
 
 ---
@@ -110,6 +110,7 @@ Tests live in ``tests/`` and mirror the source directory structure:
 | ``hgraph_api/`` | ``tests/hgraph_api/`` |
 | ``hgraph_oms/`` | ``tests/hgraph_oms/`` |
 | ``hgraph_admin/`` | ``tests/hgraph_admin/`` |
+| ``hgraph_sign_in/`` | ``tests/hgraph_sign_in/`` |
 | ``hgraph_oap_adapter/`` | ``tests/hgraph_oap_adapter/`` |
 | ``hgraph_static_admin/`` | ``tests/hgraph_static_admin/`` |
 | ``scripts/demo/`` | ``tests/scripts/demo/`` |
@@ -186,7 +187,7 @@ hgraph_platform_tools/
 │   ├── mcp_server.py                   # MCP tools for AI agents (read + propose only)
 │   ├── client_auth.py                  # Bearer-token sign-in for API clients (MCP server)
 │   ├── services/trade_delivery.py      # Settings -> where booked trades are sent
-│   ├── services/tokens.py              # OIDC access-token verification
+│   ├── services/tokens.py              # Settings -> how the API signs people in
 │   ├── services/monitoring.py          # Health checks, status figures and /metrics (docs/monitoring.md)
 │   ├── services/tenancy.py             # TENANT_ID: one deployment per customer, schema per tenant
 │   └── middleware/auth.py              # Caller identity (X-User-Id or OIDC token) + entitlements check
@@ -221,6 +222,9 @@ hgraph_platform_tools/
 │   ├── settings_log.py                 # Who changed a price, rate or role on screen
 │   ├── engine_graph.py                 # hgraph wiring for the real-time engine
 │   └── engine.py                       # OrderEngine: runs the graph on a thread
+├── hgraph_sign_in/                     # Company sign-on for every product; installs alone, imports nothing else here
+│   ├── tokens.py                       # Checks a provider's tokens
+│   └── browser.py                      # Signs people in to a product whose own server draws its pages
 ├── hgraph_admin/                       # Setting up and looking after a deployment (docs/new-customer.md)
 │   ├── customer_file.py                # Checks the file describing a customer (pure)
 │   ├── customer_setup.py               # Compares it with the stores and applies the differences

@@ -70,6 +70,26 @@ what to put in the customer file or `hgraph-tools entitlements update`.
 - **Signing out** also signs the person out of the provider, so the next one at a shared computer cannot carry on as
   them. With a company-wide provider that may sign them out of other applications too.
 
+## Other products
+
+The checking lives in `hgraph_sign_in/`, a package of its own that needs nothing else from this repository. The API
+uses it, and so can any product we sell, installed alone:
+
+```bash
+pip install "hgraph-sign-in @ git+https://github.com/sijkelly/hgraph_platform_tools#subdirectory=hgraph_sign_in"
+```
+
+A product whose own server draws its pages, such as the position tool, uses `BrowserSignIn` from it. The company
+registers that product at its provider as an ordinary **web application**, with a redirect URI and a sign-out redirect
+URI, and the product is given `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`. It takes `OIDC_USER_CLAIM`,
+`OIDC_SCOPE`, `OIDC_JWKS_URL`, `OIDC_TENANT_CLAIM` and `TENANT_ID` too. Because one provider signs people in to all of
+them, someone already signed in to one product does not type a password for the next.
+
+- Tokens stay on the server. The browser only holds a random session ID.
+- Every five minutes the provider is asked whether the person may still come in, if it gives refresh tokens. Many only
+  do with `offline_access` in `OIDC_SCOPE`. Without one, a session lasts as long as its token.
+- If the provider is down, people already signed in carry on for up to an hour.
+
 ## Try it locally
 
 ```bash
