@@ -43,6 +43,11 @@ The project consumes hgraph as a dependency and follows its coding conventions.
     9, 14 and the way databases are opened. Its lists of existing exceptions may only get shorter.
 14. **No ETRM is hard-wired.** A customer may use any of them, so code, settings, messages and API say "ETRM". One may
     only be named in ``docs/``, and OpenLink is called that, not by its product name.
+15. **Nothing is reached without the company's sign-in.** Every product signs people in through the customer's own
+    provider, using ``hgraph_sign_in``. ``tests/hgraph_api/test_closed_by_default.py`` finds every endpoint and
+    WebSocket and fails if one answers a stranger, or somebody without a role; never add to its lists to make it pass.
+    Without sign-in (``AUTH_MODE=header``) only the same computer is answered. ``LOCAL_DEMO=true`` is for demos in a
+    container on your own computer, never for a customer.
 
 Before changing hgraph nodes or the engine's wiring, read ``.claude/skills/hgraph-nodes/SKILL.md``.
 
@@ -190,6 +195,7 @@ hgraph_platform_tools/
 │   ├── services/tokens.py              # Settings -> how the API signs people in
 │   ├── services/monitoring.py          # Health checks, status figures and /metrics (docs/monitoring.md)
 │   ├── services/tenancy.py             # TENANT_ID: one deployment per customer, schema per tenant
+│   ├── middleware/local_only.py        # Answers only this computer while nobody has to sign in
 │   └── middleware/auth.py              # Caller identity (X-User-Id or OIDC token) + entitlements check
 ├── hgraph_oms/                         # Order core (hgraph_api's order endpoints run on it)
 │   ├── model.py                        # Immutable messages, snapshots, responses

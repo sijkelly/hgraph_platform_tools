@@ -237,8 +237,8 @@ def test_every_write_endpoint_has_a_rule():
 
     writes = {(m, r.path.replace("{", "").replace("}", "")) for r in routes(create_app()) for m in r.methods - {"GET"}}
     assert len(writes) >= len(_WRITE_RULES)
-    assert [w for w in writes if _required_actions(*w) is None] == []
-    assert _required_actions("DELETE", "/api/v1/orders/O1") is None
+    assert [w for w in writes if _required_actions("anybody", *w) is None] == []
+    assert _required_actions("anybody", "DELETE", "/api/v1/orders/O1") is None
 
 
 # ---------- entering and filling ----------

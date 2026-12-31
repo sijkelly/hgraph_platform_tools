@@ -475,7 +475,7 @@ def _run_products(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 def _add_serve_parser(subparsers: argparse._SubParsersAction) -> None:
     p = subparsers.add_parser("serve", help="Start the OMS API server")
-    p.add_argument("--host", type=str, default=None, help="Bind host (default: 0.0.0.0)")
+    p.add_argument("--host", type=str, default=None, help="Bind host (default: 127.0.0.1, this computer only)")
     p.add_argument("--port", type=int, default=None, help="Bind port (default: 8000)")
     p.add_argument("--db-dir", type=str, default=None, help="Directory containing SQLite databases")
     p.add_argument("--reload", action="store_true", help="Enable auto-reload for development")
@@ -499,6 +499,14 @@ def _run_serve(args: argparse.Namespace) -> int:
 
     host = api_config["API_HOST"]
     port = int(api_config["API_PORT"])
+
+    from hgraph_api.middleware.local_only import check_exposure
+
+    try:
+        check_exposure(host)
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     logger.info("Starting OMS API server on %s:%d (db_dir=%s)", host, port, api_config["API_DB_DIR"])
     uvicorn.run(

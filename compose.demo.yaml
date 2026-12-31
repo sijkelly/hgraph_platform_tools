@@ -46,6 +46,7 @@ services:
       TRADE_KAFKA_TOPIC: demo.trades
       # Whatever the settings file below says, use the demo's own data
       AUTH_MODE: header
+      LOCAL_DEMO: "true" # the ports below are only open to this computer
       DATABASE_URL: ""
       TENANT_ID: ""
     # The API's AI model settings, given by run.sh --live. Without them no model is called

@@ -93,7 +93,7 @@ def load_secure_config() -> Dict[str, str]:
         # and entitlements; empty keeps each store in its own SQLite file
         "DATABASE_URL": os.getenv("DATABASE_URL", ""),
         # --- API authentication ---
-        # "header" trusts the X-User-Id header (development only); "oidc" requires bearer tokens
+        # "header" trusts X-User-Id, so it only answers this computer; "oidc" requires bearer tokens
         "AUTH_MODE": os.getenv("AUTH_MODE", "header"),
         "OIDC_ISSUER": os.getenv("OIDC_ISSUER", ""),
         "OIDC_AUDIENCE": os.getenv("OIDC_AUDIENCE", ""),

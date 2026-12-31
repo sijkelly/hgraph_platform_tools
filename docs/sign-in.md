@@ -1,5 +1,7 @@
 # Signing people in with a customer's identity provider
 
+Nobody else can reach the API without this: until it is set up, the API answers only the computer it runs on.
+
 With `AUTH_MODE=oidc` the API trusts nobody but the customer's identity provider: everyone signs in there, and the
 API checks the token it issues. This has been tested end to end with **Keycloak 26.8**, through the real front end.
 The steps for other providers below come from their documentation and **have not been tried**.

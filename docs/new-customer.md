@@ -13,7 +13,7 @@ Copy `.env.example` to `.env` and set at least:
 | Setting | What to put |
 |---|---|
 | `TENANT_ID` | A short name for the customer. Needed if customers share a database server or sign-in provider |
-| `AUTH_MODE=oidc` and the `OIDC_*` settings | The customer's sign-in provider: see [Signing people in](sign-in.md). Without this, anyone who can reach the API can act as anyone |
+| `AUTH_MODE=oidc` and the `OIDC_*` settings | The customer's sign-in provider: see [Signing people in](sign-in.md). Without this the API does not start. Never set `LOCAL_DEMO` for a customer: anyone who can reach the API could then act as anyone |
 | `INTERNAL_PARTY_ID` | The symbol of the customer's own legal entity, as in step 2 |
 | `PRODUCTS_FILE` | What the desk trades (see "Products" in the README) |
 | `TRADE_KAFKA_TOPIC`, `TRADE_REPLY_KAFKA_TOPIC`, `KAFKA_BOOTSTRAP_SERVERS` | Where booked trades go, and where the ETRM answers. For the ETRM, see [Sending trades to the ETRM](etrm.md) |

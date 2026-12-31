@@ -3,8 +3,8 @@
 #   docker compose up --build
 #
 # Needs the hg_oap fork checked out next to this repository (see README, "First Time Setup").
-# Settings come from .env if there is one (see .env.example); the image defaults are for
-# development, with callers identified by the unverified X-User-Id header.
+# Settings come from .env if there is one (see .env.example). It does not start until that says how people
+# sign in: AUTH_MODE=oidc, or LOCAL_DEMO=true for a demo without sign-in that only this computer can reach.
 
 services:
   api:

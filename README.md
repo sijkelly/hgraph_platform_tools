@@ -317,8 +317,10 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   settings.
 
 ### Authentication
-- **Development (`AUTH_MODE=header`, the default)** — The caller is whoever the `X-User-Id` header says.
-  Nothing verifies it, so use this only on a developer machine.
+- **Local demos (`AUTH_MODE=header`, the default)** — The caller is whoever the `X-User-Id` header says.
+  Nothing verifies it, so the API then answers only the computer it runs on, and refuses to start on an address
+  others can reach. In a container every caller looks like another computer: `LOCAL_DEMO=true` says that its port is
+  open to this one alone, as in `compose.yaml`.
 - **OpenID Connect (`AUTH_MODE=oidc`)** — Every request and WebSocket connection must carry a bearer token
   from your identity provider (Entra ID, Okta, Auth0, Keycloak, ...). Set `OIDC_ISSUER` and `OIDC_AUDIENCE`;
   the signing keys are found through the issuer's discovery document. The token's signature, issuer, audience
@@ -422,6 +424,10 @@ The image runs the OMS API as a non-root user and keeps all its state (order log
 entitlements, booked trade files) in `/data`. It needs the `hg_oap` fork checked out next to this repository,
 as in the setup above.
 
+It does not start until `.env` says how people sign in: `AUTH_MODE=oidc` and the `OIDC_*` settings
+([Signing people in](docs/sign-in.md)). To try it on your own computer without sign-in, put `LOCAL_DEMO=true` there
+instead.
+
 ```bash
 # Build and start the API on http://localhost:8000, with its data in a named volume
 docker compose up --build -d
@@ -442,7 +448,7 @@ Settings are read from `.env` if there is one (see `.env.example`), for example 
 
 ```bash
 docker build --build-context hg_oap=../hg_oap -t hgraph-oms .
-docker run -p 8000:8000 -v oms-data:/data hgraph-oms
+docker run -p 127.0.0.1:8000:8000 -e LOCAL_DEMO=true -v oms-data:/data hgraph-oms
 ```
 
 To run it with PostgreSQL for all order, reference and entitlement data:

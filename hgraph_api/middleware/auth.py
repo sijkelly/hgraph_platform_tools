@@ -4,7 +4,8 @@ Authentication and entitlements middleware.
 Who the caller is depends on the app's authentication mode:
 
 * ``header`` (development): the ``X-User-Id`` header is trusted as given.
-  WebSockets are open to anyone, because browsers cannot send it on one.
+  WebSockets need none, because browsers cannot send it on one.  Only this
+  computer is answered: see :mod:`hgraph_api.middleware.local_only`.
 * ``oidc``: every request outside the public paths must carry a bearer token
   from the configured identity provider; ``X-User-Id`` is ignored.
 
@@ -35,14 +36,19 @@ _WS_TOKEN_PROTOCOL = "bearer"
 _WS_CHECK_SECONDS = 30.0  # how often an open WebSocket's token and role are checked again
 _ws_checks: set[asyncio.Task] = set()
 
-# Paths that do not require authentication
-_PUBLIC_PREFIXES = (
-    "/api/v1/health",
-    "/metrics",  # checks its own token
-    "/docs",
-    "/openapi.json",
-    "/redoc",
-    "/ws/",
+# The only paths that need no sign-in. tests/hgraph_api/test_closed_by_default.py has the same list, so that
+# nothing joins it by accident.  WebSockets do not pass through here: each calls accept_websocket
+_PUBLIC_PATHS = frozenset(
+    {
+        "/api/v1/health",
+        "/api/v1/health/live",
+        "/metrics",  # checks its own token
+        # Not served in oidc mode
+        "/docs",
+        "/docs/oauth2-redirect",
+        "/openapi.json",
+        "/redoc",
+    }
 )
 
 _VIEW = frozenset({"view_data"})
@@ -59,7 +65,8 @@ _NOTHING: frozenset[str] = frozenset()
 _READ_METHODS = ("GET", "HEAD")
 
 # Reads that need no role, so that a caller can find out what theirs is
-_ANY_USER_PREFIXES = ("/api/v1/me", "/api/v1/entitlements")
+_ANY_USER_PATHS = ("/api/v1/me", "/api/v1/entitlements")
+_ONE_PERSON = re.compile(r"/api/v1/entitlements/([^/]+)(/check/[^/]+)?")
 
 _TRADE_PATHS = re.compile(r"/api/v1/trades(/.*)?")
 
@@ -88,7 +95,7 @@ _WRITE_RULES = tuple(
 )
 
 
-def _required_actions(method: str, path: str) -> frozenset[str] | None:
+def _required_actions(user_id: str, method: str, path: str) -> frozenset[str] | None:
     """Return the actions any one of which allows this request.
 
     Empty if any identified user may make it; ``None`` if nobody may.
@@ -100,7 +107,9 @@ def _required_actions(method: str, path: str) -> frozenset[str] | None:
             return _MANAGE
         if _TRADE_PATHS.fullmatch(path):
             return _VIEW | _RESEND  # support has to see a refused trade to put it right
-        return _NOTHING if path.startswith(_ANY_USER_PREFIXES) else _VIEW
+        if person := _ONE_PERSON.fullmatch(path):
+            return _NOTHING if person[1] == user_id else _MANAGE
+        return _NOTHING if path.rstrip("/") in _ANY_USER_PATHS else _VIEW
     for rule_method, pattern, actions in _WRITE_RULES:
         if method == rule_method and pattern.fullmatch(path):
             return actions
@@ -113,7 +122,7 @@ def _refusal(user_id: str, held: frozenset[str], method: str, path: str, *, enfo
     :param held: The actions the user's role allows; empty if they have no role.
     :param enforce: Whether entitlements are enforced.  AI agents are held to drafting either way.
     """
-    needed = _required_actions(method, path)
+    needed = _required_actions(user_id, method, path)
     if DRAFT_ONLY in held and method not in _READ_METHODS and needed != _DRAFT:
         return (
             f"'{user_id}' is an AI agent: it can draft an order for a person to confirm, but not decide or change one"
@@ -251,7 +260,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         method = request.method
 
         # Public paths, and CORS preflight requests, which browsers send without credentials
-        if method == "OPTIONS" or any(path.startswith(prefix) for prefix in _PUBLIC_PREFIXES):
+        if method == "OPTIONS" or path in _PUBLIC_PATHS:
             return await call_next(request)
 
         try:
