@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import pytest
 
+from hgraph_oms import order_book
 from hgraph_oms.engine import OrderEngine
 from hgraph_oms.event_log import read_events
 from hgraph_oms.model import (
@@ -184,3 +185,54 @@ def test_orders_are_stamped_with_engine_time(engine):
     assert created.created_at is not None and created.created_at.tzinfo is not None
     assert accepted.created_at == created.created_at
     assert accepted.updated_at > created.updated_at
+
+
+@pytest.mark.parametrize("step", ["_credit_checked", "_position_checked"])
+def test_an_unexpected_error_refuses_only_the_order_it_happened_on(engine, db_path, monkeypatch, step):
+    working = getattr(order_book, step)
+
+    def faulty(message, *args):
+        if message.order_id == "BAD":
+            raise KeyError("a fault")
+        return working(message, *args)
+
+    monkeypatch.setattr(order_book, step, faulty)
+    ids = ["O1", "BAD", "O2", "O3"]
+    with ThreadPoolExecutor(len(ids)) as pool:
+        responses = dict(zip(ids, pool.map(lambda order_id: engine.submit(_new(order_id)), ids)))
+
+    assert {order_id: r.accepted for order_id, r in responses.items()} == {
+        "O1": True,
+        "BAD": False,
+        "O2": True,
+        "O3": True,
+    }
+    assert "unexpected error" in responses["BAD"].reason
+    assert engine.is_running
+
+    # A restart rebuilds the same orders, the refused one included
+    before = {o.order_id: o for o in engine.orders()}
+    engine.stop()
+    again = OrderEngine(db_path)
+    again.start()
+    try:
+        assert {o.order_id: o for o in again.orders()} == before
+        assert before["BAD"].status is OrderStatus.REJECTED
+    finally:
+        again.stop()
+
+
+def test_an_unexpected_error_leaves_an_existing_order_as_it_was(engine, monkeypatch):
+    engine.submit(_new("O1"))
+    before = engine.get_order("O1")
+
+    def fault(*args):
+        raise KeyError("a fault")
+
+    monkeypatch.setattr(order_book, "_credit_checked", fault)
+    refused = engine.submit(AcceptOrder(order_id="O1"))
+    monkeypatch.undo()
+
+    assert not refused.accepted
+    assert engine.get_order("O1") == before
+    assert engine.submit(AcceptOrder(order_id="O1")).accepted

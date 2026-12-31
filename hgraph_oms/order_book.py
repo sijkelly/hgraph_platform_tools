@@ -11,6 +11,7 @@ engine cycle sees the reduced headroom.  A filled order keeps its credit until
 the credit system reports a utilisation that includes the fill.
 """
 
+import logging
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Iterable, Mapping
@@ -55,6 +56,12 @@ from hgraph_oms.products import ProductSpec, find_product
 from hgraph_oms.state_machine import amended_details, apply_message
 
 __all__ = ("OrderBookOutput", "OrdersByCounterparty", "listed_positions", "process_messages", "order_book")
+
+logger = logging.getLogger(__name__)
+
+UNEXPECTED_ERROR = (
+    "Refused because of an unexpected error while checking it. Nothing was changed; details are in the log"
+)
 
 
 class OrdersByCounterparty:
@@ -248,6 +255,48 @@ def listed_positions(
     return positions
 
 
+def _decide(
+    message: OrderMessage,
+    current: OrderSnapshot | None,
+    orders: OrdersByCounterparty,
+    credit: Mapping[str, CreditPosition],
+    permissions: Mapping[str, frozenset[str]],
+    *,
+    at: datetime,
+    enforce_entitlements: bool,
+    allow_self_fill: bool,
+    rules: CreditRules,
+    positions: ListedPositions,
+) -> tuple[OrderMessage, OrderSnapshot | None, str]:
+    """Check one message and apply it, without recording anything.
+
+    :returns: The message as decided, the order as it now stands, and why it is refused or an empty string.
+    """
+    failure = check_draft_only(message.user_id, permissions)
+    if failure:
+        pass
+    elif isinstance(message, DecideCreditExtension):
+        failure = check_extension_decision(message.user_id, rules, permissions)
+    elif isinstance(message, (ApproveCredit, DeclineCredit)):
+        approval = message.approval if isinstance(message, ApproveCredit) else None
+        failure = check_override_decision(message.user_id, approval, rules, permissions)
+    else:
+        failure = check_order_permission(message, current, permissions if enforce_entitlements else None)
+        if isinstance(message, RequestCreditExtension) and not rules.limit_extensions:
+            failure = failure or "Credit limit extensions are switched off"
+    if not failure and isinstance(message, FillOrder):
+        failure = check_fill(message, current, allow_self_fill=allow_self_fill)
+    if not failure and isinstance(message, (CorrectFill, CancelFill)):
+        failure = check_fill_change(message, current, allow_self_fill=allow_self_fill)
+    if not failure:
+        failure = _position_checked(message, current, positions, at)
+    if not failure:
+        message, failure = _credit_checked(message, current, orders, credit, rules, at)
+
+    updated, reason = apply_message(current, message, check_failure=failure, at=at)
+    return message, updated, reason
+
+
 def process_messages(
     orders: dict[str, OrderSnapshot],
     messages: tuple[OrderMessage, ...],
@@ -286,35 +335,33 @@ def process_messages(
 
     for message in messages:
         current = orders.get(message.order_id)
-        failure = check_draft_only(message.user_id, permissions)
-        if failure:
-            pass
-        elif isinstance(message, DecideCreditExtension):
-            failure = check_extension_decision(message.user_id, rules, permissions)
-        elif isinstance(message, (ApproveCredit, DeclineCredit)):
-            approval = message.approval if isinstance(message, ApproveCredit) else None
-            failure = check_override_decision(message.user_id, approval, rules, permissions)
-        else:
-            failure = check_order_permission(message, current, permissions if enforce_entitlements else None)
-            if isinstance(message, RequestCreditExtension) and not rules.limit_extensions:
-                failure = failure or "Credit limit extensions are switched off"
-        if not failure and isinstance(message, FillOrder):
-            failure = check_fill(message, current, allow_self_fill=allow_self_fill)
-        if not failure and isinstance(message, (CorrectFill, CancelFill)):
-            failure = check_fill_change(message, current, allow_self_fill=allow_self_fill)
-        if not failure:
-            failure = _position_checked(message, current, positions, at)
-        if not failure:
-            message, failure = _credit_checked(message, current, by_counterparty, credit, rules, at)
-
-        updated, reason = apply_message(current, message, check_failure=failure, at=at)
+        try:
+            decided, updated, reason = _decide(
+                message,
+                current,
+                by_counterparty,
+                credit,
+                permissions,
+                at=at,
+                enforce_entitlements=enforce_entitlements,
+                allow_self_fill=allow_self_fill,
+                rules=rules,
+                positions=positions,
+            )
+        except Exception:
+            # Raised here it would stop the engine, and fail everyone else's orders with this one. Nothing has been
+            # recorded for this message yet, so refusing it is safe. An error after this point does stop the engine,
+            # which then starts again from the event log.
+            logger.exception("Could not decide %s for order %s", type(message).__name__, message.order_id)
+            decided = message
+            updated, reason = apply_message(current, message, check_failure=UNEXPECTED_ERROR, at=at)
         if updated is not None and updated is not current:
             orders[updated.order_id] = updated
             by_counterparty.update(updated)
             positions.update(updated)
             changed[updated.order_id] = updated
         responses.append(
-            OrderResponse(message=message, accepted=not reason, reason=reason, snapshot=updated, processed_at=at)
+            OrderResponse(message=decided, accepted=not reason, reason=reason, snapshot=updated, processed_at=at)
         )
 
     return changed, tuple(responses)
