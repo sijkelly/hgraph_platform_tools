@@ -6,7 +6,7 @@ These tests find the endpoints themselves, so a new one is checked without anybo
 import re
 
 import pytest
-from fastapi.routing import APIRoute, APIWebSocketRoute
+from fastapi.routing import APIRoute, APIWebSocketRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -33,13 +33,20 @@ def signed_in_api(tmp_path, monkeypatch):
     return TestClient(create_app(), raise_server_exceptions=False)
 
 
+def _routes(client, kind):
+    routes = list(iter_route_contexts(client.app.routes))
+    known = (APIRoute, APIWebSocketRoute)
+    assert [route for route in routes if not isinstance(route.original_route, known)] == [], "This cannot check those"
+    return [route for route in routes if isinstance(route.original_route, kind)]
+
+
 def _endpoints(client):
-    """Every method and path the API answers."""
-    found = []
-    for route in client.app.routes:
-        assert isinstance(route, (APIRoute, APIWebSocketRoute)), f"{route} is of a kind this test cannot check"
-        if isinstance(route, APIRoute):
-            found += [(method, re.sub(r"{[^}]+}", "x", route.path), route.path) for method in route.methods]
+    """Every method and path the API answers, with an address for it."""
+    found = [
+        (method, re.sub(r"{[^}]+}", "x", route.path), route.path)
+        for route in _routes(client, APIRoute)
+        for method in route.methods
+    ]
     assert len(found) > 40
     return found
 
@@ -74,7 +81,7 @@ def test_every_endpoint_needs_a_role(signed_in_api):
 
 
 def test_every_websocket_needs_sign_in(signed_in_api):
-    paths = [route.path for route in signed_in_api.app.routes if isinstance(route, APIWebSocketRoute)]
+    paths = [route.path for route in _routes(signed_in_api, APIWebSocketRoute)]
     assert paths
     for path in paths:
         for protocols in (None, ["bearer", "somebody"]):  # nobody, and somebody without a role
