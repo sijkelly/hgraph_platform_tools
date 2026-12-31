@@ -13,6 +13,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 
 from hgraph_api.middleware.auth import accept_websocket
+from hgraph_api.services.credit_visibility import without_credit
 from hgraph_api.services.order_engine import get_order_engine, orders_to_dicts
 
 __all__ = ("router",)
@@ -51,7 +52,10 @@ async def orders_websocket(websocket: WebSocket):
         while True:
             if send:
                 changed.clear()  # before reading, so a change during the send is not lost
-                await websocket.send_text(json.dumps({"type": "orders.snapshot", "data": orders_to_dicts(engine)}))
+                orders = orders_to_dicts(engine)
+                if getattr(websocket.state, "hides_credit", False):
+                    orders = [without_credit(order, websocket.state.user_id) for order in orders]
+                await websocket.send_text(json.dumps({"type": "orders.snapshot", "data": orders}))
 
             waiter = asyncio.ensure_future(changed.wait())
             await asyncio.wait({receive, waiter}, return_when=asyncio.FIRST_COMPLETED)

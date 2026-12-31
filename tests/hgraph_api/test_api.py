@@ -220,13 +220,13 @@ def test_health(client):
 
 
 def test_credit_limits_empty(empty_client):
-    r = empty_client.get("/api/v1/credit/limits")
+    r = empty_client.get("/api/v1/credit/limits", headers={"X-User-Id": "sales1"})
     assert r.status_code == 200
     assert r.json() == []
 
 
 def test_credit_limits_all(client, seeded_credit_db):
-    r = client.get("/api/v1/credit/limits")
+    r = client.get("/api/v1/credit/limits", headers={"X-User-Id": "sales1"})
     assert r.status_code == 200
     data = r.json()
     assert len(data) == 3
@@ -237,7 +237,7 @@ def test_credit_limits_all(client, seeded_credit_db):
 
 
 def test_credit_limits_by_counterparty(client, seeded_credit_db):
-    r = client.get("/api/v1/credit/limits", params={"counterparty": "ACME"})
+    r = client.get("/api/v1/credit/limits", params={"counterparty": "ACME"}, headers={"X-User-Id": "sales1"})
     assert r.status_code == 200
     data = r.json()
     assert len(data) == 2
@@ -245,13 +245,13 @@ def test_credit_limits_by_counterparty(client, seeded_credit_db):
 
 
 def test_credit_limits_by_counterparty_empty(client, seeded_credit_db):
-    r = client.get("/api/v1/credit/limits", params={"counterparty": "NONEXISTENT"})
+    r = client.get("/api/v1/credit/limits", params={"counterparty": "NONEXISTENT"}, headers={"X-User-Id": "sales1"})
     assert r.status_code == 200
     assert r.json() == []
 
 
 def test_credit_limit_detail(client, seeded_credit_db):
-    r = client.get("/api/v1/credit/limits/ACME/Bilateral")
+    r = client.get("/api/v1/credit/limits/ACME/Bilateral", headers={"X-User-Id": "sales1"})
     assert r.status_code == 200
     data = r.json()
     assert data["counterparty_symbol"] == "ACME"
@@ -263,12 +263,12 @@ def test_credit_limit_detail(client, seeded_credit_db):
 
 
 def test_credit_limit_detail_not_found(client, seeded_credit_db):
-    r = client.get("/api/v1/credit/limits/NONEXISTENT/Bilateral")
+    r = client.get("/api/v1/credit/limits/NONEXISTENT/Bilateral", headers={"X-User-Id": "sales1"})
     assert r.status_code == 404
 
 
 def test_credit_utilizations_all(client, seeded_credit_db):
-    r = client.get("/api/v1/credit/utilizations")
+    r = client.get("/api/v1/credit/utilizations", headers={"X-User-Id": "sales1"})
     assert r.status_code == 200
     data = r.json()
     assert len(data) == 1
@@ -277,7 +277,7 @@ def test_credit_utilizations_all(client, seeded_credit_db):
 
 
 def test_credit_utilization_detail(client, seeded_credit_db):
-    r = client.get("/api/v1/credit/utilizations/ACME")
+    r = client.get("/api/v1/credit/utilizations/ACME", headers={"X-User-Id": "sales1"})
     assert r.status_code == 200
     data = r.json()
     assert data["utilized_amount"] == 15_000_000.0
@@ -286,7 +286,7 @@ def test_credit_utilization_detail(client, seeded_credit_db):
 
 
 def test_credit_utilization_not_found(client, seeded_credit_db):
-    r = client.get("/api/v1/credit/utilizations/NONEXISTENT")
+    r = client.get("/api/v1/credit/utilizations/NONEXISTENT", headers={"X-User-Id": "sales1"})
     assert r.status_code == 404
 
 
@@ -742,7 +742,7 @@ def test_confirmed_proposal_still_goes_through_the_credit_check(client, seeded_c
     assert r.status_code == 422
     proposal = client.get(f"/api/v1/proposals/{proposal_id}").json()
     assert proposal["status"] == "Confirmed"
-    rejected = client.get(f"/api/v1/orders/{proposal['order_id']}").json()
+    rejected = client.get(f"/api/v1/orders/{proposal['order_id']}", headers=_TRADER).json()
     assert rejected["status"] == "Rejected"
     assert "would breach credit limit" in rejected["reason"]
 

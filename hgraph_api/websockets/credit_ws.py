@@ -80,7 +80,7 @@ async def credit_websocket(websocket: WebSocket):
     On connect, sends a full snapshot.  Then polls for changes and
     pushes updates to the client.  Send ``"close"`` to cleanly disconnect.
     """
-    if not await accept_websocket(websocket):
+    if not await accept_websocket(websocket, shows_credit=True):
         return
     _clients.add(websocket)
     logger.info("Credit WebSocket client connected (%d total)", len(_clients))

@@ -191,9 +191,10 @@ class CreditExtensionResponse(BaseModel):
     """A request to raise the counterparty's limit for this order, and what credit decided.
 
     ``status`` is ``Requested``, ``Approved`` or ``Declined``.  ``current_limit`` is null if there is none.
+    Both limits are null for somebody who is not shown credit.
     """
 
-    requested_limit: float
+    requested_limit: Optional[float]
     current_limit: Optional[float]
     currency: str
     order_value: float

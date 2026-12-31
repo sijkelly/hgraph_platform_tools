@@ -91,7 +91,7 @@ def test_a_future_is_checked_against_the_position_limit_and_not_credit(client):
     unknown = client.post("/api/v1/orders", json={**ORDER, "side": "Sell", "counterparty": "NOBODY"})
     assert unknown.status_code == 422
 
-    room = client.get("/api/v1/credit/check", params={**ORDER, "quantity": "1"}).json()
+    room = client.get("/api/v1/credit/check", params={**ORDER, "quantity": "1"}, headers={"X-User-Id": "sales1"}).json()
     assert (room["checked"], room["limit"], room["problem"], room["order_value"]) == (False, None, "", 34_500.0)
     assert client.get("/api/v1/products").json()[0]["position_limits"] == {"all_months": 10}
 

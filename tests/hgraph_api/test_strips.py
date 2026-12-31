@@ -155,9 +155,14 @@ def test_the_credit_a_strip_would_take_is_known_beforehand(tmp_path, prices):
     }
     query = {**terms, "months": [f"{m['month']}:{m['quantity']}:{m['price']}".rstrip(":") for m in months]}
     with TestClient(app, headers={"X-User-Id": "test-user"}) as api:
-        before = api.get("/api/v1/credit/check", params=query).json()
+        before = api.get("/api/v1/credit/check", params=query, headers={"X-User-Id": "sales1"}).json()
         value = sum(float(m["quantity"]) * float(m["price"] or 72) for m in months)
         assert before["order_value"] == pytest.approx(value, abs=0.01) and before["problem"] == ""
         order = api.post("/api/v1/orders", json={**terms, "months": months}).json()
-        assert api.get(f"/api/v1/credit/orders/{order['order_id']}").json() == before
-        assert api.get("/api/v1/credit/check", params={**query, "months": ["2090-01"]}).status_code == 400
+        assert api.get(f"/api/v1/credit/orders/{order['order_id']}", headers={"X-User-Id": "sales1"}).json() == before
+        assert (
+            api.get(
+                "/api/v1/credit/check", params={**query, "months": ["2090-01"]}, headers={"X-User-Id": "sales1"}
+            ).status_code
+            == 400
+        )

@@ -13,6 +13,7 @@ from hgraph_static_admin.party_store import init_party_db, upsert_legal_entity
 from tests.credit_lines import grant_credit
 
 _ROLES = {
+    "sales1": "Sales",
     "trader1": "Trader",
     "trader2": "Trader",
     "compliance1": "Compliance",
@@ -127,7 +128,7 @@ def test_overrides_are_off_by_default(start, enforce):
         (order,) = api.get("/api/v1/orders", headers=_as("trader1")).json()
         assert (order["status"], order["credit_hold"]) == ("Rejected", "")
         _refused(_approve(api, order["order_id"], "credit"), "Credit overrides are switched off", 409)
-        assert api.get("/api/v1/overrides", headers=_as("trader1")).json() == {
+        assert api.get("/api/v1/overrides", headers=_as("sales1")).json() == {
             "required_approvals": [],
             "limit_extensions": False,
             "messages": [],
@@ -217,7 +218,7 @@ def test_the_credit_system_has_the_last_word_on_an_approved_order(start, oms_db,
         grant_credit(oms_db, "NOLIMIT", 1_000_000.0)
         accepted = _accept(api, order_id).json()
         assert (accepted["status"], accepted["credit_override"]) == ("Working", False)
-        assert api.get("/api/v1/overrides", headers=_as("trader1")).json()["messages"] == []
+        assert api.get("/api/v1/overrides", headers=_as("sales1")).json()["messages"] == []
     assert credit_system.received == []
 
 
@@ -255,7 +256,7 @@ def test_approvals_and_reports_survive_a_restart(start, credit_system):
         assert _accept(api, order_id).status_code == 200  # a broker outage does not hold up the order
         assert credit_system.tried.wait(5)
         before = {o["order_id"]: o for o in api.get("/api/v1/orders", headers=_as("trader1")).json()}
-        (report,) = api.get("/api/v1/overrides", headers=_as("trader1")).json()["messages"]
+        (report,) = api.get("/api/v1/overrides", headers=_as("sales1")).json()["messages"]
         assert (report["order_id"], report["status"]) == (order_id, "Pending")
 
     # Switched off now: what is owed to the credit system still goes, and nothing more is let through
@@ -269,7 +270,7 @@ def test_approvals_and_reports_survive_a_restart(start, credit_system):
     with start():
         pass
     with start() as api:
-        (report,) = api.get("/api/v1/overrides", headers=_as("trader1")).json()["messages"]
+        (report,) = api.get("/api/v1/overrides", headers=_as("sales1")).json()["messages"]
     assert (report["status"], len(credit_system.received)) == ("Sent", 1)
 
 
