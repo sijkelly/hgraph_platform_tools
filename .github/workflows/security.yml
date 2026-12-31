@@ -1,0 +1,56 @@
+name: Security
+
+# Looks for known vulnerabilities: in the packages uv.lock pins, and in our own code.
+# Every day as well as on a change, because most are found in a version long after it was released. A daily run
+# that fails is emailed by GitHub to whoever last changed the schedule below.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "37 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: hgraph_platform_tools
+
+      - uses: actions/checkout@v4
+        with:
+          repository: sijkelly/hg_oap
+          ref: platform-tools-extensions
+          path: hg_oap
+
+      - uses: astral-sh/setup-uv@v6
+
+      # Upgrade one it names with: uv lock --upgrade-package NAME
+      - name: Known vulnerabilities in the packages
+        working-directory: hgraph_platform_tools
+        run: |
+          uv export --frozen --all-extras --no-emit-local --output-file "$RUNNER_TEMP/packages.txt" --quiet
+          uvx pip-audit@2.10.1 --requirement "$RUNNER_TEMP/packages.txt" --require-hashes --disable-pip
+
+  code:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # to show what it finds under the repository's Security tab
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, actions]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}

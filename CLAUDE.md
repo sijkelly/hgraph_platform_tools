@@ -43,6 +43,11 @@ The project consumes hgraph as a dependency and follows its coding conventions.
     9, 14 and the way databases are opened. Its lists of existing exceptions may only get shorter.
 14. **No ETRM is hard-wired.** A customer may use any of them, so code, settings, messages and API say "ETRM". One may
     only be named in ``docs/``, and OpenLink is called that, not by its product name.
+15. **Nothing is reached without the company's sign-in.** Every product signs people in through the customer's own
+    provider, using ``hgraph_sign_in``. ``tests/hgraph_api/test_closed_by_default.py`` finds every endpoint and
+    WebSocket and fails if one answers a stranger, or somebody without a role; never add to its lists to make it pass.
+    Without sign-in (``AUTH_MODE=header``) only the same computer is answered. ``LOCAL_DEMO=true`` is for demos in a
+    container on your own computer, never for a customer.
 
 Before changing hgraph nodes or the engine's wiring, read ``.claude/skills/hgraph-nodes/SKILL.md``.
 
@@ -81,6 +86,7 @@ uv run pytest tests/ -q
 | Workflow | When | What |
 |----------|------|------|
 | ``ci.yml`` | push to ``main``, every PR | Black, mypy, pytest (SQLite and PostgreSQL); builds and smoke-tests the image |
+| ``security.yml`` | push to ``main``, every PR, daily 05:37 UTC | Looks for known vulnerabilities in the packages ``uv.lock`` pins (``pip-audit``) and in our code (CodeQL; findings under the repository's Security tab) |
 | ``upstream-check.yml`` | daily 06:17 UTC, manual | Runs the platform tests, mypy and hg_oap's tests on the newest hgraph the pin allows, new or not. Red → issue labelled ``upstream-break`` naming the release that broke them. Green on a Monday → PR ``automation/upstream-upgrade``, whose CI starts once a person presses "Approve workflows to run". Also tests the newest release outside the pin and reports it as an issue labelled ``upstream-outside-pin`` |
 | ``hg-oap-fork-check.yml`` | daily 06:47 UTC, manual | Rebases ``platform-tools-extensions`` onto ``hhenson/hg_oap`` main (never pushes) and runs both test suites on the hgraph version in ``uv.lock``. Conflict or red → issue labelled ``hg-oap-fork``. New upstream commits that pass → issue labelled ``hg-oap-fork-ready``, Mondays only |
 
@@ -190,6 +196,7 @@ hgraph_platform_tools/
 │   ├── services/tokens.py              # Settings -> how the API signs people in
 │   ├── services/monitoring.py          # Health checks, status figures and /metrics (docs/monitoring.md)
 │   ├── services/tenancy.py             # TENANT_ID: one deployment per customer, schema per tenant
+│   ├── middleware/local_only.py        # Answers only this computer while nobody has to sign in
 │   └── middleware/auth.py              # Caller identity (X-User-Id or OIDC token) + entitlements check
 ├── hgraph_oms/                         # Order core (hgraph_api's order endpoints run on it)
 │   ├── model.py                        # Immutable messages, snapshots, responses

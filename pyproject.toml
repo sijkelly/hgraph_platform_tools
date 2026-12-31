@@ -30,7 +30,7 @@ web = [
     "requests>=2.28",
 ]
 api = [
-    "fastapi>=0.115",
+    "fastapi>=0.170",
     "uvicorn[standard]>=0.34",
     "pydantic>=2.0",
     "pyjwt[crypto]>=2.8",

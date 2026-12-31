@@ -429,12 +429,12 @@ def test_list_roles(client):
 
 
 def test_entitlements_user_not_found(client):
-    r = client.get("/api/v1/entitlements/nonexistent_user")
+    r = client.get("/api/v1/entitlements/stranger", headers={"X-User-Id": "stranger"})
     assert r.status_code == 404
 
 
 def test_check_permission_user_not_found(client):
-    r = client.get("/api/v1/entitlements/nonexistent_user/check/execute_trade")
+    r = client.get("/api/v1/entitlements/stranger/check/execute_trade", headers={"X-User-Id": "stranger"})
     assert r.status_code == 200
     data = r.json()
     assert data["allowed"] is False

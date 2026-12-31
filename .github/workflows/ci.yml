@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -85,9 +88,14 @@ jobs:
       - name: Build image
         run: docker build --build-context hg_oap=../hg_oap -t hgraph-oms:ci .
 
+      - name: Refuses to start without sign-in
+        run: |
+          if docker run --rm hgraph-oms:ci > refused.txt 2>&1; then exit 1; fi
+          grep "AUTH_MODE=oidc" refused.txt
+
       - name: Smoke test
         run: |
-          docker run -d --name oms -p 8000:8000 -e CREDIT_LIMITS_FROM_FILE=true hgraph-oms:ci
+          docker run -d --name oms -p 127.0.0.1:8000:8000 -e LOCAL_DEMO=true -e CREDIT_LIMITS_FROM_FILE=true hgraph-oms:ci
           for attempt in $(seq 1 30); do
             curl -fs http://localhost:8000/api/v1/health && break
             sleep 2
@@ -112,7 +120,7 @@ jobs:
           docker volume create restored
           docker run --rm -v restored:/data -v "$PWD/backups:/backups" hgraph-oms:ci \
             sh -c 'hgraph-tools backup restore /backups/oms-*.tar.gz'
-          docker run -d --name restored -p 8000:8000 -v restored:/data hgraph-oms:ci
+          docker run -d --name restored -p 127.0.0.1:8000:8000 -e LOCAL_DEMO=true -v restored:/data hgraph-oms:ci
           for attempt in $(seq 1 30); do
             curl -fs http://localhost:8000/api/v1/health && break
             sleep 2

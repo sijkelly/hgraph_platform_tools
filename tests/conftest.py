@@ -8,6 +8,12 @@ import pytest
 from hgraph_oms.db import close_databases
 
 
+@pytest.fixture(autouse=True)
+def local_demo(monkeypatch):
+    """Let the test client call an API without sign-in: it does not look like this computer."""
+    monkeypatch.setenv("LOCAL_DEMO", "true")
+
+
 @pytest.fixture(params=["sqlite", "postgres"])
 def oms_db(request, tmp_path):
     """A fresh, empty database for the order core, as a target the stores accept.

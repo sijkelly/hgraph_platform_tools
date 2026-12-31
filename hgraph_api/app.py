@@ -20,6 +20,7 @@ from hgraph_api.routers import credit, orders, parties, portfolios, positions, p
 from hgraph_api.routers import credit_room, entitlements, health, overrides, settings
 from hgraph_api.middleware.auth import AuthMiddleware
 from hgraph_api.middleware.counting import ResponseCounter
+from hgraph_api.middleware.local_only import LocalOnlyMiddleware, is_local_demo
 from hgraph_api.services.credit_rules import credit_rules_from_settings
 from hgraph_api.services.monitoring import health_monitor
 from hgraph_api.services.order_engine import (
@@ -77,11 +78,15 @@ async def _lifespan(app: FastAPI):
 
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
+    # "header" trusts X-User-Id, and so only answers this computer; "oidc" requires bearer tokens
+    auth_mode, token_verifier = auth_settings()
+    pages = {} if auth_mode == HEADER else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(
         title="hgraph OMS API",
         description="REST + WebSocket API for the hgraph Order Management System",
         version="0.1.0",
         lifespan=_lifespan,
+        **pages,  # type: ignore[arg-type]
     )
 
     # The customer this deployment serves; empty for a single-tenant deployment
@@ -89,12 +94,12 @@ def create_app() -> FastAPI:
     if app.state.tenant_id:
         logger.info("Serving tenant '%s'", app.state.tenant_id)
 
-    # Authentication mode: "header" trusts X-User-Id (development); "oidc" requires bearer tokens.
     # Added before CORS so that CORS wraps it and error responses carry the CORS headers.
-    app.state.auth_mode, app.state.token_verifier = auth_settings()
-    if app.state.auth_mode == HEADER:
-        logger.warning("AUTH_MODE=header: callers are identified by an unverified header. Development use only.")
+    app.state.auth_mode, app.state.token_verifier = auth_mode, token_verifier
     app.add_middleware(AuthMiddleware)
+    if auth_mode == HEADER:
+        logger.warning("AUTH_MODE=header: nobody has to sign in, so only this computer is answered.")
+        app.add_middleware(LocalOnlyMiddleware, local_demo=is_local_demo())
 
     # CORS — allow the UI dev server and any configured origins
     cors_origins = os.getenv("API_CORS_ORIGINS", api_config.get("API_CORS_ORIGINS", ""))
@@ -117,6 +122,8 @@ def create_app() -> FastAPI:
     # Every request needs a role that allows it, unless switched off; errors in the check fail closed.
     # AI agents can never change an order, whatever this says.
     app.state.enforce_entitlements = switch("API_ENFORCE_ENTITLEMENTS", default=True)
+    if not app.state.enforce_entitlements and auth_mode != HEADER:
+        raise RuntimeError("API_ENFORCE_ENTITLEMENTS=false is only for local demos: with AUTH_MODE=oidc, roles count")
     if not app.state.enforce_entitlements:
         logger.warning("API_ENFORCE_ENTITLEMENTS=false: any caller can enter and change orders. Development use only.")
     # Whether one person may both enter and fill an order, for desks too small to split the two
