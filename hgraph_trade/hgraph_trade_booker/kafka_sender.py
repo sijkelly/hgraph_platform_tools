@@ -29,7 +29,7 @@ from kafka.errors import (
     RecordListTooLargeError,
 )
 
-from secure_config import config
+from hgraph_trade.hgraph_trade_booker.kafka_security import kafka_connection
 
 __all__ = (
     "DEFAULT_MAX_RETRIES",
@@ -81,13 +81,12 @@ class KafkaSender:
         :param retry_backoff: Initial back-off in seconds; doubled after each retry.
         :param send_timeout: Seconds to wait for the broker to acknowledge each message.
         """
-        if bootstrap_servers is None:
-            bootstrap_servers = config["KAFKA_BOOTSTRAP_SERVERS"]
-        self.bootstrap_servers = bootstrap_servers
+        connection = kafka_connection(bootstrap_servers)
+        self.bootstrap_servers = connection["bootstrap_servers"]
         self.max_retries = max_retries
         self.retry_backoff = retry_backoff
         self.send_timeout = send_timeout
-        self.producer = KafkaProducer(bootstrap_servers=bootstrap_servers)
+        self.producer = KafkaProducer(**connection)
 
     def send_to_kafka(
         self,

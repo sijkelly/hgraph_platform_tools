@@ -16,8 +16,17 @@ from hgraph_api.config import api_config
 from hgraph_oms.delivery import TradeSender, kafka_trade_sender
 from hgraph_oms.etrm import load_etrm_mapping
 from hgraph_oms.etrm_sender import etrm_http_sender, etrm_messages
+from hgraph_trade.hgraph_trade_booker.kafka_security import kafka_connection
 
-__all__ = ("trade_destination", "trade_reply_topic", "firm_position_topic", "firm_limits_topic")
+__all__ = ("check_kafka_settings", "trade_destination", "trade_reply_topic", "firm_position_topic", "firm_limits_topic")
+
+_TOPICS = (
+    "TRADE_KAFKA_TOPIC",
+    "TRADE_REPLY_KAFKA_TOPIC",
+    "FIRM_POSITION_KAFKA_TOPIC",
+    "FIRM_LIMITS_KAFKA_TOPIC",
+    "CREDIT_SYSTEM_KAFKA_TOPIC",
+)
 
 
 def _setting(name: str) -> str:
@@ -49,6 +58,15 @@ def trade_destination(kafka_sender: TradeSender | None = None) -> tuple[str, Tra
         raise RuntimeError(str(exc)) from exc
     sender = kafka_sender or kafka_trade_sender(_setting("KAFKA_BOOTSTRAP_SERVERS") or None)
     return topic, etrm_messages(mapping_file, sender) if mapping_file else sender
+
+
+def check_kafka_settings() -> None:
+    """Check that the broker knows who writes to it, if any topic is used.
+
+    :raises RuntimeError: If anybody could write to it, or the settings to sign in are incomplete.
+    """
+    if any(map(_setting, _TOPICS)):
+        kafka_connection(_setting("KAFKA_BOOTSTRAP_SERVERS") or None)
 
 
 def trade_reply_topic() -> str:
