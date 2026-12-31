@@ -120,7 +120,7 @@ def _seen(client) -> dict:
         "me",
         "settings",
     )
-    seen = {path: _ok(client.get(f"/api/v1/{path}", headers=TRADER)) for path in paths}
+    seen = {path: _ok(client.get(f"/api/v1/{path}", headers=ADMIN)) for path in paths}
     for trade in seen["trades"]:
         trade.pop("detail")
     seen["changes"] = _ok(client.get("/api/v1/settings/changes", headers=ADMIN))

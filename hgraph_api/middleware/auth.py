@@ -26,6 +26,7 @@ from starlette.websockets import WebSocketState
 
 from hgraph_api.services.tokens import HEADER, OIDC
 from hgraph_oms.pre_trade import DRAFT_ONLY
+from hgraph_api.services.credit_visibility import CREDIT_IS_HIDDEN, hides_credit
 from hgraph_sign_in.tokens import TokenError, TokenServiceError
 
 __all__ = ("AuthError", "AuthMiddleware", "auth_mode", "authenticate", "accept_websocket")
@@ -66,6 +67,7 @@ _READ_METHODS = ("GET", "HEAD")
 
 # Reads that need no role, so that a caller can find out what theirs is
 _ANY_USER_PATHS = ("/api/v1/me", "/api/v1/entitlements")
+_CREDIT_PATHS = re.compile(r"/api/v1/credit(/.*)?")
 _ONE_PERSON = re.compile(r"/api/v1/entitlements/([^/]+)(/check/[^/]+)?")
 
 _TRADE_PATHS = re.compile(r"/api/v1/trades(/.*)?")
@@ -131,6 +133,8 @@ def _refusal(user_id: str, held: frozenset[str], method: str, path: str, *, enfo
         return ""
     if needed is None:
         return f"{method} {path} is not allowed"
+    if _CREDIT_PATHS.fullmatch(path) and hides_credit(held):
+        return CREDIT_IS_HIDDEN
     if needed & held:
         return ""
     wanted = " or ".join(f"'{action}'" for action in sorted(needed))
@@ -186,7 +190,7 @@ def authenticate(app: FastAPI, *, authorization: str | None, user_header: str | 
         raise AuthError(401, f"Invalid token: {exc}") from exc
 
 
-async def accept_websocket(websocket: WebSocket) -> bool:
+async def accept_websocket(websocket: WebSocket, *, shows_credit: bool = False) -> bool:
     """Accept a WebSocket connection if its caller is allowed to connect.
 
     In ``oidc`` mode the token comes from the ``Authorization`` header or, for browsers (which
@@ -195,6 +199,7 @@ async def accept_websocket(websocket: WebSocket) -> bool:
     connection is accepted.  Afterwards the connection is closed once the token expires or the
     role is taken away; a client with a newer token can connect again.
 
+    :param shows_credit: Whether credit is sent on it, which traders are not shown.
     :returns: ``True`` if the connection was accepted; ``False`` if it was closed.
     """
     if auth_mode(websocket.app) != OIDC:
@@ -206,18 +211,18 @@ async def accept_websocket(websocket: WebSocket) -> bool:
     offered = websocket.scope.get("subprotocols") or []
     if not authorization and len(offered) == 2 and offered[0].lower() == _WS_TOKEN_PROTOCOL:
         authorization, subprotocol = f"Bearer {offered[1]}", offered[0]
-    if refusal := await _websocket_refusal(websocket, authorization):
+    if refusal := await _websocket_refusal(websocket, authorization, shows_credit):
         logger.warning("WebSocket connection to %s refused: %s", websocket.url.path, refusal)
         await websocket.close(code=1008)
         return False
     await websocket.accept(subprotocol=subprotocol)
-    check = asyncio.create_task(_close_when_refused(websocket, authorization))
+    check = asyncio.create_task(_close_when_refused(websocket, authorization, shows_credit))
     _ws_checks.add(check)  # the event loop itself only keeps a weak reference
     check.add_done_callback(_ws_checks.discard)
     return True
 
 
-async def _websocket_refusal(websocket: WebSocket, authorization: str | None) -> str:
+async def _websocket_refusal(websocket: WebSocket, authorization: str | None, shows_credit: bool) -> str:
     """Return why the caller may not receive data, or an empty string."""
     try:
         user_id = await run_in_threadpool(authenticate, websocket.app, authorization=authorization, user_header=None)
@@ -225,21 +230,24 @@ async def _websocket_refusal(websocket: WebSocket, authorization: str | None) ->
         return exc.detail
     if _enforcing(websocket.app):
         try:
-            allowed = bool(_VIEW & await run_in_threadpool(_user_actions, user_id or ""))
+            held = await run_in_threadpool(_user_actions, user_id or "")
         except Exception as exc:
             return f"Entitlements lookup failed for {user_id}: {exc}"
-        if not allowed:
+        if not _VIEW & held:
             return f"'{user_id}' may not view data"
+        websocket.state.hides_credit = hides_credit(held)
+        if shows_credit and websocket.state.hides_credit:
+            return CREDIT_IS_HIDDEN
     websocket.state.user_id = user_id
     return ""
 
 
-async def _close_when_refused(websocket: WebSocket, authorization: str | None) -> None:
+async def _close_when_refused(websocket: WebSocket, authorization: str | None, shows_credit: bool) -> None:
     while True:
         await asyncio.sleep(_WS_CHECK_SECONDS)
         if WebSocketState.DISCONNECTED in (websocket.client_state, websocket.application_state):
             return
-        if refusal := await _websocket_refusal(websocket, authorization):
+        if refusal := await _websocket_refusal(websocket, authorization, shows_credit):
             logger.info("WebSocket connection to %s closed: %s", websocket.url.path, refusal)
             try:
                 await websocket.close(code=1008, reason="Sign in again")
@@ -298,6 +306,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     status_code=503,
                     content={"detail": "Entitlements check unavailable — request denied"},
                 )
+            request.state.hides_credit = enforce and hides_credit(held)
             # scope["path"] is the path the router matches
             refusal = _refusal(user_id, held, method, request.scope["path"], enforce=enforce)
             if refusal:

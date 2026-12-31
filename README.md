@@ -104,6 +104,9 @@ refused with the reason, and recorded as `Rejected`.
 - **Limits from a file** — For a customer whose credit system is not connected yet, and off unless
   `CREDIT_LIMITS_FROM_FILE=true`. See [Setting up a new customer](docs/new-customer.md).
 
+**Who sees it** — Credit is shown to everyone who may view data except traders (whoever has `execute_trade` but not
+`manage_settings`). They are told that credit holds an order up, without the figures, unless they entered it.
+
 **Seeing it beforehand** — `GET /api/v1/credit/check` takes the fields of an order as query parameters and
 `GET /api/v1/credit/orders/{id}` an order already entered. Both give what the order is worth, what is already
 used, the limit and what would be left, from the same sums as the check, and `problem` if it would be refused.

@@ -33,7 +33,9 @@ def _user_id(request: Request) -> str:
 def get_overrides(request: Request) -> OverridesResponse:
     """Return what is switched on, and each message to credit with whether it has been delivered."""
     rules = get_order_engine(request.app).credit_rules
-    messages = request.app.state.credit_messages.messages()
+    # They carry the limits asked for
+    hidden = getattr(request.state, "hides_credit", False)
+    messages = [] if hidden else request.app.state.credit_messages.messages()
     return OverridesResponse(
         required_approvals=list(rules.override_approvals),
         limit_extensions=rules.limit_extensions,

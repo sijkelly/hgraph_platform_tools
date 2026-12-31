@@ -11,7 +11,7 @@ import os
 import re
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
-from typing import Iterable
+from typing import Any, Iterable
 
 from fastapi import APIRouter, HTTPException, Request
 
@@ -30,6 +30,7 @@ from hgraph_api.schemas.orders import (
     UpdateOrderRequest,
 )
 
+from hgraph_api.services.credit_visibility import without_credit, without_credit_figures
 from hgraph_api.services.order_engine import (
     MARKET_RATES_DB,
     booking_to_dict,
@@ -215,12 +216,27 @@ def _submit(request: Request, engine: OrderEngine, message: OrderMessage) -> Eng
         raise HTTPException(status_code=503, detail="Order engine unavailable")
 
 
+def _order_response(request: Request, order: dict[str, Any]) -> OrderResponse:
+    """Return an order as this user may see it."""
+    hidden = getattr(request.state, "hides_credit", False)
+    return OrderResponse(**(without_credit(order, _user_id(request)) if hidden else order))
+
+
+def _hides_credit_of(request: Request, engine: OrderEngine, message: OrderMessage) -> bool:
+    if isinstance(message, NewOrder) or not getattr(request.state, "hides_credit", False):
+        return False
+    order = engine.get_order(message.order_id)
+    return order is None or _user_id(request) not in order.entered_by
+
+
 def _apply(request: Request, engine: OrderEngine, message: OrderMessage) -> OrderResponse:
     """Submit a message and return the updated order, or raise the matching HTTP error."""
     response = _submit(request, engine, message)
     if not response.accepted or response.snapshot is None:
-        raise HTTPException(status_code=_refusal_status(response.reason), detail=response.reason)
-    return OrderResponse(**order_to_dict(response.snapshot))
+        status = _refusal_status(response.reason)
+        hidden = status == 422 and _hides_credit_of(request, engine, message)  # not why the user may not do this
+        raise HTTPException(status, detail=without_credit_figures(response.reason) if hidden else response.reason)
+    return _order_response(request, order_to_dict(response.snapshot))
 
 
 def _fill_message(order: OrderSnapshot, user_id: str, quantity: float, price_text: str, fill_id: str) -> FillOrder:
@@ -320,13 +336,13 @@ def create_order(request_body: CreateOrderRequest, request: Request) -> OrderRes
 @router.get("", response_model=list[OrderResponse])
 def list_orders(request: Request) -> list[OrderResponse]:
     """List all orders, most recent first."""
-    return [OrderResponse(**o) for o in orders_to_dicts(_engine(request))]
+    return [_order_response(request, o) for o in orders_to_dicts(_engine(request))]
 
 
 @router.get("/{order_id}", response_model=OrderResponse)
 def get_order(order_id: str, request: Request) -> OrderResponse:
     """Get a single order by ID."""
-    return OrderResponse(**order_to_dict(_existing(_engine(request), order_id)))
+    return _order_response(request, order_to_dict(_existing(_engine(request), order_id)))
 
 
 @router.patch("/{order_id}", response_model=OrderResponse)

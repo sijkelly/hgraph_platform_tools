@@ -253,7 +253,7 @@ def mail(monkeypatch):
 
 
 def _officer_messages(api):
-    messages = api.get("/api/v1/overrides", headers=_as("trader1")).json()["messages"]
+    messages = api.get("/api/v1/overrides", headers=_as("sales1")).json()["messages"]
     return [m for m in messages if m["recipient"] == "credit_officer"]
 
 

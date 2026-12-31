@@ -4,7 +4,7 @@ import pytest
 
 from hgraph_entitlements.example_code import get_db_connection, initialize_db, update_user_role
 
-_ROLES = {"test-user": "Trader", "trader1": "Trader", "trader2": "Trader", "ai-agent": "AI Agent"}
+_ROLES = {"test-user": "Trader", "trader1": "Trader", "trader2": "Trader", "sales1": "Sales", "ai-agent": "AI Agent"}
 
 
 @pytest.fixture(autouse=True)

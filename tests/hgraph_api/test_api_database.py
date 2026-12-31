@@ -111,9 +111,12 @@ def test_reference_data_and_credit_check_use_the_same_database(tmp_path, oms_db)
     )
 
     with _client(tmp_path, oms_db) as api:
-        (limit,) = api.get("/api/v1/credit/limits").json()
+        (limit,) = api.get("/api/v1/credit/limits", headers={"X-User-Id": "sales1"}).json()
         assert (limit["counterparty_symbol"], limit["limit_amount"]) == ("ACME", 50_000.0)
-        assert api.get("/api/v1/credit/utilizations/ACME").json()["utilized_amount"] == 30_000.0
+        assert (
+            api.get("/api/v1/credit/utilizations/ACME", headers={"X-User-Id": "sales1"}).json()["utilized_amount"]
+            == 30_000.0
+        )
 
         # 10,000 x 3.5 = 35,000 on top of 30,000 used would pass the 50,000 limit
         refused = api.post("/api/v1/orders", json=_ORDER, headers=_TRADER)
