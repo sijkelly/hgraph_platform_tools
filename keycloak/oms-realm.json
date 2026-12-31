@@ -46,6 +46,21 @@
       ]
     },
     {
+      "clientId": "position-tool",
+      "name": "Position tool, whose own server signs people in",
+      "publicClient": false,
+      "secret": "position-secret-for-local-use",
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": [
+        "http://localhost:8020/auth/callback"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:8020/signed-out"
+      }
+    },
+    {
       "clientId": "oms-agent",
       "name": "AI agent (MCP server)",
       "publicClient": false,

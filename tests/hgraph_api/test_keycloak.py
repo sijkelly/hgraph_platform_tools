@@ -13,7 +13,7 @@ import os
 import re
 import secrets
 import time
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlparse
 
 import httpx
 import jwt
@@ -22,8 +22,8 @@ from fastapi.testclient import TestClient
 
 from hgraph_api.app import create_app
 from hgraph_api.client_auth import ClientCredentialsAuth
-from hgraph_api.services.tokens import TokenError, TokenVerifier
 from hgraph_entitlements import get_db_connection, initialize_db, update_user_role
+from hgraph_sign_in import TokenError, TokenVerifier, sign_in_from_env
 from tests.credit_lines import grant_credit
 
 URL = os.getenv("TEST_KEYCLOAK_URL", "").rstrip("/")
@@ -46,6 +46,20 @@ _ORDER = {
 }
 
 
+def type_password(browser: httpx.Client, address: str, username: str) -> httpx.Response:
+    """Fill in Keycloak's own login page, and return its answer, which sends the browser back to the product."""
+    page = browser.get(address)
+    form = re.search(r'<form[^>]*action="([^"]+)"', page.text)
+    assert form, page.text
+    # Keycloak marks its cookies Secure; browsers still send those to localhost, but httpx does not
+    cookies = "; ".join(f"{cookie.name}={cookie.value}" for cookie in page.cookies.jar)
+    answer = browser.post(
+        html.unescape(form[1]), data={"username": username, "password": PASSWORD}, headers={"Cookie": cookies}
+    )
+    assert answer.status_code == 302, answer.text
+    return answer
+
+
 def sign_in(username: str) -> dict:
     """Sign a person in as a browser does: authorization code with PKCE, through Keycloak's own login page."""
     verifier = secrets.token_urlsafe(48)
@@ -60,15 +74,7 @@ def sign_in(username: str) -> dict:
             "code_challenge": challenge,
             "code_challenge_method": "S256",
         }
-        page = browser.get(f"{REALM}/protocol/openid-connect/auth", params=query)
-        form = re.search(r'<form[^>]*action="([^"]+)"', page.text)
-        assert form, page.text
-        # Keycloak marks its cookies Secure; browsers still send those to localhost, but httpx does not
-        cookies = "; ".join(f"{cookie.name}={cookie.value}" for cookie in page.cookies.jar)
-        answer = browser.post(
-            html.unescape(form[1]), data={"username": username, "password": PASSWORD}, headers={"Cookie": cookies}
-        )
-        assert answer.status_code == 302, answer.text
+        answer = type_password(browser, str(httpx.URL(f"{REALM}/protocol/openid-connect/auth", params=query)), username)
         code = parse_qs(urlparse(answer.headers["location"]).query)["code"][0]
         exchange = {
             "grant_type": "authorization_code",
@@ -193,7 +199,7 @@ def test_someone_cannot_take_over_an_address_by_typing_it_in(admin):
 
 
 def test_keys_can_be_changed_and_withdrawn(admin, monkeypatch):
-    from hgraph_api.services import tokens
+    from hgraph_sign_in import tokens
 
     monkeypatch.setattr(tokens, "_KEY_LIFESPAN", 2.0)
     monkeypatch.setattr(tokens, "_UNKNOWN_KEY_COOLDOWN", 0.0)
@@ -220,3 +226,37 @@ def test_keys_can_be_changed_and_withdrawn(admin, monkeypatch):
     time.sleep(2.1)
     with pytest.raises(TokenError, match="could not be verified"):
         verifier.verify(rotated)
+
+
+def test_a_product_with_its_own_server_signs_people_in(admin, monkeypatch):
+    monkeypatch.setattr("hgraph_sign_in.browser._CHECK_EVERY", 0.0)  # asks Keycloak every time
+    settings = {
+        "OIDC_ISSUER": REALM,
+        "OIDC_CLIENT_ID": "position-tool",
+        "OIDC_CLIENT_SECRET": "position-secret-for-local-use",
+        "OIDC_USER_CLAIM": "preferred_username",
+    }
+    home = "http://localhost:8020"
+    product = sign_in_from_env(redirect_uri=f"{home}/auth/callback", signed_out_uri=f"{home}/signed-out", env=settings)
+
+    def come_in(browser: httpx.Client) -> str:
+        page, state = product.begin()
+        answer = type_password(browser, page, TRADER)
+        return product.complete(dict(parse_qsl(urlparse(answer.headers["location"]).query)), state)
+
+    with httpx.Client() as browser:
+        session = come_in(browser)
+        person = product.person(session)
+        assert person and (person.user_id, person.name) == (TRADER, "Terry Trader")
+        assert product.person(session)  # with the refresh token that replaced the first
+        signed_out = httpx.get(product.end(session))
+        assert (signed_out.status_code, signed_out.headers["location"]) == (302, f"{home}/signed-out")
+
+    with httpx.Client() as browser:
+        session = come_in(browser)
+        user = admin.get("/users", params={"username": TRADER}).raise_for_status().json()[0]
+        admin.put(f"/users/{user['id']}", json={**user, "enabled": False}).raise_for_status()
+        try:
+            assert product.person(session) is None  # the company has switched their account off
+        finally:
+            admin.put(f"/users/{user['id']}", json={**user, "enabled": True}).raise_for_status()

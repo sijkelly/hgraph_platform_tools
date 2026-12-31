@@ -11,7 +11,8 @@ from hgraph_api.app import create_app
 from tests.credit_lines import grant_credit
 from hgraph_api.services import tenancy, tokens
 from hgraph_api.services.tenancy import database_schema, tenant_id
-from hgraph_api.services.tokens import OIDC, TokenError, TokenVerifier
+from hgraph_api.services.tokens import OIDC
+from hgraph_sign_in import TokenError, TokenVerifier
 from hgraph_oms.db import Database, with_schema
 
 ISSUER = "https://idp.example.test/"

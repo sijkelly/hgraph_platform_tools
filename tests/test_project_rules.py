@@ -75,6 +75,12 @@ def test_hgraph_is_used_only_in_the_order_engine():
     assert _importers({"hgraph"}) == _USES_HGRAPH
 
 
+def test_sign_in_stands_alone():
+    """Other products install it without the rest of the platform, so it may not lean on it."""
+    ours = {path.split("/")[0].removesuffix(".py") for path in _sources()} - {"hgraph_sign_in"}
+    assert not {path for path in _importers(ours) if path.startswith("hgraph_sign_in/")}
+
+
 def test_ai_vendors_are_imported_in_one_file():
     assert _importers(_AI_VENDORS) <= _NAMES_AN_AI_VENDOR
 

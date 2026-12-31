@@ -23,8 +23,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.websockets import WebSocketState
 
-from hgraph_api.services.tokens import HEADER, OIDC, TokenError, TokenServiceError
+from hgraph_api.services.tokens import HEADER, OIDC
 from hgraph_oms.pre_trade import DRAFT_ONLY
+from hgraph_sign_in.tokens import TokenError, TokenServiceError
 
 __all__ = ("AuthError", "AuthMiddleware", "auth_mode", "authenticate", "accept_websocket")
 
