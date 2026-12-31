@@ -47,7 +47,8 @@ The project consumes hgraph as a dependency and follows its coding conventions.
     provider, using ``hgraph_sign_in``. ``tests/hgraph_api/test_closed_by_default.py`` finds every endpoint and
     WebSocket and fails if one answers a stranger, or somebody without a role; never add to its lists to make it pass.
     Without sign-in (``AUTH_MODE=header``) only the same computer is answered. ``LOCAL_DEMO=true`` is for demos in a
-    container on your own computer, never for a customer.
+    container on your own computer, never for a customer. Kafka is only reached through ``kafka_security.py``, which
+    signs in to the broker and encrypts the connection.
 
 Before changing hgraph nodes or the engine's wiring, read ``.claude/skills/hgraph-nodes/SKILL.md``.
 
@@ -173,6 +174,7 @@ hgraph_platform_tools/
 │   │   ├── trade_mapper.py             # Map trades to FpML model
 │   │   ├── trade_booker.py             # Write trades to output
 │   │   ├── kafka_sender.py             # Send to Kafka with retry
+│   │   ├── kafka_security.py           # Where the broker is and how to sign in to it (docs/kafka.md)
 │   │   ├── message_wrapper.py          # Add headers/footers/checksums
 │   │   ├── decomposition.py            # Split complex trades
 │   │   ├── pipeline_result.py          # Structured result objects
@@ -231,6 +233,7 @@ hgraph_platform_tools/
 │   └── engine.py                       # OrderEngine: runs the graph on a thread
 ├── hgraph_sign_in/                     # Company sign-on for every product; installs alone, imports nothing else here
 │   ├── tokens.py                       # Checks a provider's tokens
+│   ├── kafka.py                        # Settings -> signing in to a Kafka broker (pure)
 │   └── browser.py                      # Signs people in to a product whose own server draws its pages
 ├── hgraph_admin/                       # Setting up and looking after a deployment (docs/new-customer.md)
 │   ├── customer_file.py                # Checks the file describing a customer (pure)

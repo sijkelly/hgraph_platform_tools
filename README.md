@@ -622,7 +622,7 @@ For local development, create a `.env` file in the project root:
 ```env
 SMTP_HOST=smtp.example.com
 SMTP_PORT=587
-KAFKA_BOOTSTRAP_SERVERS=localhost:9092
+KAFKA_BOOTSTRAP_SERVERS=localhost:9092  # any other broker needs sign-in: docs/kafka.md
 MESSAGE_SENDER_ID=hgraph_platform
 MESSAGE_TARGET_ID=booking_system
 ```

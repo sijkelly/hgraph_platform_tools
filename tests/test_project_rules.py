@@ -66,6 +66,17 @@ def _importers(packages: set[str]) -> set[str]:
     return {path for path, tree in _sources().items() if {name.split(".")[0] for name in _imports(tree)} & packages}
 
 
+# Both take their settings from kafka_security.py, which signs in to the broker
+_CONNECTS_TO_KAFKA = {
+    "hgraph_trade/hgraph_trade_booker/kafka_consumer.py",
+    "hgraph_trade/hgraph_trade_booker/kafka_sender.py",
+}
+
+
+def test_kafka_is_only_reached_signed_in():
+    assert _importers({"kafka", "confluent_kafka", "aiokafka"}) == _CONNECTS_TO_KAFKA
+
+
 def test_the_whole_platform_is_read():
     folders = {path.split("/")[0] for path in _sources()}
     assert {p.name for p in _ROOT.glob("hgraph_*") if any(p.rglob("*.py"))} <= folders

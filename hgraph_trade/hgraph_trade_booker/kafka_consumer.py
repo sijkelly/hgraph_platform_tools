@@ -22,6 +22,7 @@ from typing import Any, Callable, Dict, List
 from kafka import KafkaConsumer
 from kafka.consumer.fetcher import ConsumerRecord
 
+from hgraph_trade.hgraph_trade_booker.kafka_security import kafka_connection
 from secure_config import config
 
 __all__ = ("KafkaReceiver",)
@@ -61,21 +62,20 @@ class KafkaReceiver:
         value_deserializer: Callable[[bytes], Any] | None = None,
         enable_auto_commit: bool = False,
     ):
-        if bootstrap_servers is None:
-            bootstrap_servers = config["KAFKA_BOOTSTRAP_SERVERS"]
+        connection = kafka_connection(bootstrap_servers)
         if group_id is None:
             group_id = config.get("KAFKA_CONSUMER_GROUP", "hgraph_platform")
         if value_deserializer is None:
             value_deserializer = _default_json_deserializer
 
-        self.bootstrap_servers = bootstrap_servers
+        self.bootstrap_servers = connection["bootstrap_servers"]
         self.group_id = group_id
         self._topics = list(topics)
         self._deserializer = value_deserializer
 
         self.consumer = KafkaConsumer(
             *topics,
-            bootstrap_servers=bootstrap_servers,
+            **connection,
             group_id=group_id,
             auto_offset_reset=auto_offset_reset,
             enable_auto_commit=enable_auto_commit,
@@ -85,7 +85,7 @@ class KafkaReceiver:
             "KafkaReceiver initialised: topics=%s, group=%s, servers=%s",
             topics,
             group_id,
-            bootstrap_servers,
+            self.bootstrap_servers,
         )
 
     def poll(self, timeout_ms: int = 1000, max_records: int = 100) -> List[Dict[str, Any]]:

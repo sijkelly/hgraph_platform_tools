@@ -31,7 +31,7 @@ from hgraph_api.services.order_engine import (
 )
 from hgraph_api.services.tenancy import tenant_id
 from hgraph_api.services.tokens import HEADER, auth_settings
-from hgraph_api.services.trade_delivery import trade_destination, trade_reply_topic
+from hgraph_api.services.trade_delivery import check_kafka_settings, trade_destination, trade_reply_topic
 from hgraph_api.websockets import credit_ws, orders_ws
 from hgraph_oms.db import close_databases
 from hgraph_oms.settings import switch
@@ -136,6 +136,7 @@ def create_app() -> FastAPI:
 
     # How orders are valued for the credit check; a setting that makes no sense stops the start
     app.state.credit_rules = credit_rules_from_settings()
+    check_kafka_settings()  # refuse to start if anybody could write to the broker
     trade_destination()  # refuse to start if booked trades could not be sent as configured
     trade_reply_topic()
     check_credit_message_settings(app.state.credit_rules)  # refuse to start if credit would not hear of them

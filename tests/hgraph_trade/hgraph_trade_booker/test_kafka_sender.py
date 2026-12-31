@@ -32,7 +32,7 @@ class _Producer:
 
 def _sender(monkeypatch, failures=0, **kwargs) -> tuple[KafkaSender, _Producer]:
     producer = _Producer(failures)
-    monkeypatch.setattr(kafka_sender, "KafkaProducer", lambda bootstrap_servers: producer)
+    monkeypatch.setattr(kafka_sender, "KafkaProducer", lambda **settings: producer)
     monkeypatch.setattr(kafka_sender.time, "sleep", lambda seconds: None)
     return KafkaSender(bootstrap_servers="broker:9092", **kwargs), producer
 
