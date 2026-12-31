@@ -206,6 +206,21 @@ def test_proposal_can_only_be_decided_once(oms_db):
     assert store.reopen(proposal.proposal_id).status == PROPOSED
 
 
+def test_what_was_ordered_instead_is_kept_beside_the_draft(oms_db):
+    store = ProposalStore(oms_db)
+    first, second = (store.create(_FIELDS, proposed_by="ai-agent") for _ in range(2))
+    changed = {**_FIELDS, "quantity": "20000"}
+
+    confirmed = store.decide(first.proposal_id, CONFIRMED, decided_by="trader1", confirmed_fields=changed)
+    assert (confirmed.fields, confirmed.confirmed_fields) == (_FIELDS, changed)
+    # Too late, so it changes nothing
+    assert store.decide(first.proposal_id, CONFIRMED, decided_by="trader2", confirmed_fields=_FIELDS) is None
+    assert store.get(first.proposal_id) == confirmed
+    assert store.get(second.proposal_id).confirmed_fields is None
+
+    assert store.reopen(first.proposal_id).confirmed_fields is None
+
+
 def test_engine_recovers_orders_from_the_log(oms_db):
     details = OrderDetails(
         instrument="Henry Hub Natural Gas", side="Buy", quantity=10_000.0, unit="MMBtu", price=3.5, counterparty="ACME"

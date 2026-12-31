@@ -103,7 +103,7 @@ _STORES = (
     _Store("credit_data.db", ("credit_limits", "credit_utilizations"), init_credit_db),
     _Store(MARKET_RATES_DB, ("market_rates",), MarketRateStore),
     _Store(SETTINGS_LOG_DB, ("settings_changes",), SettingsLog),
-    _Store(PROPOSALS_DB, ("order_proposals",), ProposalStore),
+    _Store(PROPOSALS_DB, ("order_proposals", "proposal_changes"), ProposalStore),
     _Store(PRICE_REQUESTS_DB, ("price_requests",), PriceRequestStore),
     _Store(CREDIT_MESSAGES_DB, ("credit_messages",), lambda target: CreditMessageStore(target, CreditRules())),
     _Store(FIRM_POSITION_DB, ("firm_position", "firm_limits"), _create_firm_stores),

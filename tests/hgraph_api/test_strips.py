@@ -89,6 +89,18 @@ def test_a_strip_can_be_drafted_and_confirmed_with_its_months(client, terms, pri
         assert shown["months"] == terms.get("months", MONTHS)
 
 
+def test_a_month_of_a_drafted_strip_can_be_changed_as_it_is_confirmed(client):
+    draft = client.post("/api/v1/proposals", json={**ORDER, "months": VOLUMES_ONLY, "price": "70"}).json()
+    months = [{**VOLUMES_ONLY[0], "quantity": "0"}, *VOLUMES_ONLY[1:]]
+    terms = {**draft["order"], "months": months, "quantity": ""}
+    path = f"/api/v1/proposals/{draft['proposal_id']}"
+    order = client.post(f"{path}/confirm", json={"order": terms}, headers={"X-User-Id": "trader1"}).json()
+    assert order["months"] == months
+    decided = client.get(path).json()
+    assert decided["order"] == draft["order"]
+    assert (decided["confirmed_order"]["months"], decided["confirmed_order"]["quantity"]) == (months, order["quantity"])
+
+
 def test_a_draft_of_a_strip_that_could_not_be_ordered_is_refused(client):
     for changes in ({"quantity": "1"}, {"price": "1"}, {"months": MONTHS[:2]}):
         assert client.post("/api/v1/proposals", json={**ORDER, **changes}).status_code == 400

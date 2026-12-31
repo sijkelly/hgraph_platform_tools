@@ -649,6 +649,50 @@ def test_confirming_a_proposal_submits_the_order_as_the_confirming_user(client):
     assert [o["order_id"] for o in client.get("/api/v1/orders").json()] == [order["order_id"]]
 
 
+def _confirm_as(client, proposal, headers=_TRADER, **changes):
+    body = {"order": {**proposal["order"], **changes}}
+    return client.post(f"/api/v1/proposals/{proposal['proposal_id']}/confirm", json=body, headers=headers)
+
+
+def test_a_person_can_change_the_terms_as_they_confirm(client):
+    draft = _propose(client).json()
+    assert draft["confirmed_order"] is None
+
+    order = _confirm_as(client, draft, price="3.5", side="Sell").json()
+
+    assert (order["side"], order["price"], order["created_by"]) == ("Sell", "3.5", "trader1")
+    decided = client.get(f"/api/v1/proposals/{draft['proposal_id']}").json()
+    assert decided["order"] == draft["order"]  # what the agent drafted stays on record
+    assert decided["confirmed_order"] == {**draft["order"], "price": "3.5", "side": "Sell"}
+
+
+def test_confirming_with_the_same_terms_is_not_a_change(client):
+    draft = _propose(client).json()
+    assert _confirm_as(client, draft).status_code == 201
+    assert client.get(f"/api/v1/proposals/{draft['proposal_id']}").json()["confirmed_order"] is None
+
+
+def test_changed_terms_that_cannot_be_ordered_leave_the_proposal_open(client):
+    draft = _propose(client).json()
+    assert _confirm_as(client, draft, quantity="lots").status_code == 400
+    assert client.get(f"/api/v1/proposals/{draft['proposal_id']}").json() == draft
+    assert client.get("/api/v1/orders").json() == []
+
+
+def test_changing_the_terms_does_not_let_an_author_or_agent_confirm(client):
+    draft = _propose(client).json()
+    for agent in ("ai-agent", "ai-agent-2"):
+        assert _confirm_as(client, draft, headers={"X-User-Id": agent}, price="3.5").status_code == 403
+    assert client.get("/api/v1/orders").json() == []
+
+
+def test_changed_terms_still_go_through_the_credit_check(client, seeded_credit_db):
+    draft = _propose(client).json()
+    assert _confirm_as(client, draft, quantity="20000000", price="2.0").status_code == 422
+    decided = client.get(f"/api/v1/proposals/{draft['proposal_id']}").json()
+    assert (decided["status"], decided["confirmed_order"]["quantity"]) == ("Confirmed", "20000000")
+
+
 def test_author_cannot_confirm_their_own_proposal(client):
     drafted = client.post("/api/v1/proposals", json=_create_order_payload(counterparty="ACME"), headers=_TRADER)
     proposal_id = drafted.json()["proposal_id"]
