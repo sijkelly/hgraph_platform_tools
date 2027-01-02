@@ -37,6 +37,7 @@ def list_products(request: Request) -> list[ProductResponse]:
             delivery_point=product.delivery_point,
             delivery_terms=product.delivery_terms,
             index_priced=product.is_index_priced,
+            priced_against=product.priced_against,
         )
         for product in products_with_limits(request.app)
     ]

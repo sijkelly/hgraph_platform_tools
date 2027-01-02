@@ -173,7 +173,8 @@ class OmsApiTools:
         :param quantity: Total quantity for the delivery period, digits only (for example "50000").
             Required, except with months.
         :param counterparty: Counterparty symbol as given by list_counterparties.
-        :param delivery_period: A month ("January 2027"), a quarter ("Q3 2026") or a year ("Cal 2027").
+        :param delivery_period: A month ("January 2027"), a quarter ("Q3 2026"), a year ("Cal 2027"), a strip
+            ("Feb 2027 to Nov 2027") or dates ("12 Feb 2027 to 14 Nov 2027").
         :param rationale: How you read the request, and anything you were unsure of. The person
             deciding sees this.
         :param price: Limit price per unit. Leave empty for a market order. For an option it is the premium.

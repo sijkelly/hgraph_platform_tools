@@ -36,17 +36,19 @@ _ACTIONS = {NEW: "new", AMEND: "amend", CANCEL: "cancel"}
 _LOADS = {"Peak": PEAK, "OffPeak": OFF_PEAK}
 
 # What an extra field on the deal can be filled with
-_OPTION, _PHYSICAL, _PHYSICAL_INDEX = "option", "physical", "physical-index"
+_OPTION, _PHYSICAL, _PHYSICAL_INDEX, _BASIS = "option", "physical", "physical-index", "basis"
 _INFO_VALUES = ("tradeId", "version", "portfolio", "book", "trader", "changeReason", "executedAt", "exchange")
 
 
 @dataclass(frozen=True, kw_only=True)
 class EtrmProduct:
     """:param template: The deal template, or type of trade, to book.
-    :param index: The ETRM index the floating side settles against."""
+    :param index: The ETRM index the floating side settles against.
+    :param basis_index: The ETRM index that a basis swap's price is a differential to."""
 
     template: str
     index: str
+    basis_index: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -60,7 +62,7 @@ class EtrmMapping:
     :param products: Template and index for each product's ``commodity_reference``, followed by ``/peak`` or
         ``/off-peak`` for power delivered only in those hours, and then by its ``pricing`` if it has one
         (``/average``).  An option over the counter ends in ``/option``, and a delivery in ``/physical``,
-        or ``/physical-index`` if its price is a differential to the index.
+        or ``/physical-index`` if its price is a differential to the index.  A basis swap ends in ``/basis``.
     :param futures: The instrument for each future and listed option, by exchange and contract code: ``NYMEX NG``,
         or ``NYMEX LN/option`` for an option.
     :param delivery_points: The ETRM's location for each physical product's ``delivery_point``.
@@ -120,9 +122,11 @@ def parse_etrm_mapping(data: Any) -> EtrmMapping:
     products = {}
     for reference, row in data["products"].items():
         name = f"products: {reference}"
-        row = _known(row, ("template", "index"), name)
+        row = _known(row, ("template", "index", "basis_index"), name)
         products[reference] = EtrmProduct(
-            template=_text(row.get("template"), f"{name}: template"), index=_text(row.get("index"), f"{name}: index")
+            template=_text(row.get("template"), f"{name}: template"),
+            index=_text(row.get("index"), f"{name}: index"),
+            basis_index=_text(row["basis_index"], f"{name}: basis_index") if "basis_index" in row else "",
         )
     extra_fields = _names(data.get("extra_fields", {}), "extra_fields")
     if unknown := sorted(set(extra_fields.values()) - set(_INFO_VALUES)):
@@ -179,35 +183,54 @@ def _form(product: ProductSpec) -> str:
     """Return the last part of what a product is mapped by, so that it is never booked as a swap by mistake."""
     if product.is_physical:
         return _PHYSICAL_INDEX if product.is_index_priced else _PHYSICAL
+    if product.is_basis_swap:
+        return _BASIS
     return _OPTION if product.is_option else ""
 
 
 def _swap_terms(swap: Mapping[str, Any], internal: str, external: str, mapping: EtrmMapping) -> dict[str, Any]:
-    fixed = swap["fixedLeg"]
-    price, quantity = fixed["fixedPrice"], fixed["notionalQuantity"]
-    payer = fixed["payerPartyReference"]["href"]
+    is_basis = "floatLeg2" in swap
+    # The leg that the buyer pays, and the one they receive
+    paid, received = (swap["floatLeg2"], swap["floatLeg1"]) if is_basis else (swap["fixedLeg"], swap["floatingLeg"])
+    quantity, payer = paid["notionalQuantity"], paid["payerPartyReference"]["href"]
     periods = swap.get("settlementPeriods")
     load = _LOADS[periods["loadType"]] if periods else ""
     pricing = swap.get("pricing", "")
-    key = _product_key(swap["floatingLeg"]["commodity"]["instrumentId"], load, pricing)
+    key = _product_key(received["commodity"]["instrumentId"], load, pricing, _BASIS if is_basis else "")
     product = _lookup(mapping.products, key, "product")
+    total_unit = _lookup(mapping.units, paid["totalNotionalQuantityUnit"], "unit")
+    if is_basis:
+        if not product.basis_index:
+            raise ValueError(f"The ETRM mapping has no basis_index for '{key}'")
+        spread = paid["calculation"]["spread"]
+        price = {
+            "basisIndex": product.basis_index,
+            "differential": spread["amount"],
+            "currency": spread["currency"],
+            "priceUnit": total_unit,
+        }
+    else:
+        fixed = paid["fixedPrice"]
+        price = {
+            "fixedPrice": fixed["price"],
+            "currency": fixed["priceCurrency"],
+            "priceUnit": _lookup(mapping.units, fixed["priceUnit"], "unit"),
+        }
     if payer not in (internal, external) or internal == external:
         raise ValueError("The trade does not say which side we are on")
     return {
         "template": product.template,
-        # The buyer pays the fixed price and receives the index
+        # The buyer pays the fixed price, or the other index plus the differential, and receives the index
         "buySell": "Buy" if payer == internal else "Sell",
         "startDate": swap["effectiveDate"]["adjustableDate"]["unadjustedDate"],
         "endDate": swap["terminationDate"]["adjustableDate"]["unadjustedDate"],
         "index": product.index,
-        "fixedPrice": price["price"],
-        "currency": price["priceCurrency"],
-        "priceUnit": _lookup(mapping.units, price["priceUnit"], "unit"),
+        **price,
         "quantity": quantity["quantity"],
         "quantityUnit": _lookup(mapping.units, quantity["quantityUnit"], "unit"),
         "quantityFrequency": quantity["quantityFrequency"],
-        "totalQuantity": fixed["totalNotionalQuantity"],
-        "totalQuantityUnit": _lookup(mapping.units, fixed["totalNotionalQuantityUnit"], "unit"),
+        "totalQuantity": paid["totalNotionalQuantity"],
+        "totalQuantityUnit": total_unit,
         **({"pricing": pricing} if pricing else {}),
         **({"settlementPeriods": dict(periods)} if periods else {}),
         **({"months": [dict(month) for month in swap["deliveryMonths"]]} if swap.get("deliveryMonths") else {}),

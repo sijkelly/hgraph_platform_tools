@@ -10,7 +10,7 @@ class ProductResponse(BaseModel):
 
     :param units: The units an order for it can be in, the one it is priced in first.
     :param lot_size: How much one lot is, in ``lot_unit``; 0 if it is not traded in lots.
-    :param kind: ``swap``, ``future``, ``option`` or ``physical``.  A future, or an option with a ``contract_code``, is traded
+    :param kind: ``swap``, ``basis_swap``, ``future``, ``option`` or ``physical``.  A future, or an option with a ``contract_code``, is traded
         in whole lots of a single contract month.  An order for an option needs an ``option_type`` and a ``strike``.
     :param exchange: Where a future is listed, or whose settlement prices a swap; empty if none is given.
     :param contract_code: The exchange's code for a future or listed option; empty for anything else.
@@ -24,7 +24,8 @@ class ProductResponse(BaseModel):
     :param position_limits: The most lots of an exchange's contract the desk may hold: ``spot_month``,
         ``single_month`` and ``all_months``, those that are set.
     :param delivery_point: Where a physical product is delivered; empty for anything else.
-    :param index_priced: An order's price is a differential to ``price_index``, which can be zero or less.
+    :param index_priced: An order's price is a differential to an index, which can be zero or less.
+    :param priced_against: That index: ``price_index`` for a physical product, another one for a basis swap.
     """
 
     instrument: str
@@ -48,3 +49,4 @@ class ProductResponse(BaseModel):
     delivery_point: str
     delivery_terms: str
     index_priced: bool
+    priced_against: str

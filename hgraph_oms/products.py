@@ -2,9 +2,9 @@
 The products the desk trades, and what an order's quantity means for each.
 
 A product turns the instrument name on an order into something that can be valued and booked: the
-index it settles against, its currency and price unit, and how big a lot is.  It is a swap, an exchange
+index it settles against, its currency and price unit, and how big a lot is.  It is a swap, a basis swap, an exchange
 future, an option or a physical delivery.  Each deployment gives
-its own list in a JSON file (``PRODUCTS_FILE``); :data:`DEFAULT_PRODUCTS` is demo data.
+its own list in a JSON file (``PRODUCTS_FILE``); :data:`DEMO_PRODUCTS` is demo data.
 """
 
 import calendar
@@ -13,7 +13,7 @@ import math
 import os
 import re
 from dataclasses import asdict, dataclass, fields, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from functools import lru_cache
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -28,10 +28,12 @@ __all__ = (
     "SINGLE_MONTH",
     "ALL_MONTHS",
     "DEFAULT_PRODUCTS",
+    "DEMO_PRODUCTS",
     "find_product",
     "limited_with",
     "parse_delivery_period",
     "months_in",
+    "by_month",
     "QuantityTerms",
     "usable_units",
     "check_contract",
@@ -68,7 +70,10 @@ class ProductSpec:
         ``future`` makes it an exchange future, traded in whole lots of one contract month, and ``option`` an
         option: one listed on an exchange if it has a ``contract_code``, over the counter if not.
         ``physical`` is delivered at a fixed price, and ``physical_index`` at the index plus the order's price.
+        ``basis_swap`` swaps one index for another: the buyer receives ``commodity_reference`` and pays
+        ``basis_reference`` plus the order's price.
     :param commodity_reference: The price index a swap settles against, or what a future is on.
+    :param basis_reference: The index that a basis swap's price is a differential to.
     :param price_unit: The unit the price is quoted per: ``MMBtu``, ``MWh`` or ``bbl``.
     :param aliases: Other names traders use for exactly this product.  An order can use one in place of the name.
     :param tickers: Futures roots for it, so that ``NG`` lets ``NGG27`` be read as February 2027.
@@ -102,6 +107,7 @@ class ProductSpec:
     pricing_instrument: str
     commodity_reference: str
     currency: str
+    basis_reference: str = ""
     price_unit: str = ""
     asset: str = ""
     aliases: tuple[str, ...] = ()
@@ -137,7 +143,16 @@ class ProductSpec:
     @property
     def is_index_priced(self) -> bool:
         """Whether an order's price is a differential to the index, which can be zero or less, not a price."""
-        return map_pricing_instrument(self.pricing_instrument) == ("physical", "indexPhysical")
+        return self.is_basis_swap or map_pricing_instrument(self.pricing_instrument) == ("physical", "indexPhysical")
+
+    @property
+    def is_basis_swap(self) -> bool:
+        return self.pricing_instrument == "basis_swap"
+
+    @property
+    def priced_against(self) -> str:
+        """The index that an order's price is a differential to; empty if it is a price."""
+        return (self.basis_reference or self.commodity_reference) if self.is_index_priced else ""
 
     @property
     def is_listed(self) -> bool:
@@ -146,13 +161,14 @@ class ProductSpec:
 
     @property
     def kind(self) -> str:
-        """``swap``, ``future``, ``option`` or ``physical``."""
-        return map_pricing_instrument(self.pricing_instrument)[0]
+        """``swap``, ``basis_swap``, ``future``, ``option`` or ``physical``."""
+        return "basis_swap" if self.is_basis_swap else map_pricing_instrument(self.pricing_instrument)[0]
 
     @property
     def described(self) -> str:
         """The product in an error message: ``Henry Hub Future is a future``."""
         kind = {
+            "basis_swap": "a basis swap",
             "future": "a future",
             "option": "an exchange option" if self.is_listed else "an option",
             "physical": "a physical product",
@@ -160,7 +176,7 @@ class ProductSpec:
         return f"{self.name} is {kind.get(self.kind, 'a swap')}"
 
 
-# Demo reference data, used until a deployment gives its own list in PRODUCTS_FILE
+# Demo reference data: a swap in each commodity
 DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
     ProductSpec(
         name="Henry Hub Natural Gas",
@@ -214,6 +230,60 @@ DEFAULT_PRODUCTS: tuple[ProductSpec, ...] = (
     ),
 )
 
+# What is traded until a deployment gives its own list: the swaps above and one of each other kind
+DEMO_PRODUCTS: tuple[ProductSpec, ...] = (
+    *DEFAULT_PRODUCTS,
+    ProductSpec(
+        name="Waha Basis",
+        pricing_instrument="basis_swap",
+        commodity_reference="NATURAL GAS-WAHA-INSIDE FERC",
+        basis_reference="NATURAL GAS-HENRY HUB-NYMEX",
+        currency="USD",
+        price_unit="MMBtu",
+        asset="NaturalGas",
+        aliases=("Waha basis swap",),  # not "Waha", whose price could be outright
+        timezone="America/Chicago",
+        lot_size=10_000.0,
+        lot_unit="MMBtu/month",
+    ),
+    ProductSpec(
+        name="Henry Hub Future",
+        pricing_instrument="future",
+        commodity_reference="NATURAL GAS-HENRY HUB-NYMEX",
+        currency="USD",
+        price_unit="MMBtu",
+        asset="NaturalGas",
+        exchange="NYMEX",
+        contract_code="NG",
+        lot_size=10_000.0,
+        lot_unit="MMBtu/month",
+        position_limits=((SINGLE_MONTH, 1_000.0), (ALL_MONTHS, 2_000.0)),  # made up, for the demo
+    ),
+    ProductSpec(
+        name="Henry Hub Option",
+        pricing_instrument="option",
+        commodity_reference="NATURAL GAS-HENRY HUB-NYMEX",
+        currency="USD",
+        price_unit="MMBtu",
+        asset="NaturalGas",
+        exchange="NYMEX",
+        contract_code="LN",
+        lot_size=10_000.0,
+        lot_unit="MMBtu/month",
+        exercise_style="European",
+    ),
+    ProductSpec(
+        name="Henry Hub Physical",
+        pricing_instrument="physical",
+        commodity_reference="NATURAL GAS-HENRY HUB-GAS DAILY",
+        currency="USD",
+        price_unit="MMBtu",
+        asset="NaturalGas",
+        delivery_point="Henry Hub",
+        delivery_terms="Firm",
+    ),
+)
+
 
 def find_product(instrument: str, products: Iterable[ProductSpec] = DEFAULT_PRODUCTS) -> ProductSpec:
     """Return the product with this name or alias, ignoring case.
@@ -234,53 +304,104 @@ def find_product(instrument: str, products: Iterable[ProductSpec] = DEFAULT_PROD
 _MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
 _MONTHS.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
 
-_MONTH_YEAR = re.compile(r"^([A-Za-z]+)[\s-]+(\d{4})$")
+_YEAR_DIGITS = r"(?:'?([2-9]\d)|(\d{4}))"  # "27" is 2027; "Feb 12" would more likely be a day
+_MONTH_YEAR = re.compile(rf"^([A-Za-z]+)[\s-]*{_YEAR_DIGITS}$")
 _ISO_MONTH = re.compile(r"^(\d{4})-(\d{2})$")
-_QUARTER = re.compile(r"^Q([1-4])[\s-]+(\d{4})$", re.IGNORECASE)
-_YEAR = re.compile(r"^(?:Cal(?:endar)?[\s-]*)?(\d{4})$", re.IGNORECASE)
+_QUARTER = re.compile(rf"^Q([1-4])[\s-]*{_YEAR_DIGITS}$", re.IGNORECASE)
+_YEAR = re.compile(rf"^(?:Cal(?:endar)?[\s-]*{_YEAR_DIGITS}|(\d{{4}}))$", re.IGNORECASE)
+_ISO_DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})$")
+_DAY_MONTH_YEAR = re.compile(
+    rf"^(\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?[\s-]*([A-Za-z]+)[\s-]*{_YEAR_DIGITS}$", re.IGNORECASE
+)
+_FROM_TO = re.compile(r"^(.+?)\s+(?:to|-|–)\s+(.+)$", re.IGNORECASE)
+_LONGEST_PERIOD = 30  # years; longer is a mistyped year
+
+
+def _year(*digits: str | None) -> int:
+    given = next(text for text in digits if text)
+    return int(given) if len(given) == 4 else 2000 + int(given)
 
 
 def _month_range(year: int, first_month: int, last_month: int) -> tuple[date, date]:
     return date(year, first_month, 1), date(year, last_month, calendar.monthrange(year, last_month)[1])
 
 
-def parse_delivery_period(text: str) -> tuple[date, date]:
-    """Return the first and last day of a delivery period.
+def _single_period(text: str) -> tuple[date, date] | None:
+    """Return the days of one month, quarter, calendar year or day, or ``None`` if it is none of them."""
+    if (match := _MONTH_YEAR.match(text)) and (month := _MONTHS.get(match[1].lower())):
+        return _month_range(_year(match[2], match[3]), month, month)
+    if match := _ISO_MONTH.match(text):
+        month = int(match[2])
+        return _month_range(int(match[1]), month, month) if 1 <= month <= 12 else None
+    if match := _QUARTER.match(text):
+        last_month = int(match[1]) * 3
+        return _month_range(_year(match[2], match[3]), last_month - 2, last_month)
+    if match := _YEAR.match(text):
+        return _month_range(_year(*match.groups()), 1, 12)
+    try:
+        if match := _ISO_DAY.match(text):
+            day = date(int(match[1]), int(match[2]), int(match[3]))
+            return day, day
+        if (match := _DAY_MONTH_YEAR.match(text)) and (month := _MONTHS.get(match[2].lower())):
+            day = date(_year(match[3], match[4]), month, int(match[1]))
+            return day, day
+    except ValueError:
+        pass  # no such day
+    return None
 
-    Understands a month (``January 2027``, ``Jan 2027``, ``2027-01``), a quarter (``Q3 2026``)
-    and a calendar year (``Cal 2027``, ``2027``).
+
+def parse_delivery_period(text: str) -> tuple[date, date]:
+    """Return the first and last day of a delivery period, which is the tenor of an order.
+
+    Understands a month (``January 2027``, ``Jan27``, ``2027-01``), a quarter (``Q3 2026``), a calendar year
+    (``Cal 2027``, ``Cal 27``, ``2027``), a day (``12 Feb 2027``, ``2027-02-12``), and from any of these to
+    another: a strip (``Feb 2027 to Nov 2027``) or any dates (``12 Feb 2027 to 14 Nov 2027``).
 
     :raises ValueError: If the period is empty or not in one of those forms.
     """
     period = text.strip()
     if not period:
         raise ValueError("Delivery period is required to book a trade")
-
-    if match := _MONTH_YEAR.match(period):
-        month = _MONTHS.get(match.group(1).lower())
-        if month:
-            return _month_range(int(match.group(2)), month, month)
-    if match := _ISO_MONTH.match(period):
-        month = int(match.group(2))
-        if 1 <= month <= 12:
-            return _month_range(int(match.group(1)), month, month)
-    if match := _QUARTER.match(period):
-        last_month = int(match.group(1)) * 3
-        return _month_range(int(match.group(2)), last_month - 2, last_month)
-    if match := _YEAR.match(period):
-        return _month_range(int(match.group(1)), 1, 12)
-
-    raise ValueError(f"Delivery period '{text}' is not understood (use e.g. 'January 2027', 'Q3 2026', 'Cal 2027')")
+    if single := _single_period(period):
+        return single
+    if match := _FROM_TO.match(period):
+        first, last = _single_period(match[1].strip()), _single_period(match[2].strip())
+        if first and last:
+            if last[1] < first[0]:
+                raise ValueError(f"Delivery period '{text}' ends before it starts")
+            if last[1].year - first[0].year > _LONGEST_PERIOD:
+                raise ValueError(f"Delivery period '{text}' is longer than {_LONGEST_PERIOD} years")
+            return first[0], last[1]
+    raise ValueError(
+        f"Delivery period '{text}' is not understood "
+        "(use e.g. 'January 2027', 'Q3 2026', 'Cal 2027', 'Feb 2027 to Nov 2027' or '12 Feb 2027 to 14 Nov 2027')"
+    )
 
 
-def months_in(delivery_period: str) -> tuple[str, ...]:
-    """Return the months of a delivery period, as ``2027-01``.
+def by_month(delivery_period: str) -> tuple[tuple[str, str], ...]:
+    """Return each month of a delivery period, as ``2027-01``, with the part of the period that is in it.
+
+    The part is a delivery period too: ``2027-01`` again for a whole month, or ``2027-01-15 to 2027-01-31``.
 
     :raises ValueError: If the period is not understood.
     """
     start, end = parse_delivery_period(delivery_period)
-    first, last = start.year * 12 + start.month - 1, end.year * 12 + end.month - 1
-    return tuple(f"{number // 12:04d}-{number % 12 + 1:02d}" for number in range(first, last + 1))
+    parts = []
+    while start <= end:
+        _, month_end = _month_range(start.year, start.month, start.month)
+        last, month = min(month_end, end), f"{start:%Y-%m}"
+        whole = start.day == 1 and last == month_end
+        parts.append((month, month if whole else f"{start.isoformat()} to {last.isoformat()}"))
+        start = last + timedelta(days=1)
+    return tuple(parts)
+
+
+def months_in(delivery_period: str) -> tuple[str, ...]:
+    """Return the months of a delivery period, as ``2027-01``, with any that are only partly in it.
+
+    :raises ValueError: If the period is not understood.
+    """
+    return tuple(month for month, _ in by_month(delivery_period))
 
 
 # ---------------------------------------------------------------------------
@@ -387,8 +508,8 @@ def check_contract(quantity: float, unit: str, delivery_period: str, product: Pr
     check_whole_lots(quantity, product)
     if not delivery_period.strip():
         raise ValueError(f"{product.described}, so it needs a contract month")
-    start, end = parse_delivery_period(delivery_period)
-    if (start.year, start.month) != (end.year, end.month):
+    parts = by_month(delivery_period)
+    if len(parts) != 1 or parts[0][0] != parts[0][1]:
         raise ValueError(f"{product.described}, so it is for one contract month, not '{delivery_period}'")
 
 
@@ -461,10 +582,17 @@ def check_option(option_type: str, product: ProductSpec) -> None:
 
 @lru_cache(maxsize=1024)
 def _deliveries(delivery_period: str, frequency: str, zone: str, *load: str) -> float:
-    """How many times a quantity is delivered. Cached: every open order is valued again on each credit check."""
+    """How many times a quantity is delivered. Cached: every open order is valued again on each credit check.
+
+    Part of a month counts for its share of that month's days.
+    """
     start, end = parse_delivery_period(delivery_period)
     if frequency == PER_MONTH:
-        return (end.year - start.year) * 12 + end.month - start.month + 1
+        count = 0.0
+        for month, part in by_month(delivery_period):
+            (first, last), (month_first, month_last) = parse_delivery_period(part), parse_delivery_period(month)
+            count += ((last - first).days + 1) / ((month_last - month_first).days + 1)
+        return count
     if frequency == PER_DAY:
         return (end - start).days + 1
     return delivery_hours(start, end, zone, *load)
@@ -505,7 +633,7 @@ PHYSICAL_ASSETS = {
     "Electricity": "electricityPhysical",
     "Coal": "coalPhysical",
 }
-_NOT_SWAPS = ("future", "option", "physical", "physical_index")
+_NOT_SWAPS = ("future", "option", "physical", "physical_index", "basis_swap")
 _EXERCISE_STYLES = ("European", "American")
 _LISTED_REQUIRED = ("exchange", "contract_code", "lot_size", "lot_unit")
 _LISTS = ("aliases", "tickers")
@@ -588,8 +716,14 @@ def _product(row: Any) -> ProductSpec:
         "fixedFloat",
     ):
         raise ValueError(
-            "pricing_instrument must be 'future', 'option', 'physical', 'physical_index' or a fixed-for-floating swap, such as 'outright'"
+            "pricing_instrument must be 'future', 'option', 'physical', 'physical_index', 'basis_swap' or a fixed-for-floating swap, such as 'outright'"
         )
+    if product.is_basis_swap and product.basis_reference in ("", product.commodity_reference):
+        raise ValueError(
+            "a basis swap also needs a basis_reference: another index, which its price is a differential to"
+        )
+    if product.basis_reference and not product.is_basis_swap:
+        raise ValueError("basis_reference is only for a basis_swap")
     if product.is_listed:
         if missing := [name for name in _LISTED_REQUIRED if not getattr(product, name)]:
             raise ValueError(f"a {'listed option' if product.is_option else 'future'} also needs {', '.join(missing)}")
@@ -647,4 +781,4 @@ def products_from_settings() -> tuple[ProductSpec, ...]:
     :raises ValueError: If the file is not a valid list.
     """
     path = os.getenv("PRODUCTS_FILE", "").strip()
-    return load_products(path) if path else DEFAULT_PRODUCTS
+    return load_products(path) if path else DEMO_PRODUCTS

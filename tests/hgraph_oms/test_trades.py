@@ -100,13 +100,38 @@ def test_event_log_yields_the_same_tickets_as_the_live_responses():
         ("Cal 2027", (date(2027, 1, 1), date(2027, 12, 31))),
         ("Calendar 2027", (date(2027, 1, 1), date(2027, 12, 31))),
         (" 2027 ", (date(2027, 1, 1), date(2027, 12, 31))),
+        ("Feb27", (date(2027, 2, 1), date(2027, 2, 28))),
+        ("Feb-27", (date(2027, 2, 1), date(2027, 2, 28))),
+        ("Cal 28", (date(2028, 1, 1), date(2028, 12, 31))),
+        ("Q1'27", (date(2027, 1, 1), date(2027, 3, 31))),
+        ("Feb 2027 to Nov 2027", (date(2027, 2, 1), date(2027, 11, 30))),
+        ("Cal 28 to Cal 29", (date(2028, 1, 1), date(2029, 12, 31))),
+        ("12 Feb 2027 to 14 Nov 2027", (date(2027, 2, 12), date(2027, 11, 14))),
+        ("12th of February 27 - 14th of November 27", (date(2027, 2, 12), date(2027, 11, 14))),
+        ("2027-02-12 to 2027-11-14", (date(2027, 2, 12), date(2027, 11, 14))),
+        ("12 Feb 2027", (date(2027, 2, 12), date(2027, 2, 12))),
     ],
 )
 def test_parse_delivery_period(text, expected):
     assert parse_delivery_period(text) == expected
 
 
-@pytest.mark.parametrize("text", ["", "next winter", "Smarch 2027", "2027-13", "Q5 2027"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "next winter",
+        "Smarch 2027",
+        "2027-13",
+        "Q5 2027",
+        "27",
+        "Feb 12",
+        "31 Jun 2027",
+        "Nov 2027 to Feb 2027",
+        "Jan 2027 to Jan 2207",
+        "Feb to Nov",
+    ],
+)
 def test_parse_delivery_period_rejects_what_it_does_not_understand(text):
     with pytest.raises(ValueError, match="[Dd]elivery period"):
         parse_delivery_period(text)

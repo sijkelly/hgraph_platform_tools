@@ -185,7 +185,8 @@ def ticket_to_trade_data(
     """Convert a ticket into the booking pipeline's trade input.
 
     Orders are booked as fixed-for-floating swaps on the product's price index over the
-    delivery period: the buyer pays the fill price and receives the index.  A product that is an exchange
+    delivery period: the buyer pays the fill price and receives the index.  The buyer of a basis swap pays
+    another index plus the fill price instead.  A product that is an exchange
     future is booked as one, in lots of its contract month, and an option as one, with the fill price as premium.
     A physical product is booked as a delivery, for the fill price or for the index plus the fill price.
 
@@ -217,7 +218,8 @@ def ticket_to_trade_data(
         "exchange": product.exchange,
         "counterparty": {"internal": internal_party, "external": ticket.counterparty},
         "portfolio": {"internal": ticket.portfolio, "external": ""},
-        "book": {"internal": ticket.book, "external": ""},
+        # People give a portfolio only; for them a book is the same thing
+        "book": {"internal": ticket.book or ticket.portfolio, "external": ""},
         "traders": {"internal": ticket.trader, "external": ""},
         "buy_sell": ticket.side.lower(),
         "commodity": product.commodity_reference,
@@ -339,6 +341,30 @@ def ticket_to_trade_data(
             f"{leg}.receiverPartyReference": fixed_receiver,
             f"{leg}.quantityReference": "deliveryQuantity",
             **priced,
+        }
+    if product.is_basis_swap:
+        # The buyer receives the product's own index, and pays the other one plus the differential
+        received = {
+            "payerPartyReference": fixed_receiver,
+            "receiverPartyReference": fixed_payer,
+            "instrumentId": product.commodity_reference,
+        }
+        paid = {
+            "payerPartyReference": fixed_payer,
+            "receiverPartyReference": fixed_receiver,
+            "instrumentId": product.basis_reference,
+            "spreadCurrency": product.currency,
+            "spreadAmount": ticket.price,
+        }
+        return common | {
+            "effectiveDate.unadjustedDate": start.isoformat(),
+            "terminationDate.unadjustedDate": end.isoformat(),
+            "settlementCurrency": product.currency,
+            **{
+                f"{name}.{key}": value
+                for name, leg_terms in (("floatLeg1", received), ("floatLeg2", paid))
+                for key, value in {**leg_terms, "specifiedPrice": "Settlement", **leg_quantity}.items()
+            },
         }
     return common | {
         "effective_date": start.isoformat(),

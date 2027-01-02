@@ -274,6 +274,17 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
   position shows what is delivered, which for these is not a price risk. In a strip, the months can have different
   volumes, but a differential of each month's own must be above zero.
 
+- **Basis swap** — `"pricing_instrument": "basis_swap"` swaps one index for another. The buyer receives
+  `commodity_reference` and pays `basis_reference` plus the order's price, which is a differential such as `-0.45`.
+  It is ordered in the units of a swap, over any period. Like an index-priced delivery it needs a reference price, the
+  level of its own index, and credit counts the whole of that.
+- **Tenor** — An order's `delivery_period` is a month (`Feb 2027`), a quarter (`Q1 2027`), a calendar year (`Cal 2027`),
+  a strip (`Feb 2027 to Nov 2027`) or any dates (`12 Feb 2027 to 14 Nov 2027`). A unit per month, such as a lot of gas,
+  counts part of a month by its days: 10 lots for 14 of February's 28 days are 5 lots' worth. An exchange's contract
+  is for one whole month, and volumes can only vary by month over whole months.
+- **Portfolio** — The trade message has a portfolio and a book. People give the portfolio only, and the book is sent the
+  same unless an order that came through the API has its own.
+
 ### Database
 - **SQLite by default** — With nothing configured, each store is a SQLite file in the API's database
   directory. Good for development and demos.
