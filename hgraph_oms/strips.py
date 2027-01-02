@@ -14,7 +14,7 @@ from dataclasses import replace
 from functools import lru_cache
 
 from hgraph_oms.model import OrderDetails, StripMonth
-from hgraph_oms.products import ProductSpec, months_in, priced_quantity
+from hgraph_oms.products import ProductSpec, by_month, priced_quantity
 
 __all__ = ("with_months", "month_amounts", "filled_months")
 
@@ -30,10 +30,13 @@ def with_months(details: OrderDetails, months: tuple[StripMonth, ...], product: 
     """
     if product.is_listed:
         raise ValueError(f"{product.described}, so it cannot vary by month")
-    period = months_in(details.delivery_period)
+    parts = by_month(details.delivery_period)
+    if any(month != part for month, part in parts):
+        raise ValueError(f"'{details.delivery_period}' is not whole months, so it cannot vary by month")
+    period = [month for month, _ in parts]
     if len(period) < 2:
         raise ValueError(f"'{details.delivery_period}' is a single month, so it cannot vary by month")
-    if [month.month for month in months] != list(period):
+    if [month.month for month in months] != period:
         raise ValueError(f"Give every month of {details.delivery_period} once, in order: {', '.join(period)}")
     if not all(math.isfinite(month.quantity) and month.quantity >= 0 for month in months):
         raise ValueError("The quantity of a month must be zero or more")
@@ -47,12 +50,12 @@ def with_months(details: OrderDetails, months: tuple[StripMonth, ...], product: 
     prices = [month.price for month in months if month.price is not None]
     if not prices:
         return replace(details, quantity=quantity, months=months)
-    if len(prices) != len(months):
+    if any(month.price is None and month.quantity for month in months):
         raise ValueError("Give every month a price, or none of them")
     if not all(math.isfinite(price) and price > 0 for price in prices):
         # One month below zero would hide what the others take from credit
         raise ValueError("The price of a month must be above zero")
-    value = sum(amount * price for amount, price in zip(amounts.values(), prices))
+    value = sum(amount * (month.price or 0.0) for amount, month in zip(amounts.values(), months))
     return replace(details, quantity=quantity, price=round(value / total, _DECIMALS), months=months)
 
 

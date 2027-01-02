@@ -7,6 +7,7 @@ import pytest
 
 from hgraph_api.services.order_rules import read_with_rules
 from hgraph_api.services.parser_eval import grade_case, load_cases
+from hgraph_oms.products import DEMO_PRODUCTS
 from tests.hgraph_oms.test_power_hours import PRODUCTS
 
 _CASES = load_cases(os.path.join(os.path.dirname(__file__), "..", "..", "evals", "order_parser", "cases.jsonl"))
@@ -14,8 +15,8 @@ _GAS, _OIL, _TTF, _POWER = "Henry Hub Natural Gas", "WTI Crude Oil", "TTF Natura
 _PEAK, _OFF_PEAK = "PJM Western Hub Peak Power", "PJM Western Hub Off-Peak Power"
 
 
-def _read(text):
-    return read_with_rules(text, counterparties=("ACME", "GLOBEX", "BP"), products=PRODUCTS, today=date(2026, 12, 29))
+def _read(text, products=PRODUCTS):
+    return read_with_rules(text, counterparties=("ACME", "GLOBEX", "BP"), products=products, today=date(2026, 12, 29))
 
 
 def test_peak_is_doubted_when_the_desk_has_no_peak_product():
@@ -106,6 +107,66 @@ def test_anything_unusual_is_doubted(text):
     reading = _read(text)
     assert reading.doubts
     assert all(found["confidence"] < 0.7 for found in reading.fields.values())
+
+
+@pytest.mark.parametrize(
+    "written,period",
+    [
+        ("Feb 27 to Nov 27", "Feb 2027 to Nov 2027"),
+        ("Feb27 to Nov27", "Feb 2027 to Nov 2027"),
+        ("Feb-Nov 27 strip", "Feb 2027 to Nov 2027"),
+        ("Nov-Mar 28", "Nov 2027 to Mar 2028"),
+        ("Q2-Q3 27", "Q2 2027 to Q3 2027"),
+        ("cal 28-29", "Cal 2028 to Cal 2029"),
+        ("Cal 28 to Cal 29", "Cal 2028 to Cal 2029"),
+        ("from the 12th of February 27 to the 14th of November 27", "12 Feb 2027 to 14 Nov 2027"),
+        ("15 Dec to 20 Jan 28", "15 Dec 2027 to 20 Jan 2028"),
+        ("2027-02-12 to 2027-11-14", "2027-02-12 to 2027-11-14"),
+    ],
+)
+@pytest.mark.parametrize(
+    "message", ["sell 50k HH {} @ 3.42 to ACME", "[09:15] J. Doe (ACME): we'd like to buy 50k HH, {} at 3.42"]
+)
+def test_a_tenor_over_several_months_or_any_dates_is_read(message, written, period):
+    reading = _read(message.format(written))
+    assert (reading.fields["delivery_period"]["value"], reading.doubts) == (period, [])
+    assert reading.fields["counterparty"]["value"] == "ACME"
+
+
+@pytest.mark.parametrize(
+    "written", ["Feb-Nov", "12 Feb to 14 Nov", "12 Feb 27 to 31 Jun 27", "Nov 27 to Feb 27", "12 Feb 27"]
+)
+def test_a_tenor_that_is_not_certain_is_doubted(written):
+    assert _read(f"sell 50k HH {written} @ 3.42 to ACME").doubts
+
+
+@pytest.mark.parametrize(
+    "text,instrument,price",
+    [
+        ("buy 10 lots HH swap Feb 27 @ 3.42", "Henry Hub Natural Gas", "3.42"),
+        ("buy 10 lots HH futures Feb 27 @ 3.42", "Henry Hub Future", "3.42"),
+        ("buy 10 lots Waha basis Feb 27 at -0.45", "Waha Basis", "-0.45"),
+        ("buy 10 lots Waha basis swap Feb 27 at 0.15", "Waha Basis", "0.15"),
+    ],
+)
+def test_the_kind_of_deal_is_read(text, instrument, price):
+    reading = _read(text, products=DEMO_PRODUCTS)
+    assert reading.doubts == []
+    assert (reading.fields["instrument"]["value"], reading.fields["price"]["value"]) == (instrument, price)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["buy 10 lots Waha Feb 27 at 2.50", "buy 10 lots Waha basis Feb 27 at 15", "buy 10 lots TTF future Feb 27 at 30"],
+)
+def test_a_kind_of_deal_that_is_not_certain_is_doubted(text):
+    assert _read(text, products=DEMO_PRODUCTS).doubts
+
+
+def test_a_book_is_read_as_the_portfolio():
+    reading = _read("buy 50k HH Feb 27 @ 3.42 book GAS-1")
+    assert (reading.fields["portfolio"]["value"], reading.doubts) == ("GAS-1", [])
+    assert _read("buy 50k HH Feb 27 @ 3.42 portfolio GAS book GAS-1").doubts
 
 
 def test_conditions_the_order_cannot_carry_are_noted():

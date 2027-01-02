@@ -10,6 +10,7 @@ from hg_oap.parties.party import LegalEntity, PartyClassification
 from hgraph_api.app import create_app
 from hgraph_api.services.credit_rules import credit_rules_from_settings
 from hgraph_oms.exposure import CreditRules
+from hgraph_oms.products import DEMO_PRODUCTS
 from hgraph_static_admin.credit_store import upsert_credit_utilization
 from hgraph_static_admin.party_store import init_party_db, upsert_legal_entity
 from tests.credit_lines import grant_credit
@@ -227,7 +228,7 @@ def test_credit_is_checked_again_when_the_order_is_accepted(api, db):
 
 
 def test_default_settings():
-    assert credit_rules_from_settings() == CreditRules()
+    assert credit_rules_from_settings() == CreditRules(products=DEMO_PRODUCTS)
 
 
 def test_settings_reach_the_check(tmp_path, db, monkeypatch):

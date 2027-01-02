@@ -5,7 +5,7 @@ import json
 import pytest
 
 from hgraph_oms.products import (
-    DEFAULT_PRODUCTS,
+    DEMO_PRODUCTS,
     find_product,
     load_products,
     products_from_settings,
@@ -47,8 +47,9 @@ def test_a_list_is_read_from_a_file(write, monkeypatch):
 
 def test_the_demo_list_is_used_without_a_file_and_is_itself_valid(write, monkeypatch):
     monkeypatch.delenv("PRODUCTS_FILE", raising=False)
-    assert products_from_settings() is DEFAULT_PRODUCTS
-    assert load_products(write([product_row(product) for product in DEFAULT_PRODUCTS])) == DEFAULT_PRODUCTS
+    assert products_from_settings() is DEMO_PRODUCTS
+    assert load_products(write([product_row(product) for product in DEMO_PRODUCTS])) == DEMO_PRODUCTS
+    assert {product.kind for product in DEMO_PRODUCTS} == {"swap", "basis_swap", "future", "option", "physical"}
 
 
 @pytest.mark.parametrize(
@@ -67,7 +68,7 @@ def test_the_demo_list_is_used_without_a_file_and_is_itself_valid(write, monkeyp
         ({"pricing_instrument": "option"}, "an option also needs an exercise_style"),
         (
             {"pricing_instrument": "future_spread"},
-            "must be 'future', 'option', 'physical', 'physical_index' or a fixed-for-floating swap",
+            "must be 'future', 'option', 'physical', 'physical_index', 'basis_swap' or a fixed-for-floating swap",
         ),
         ({"pricing_instrument": "future"}, "a future also needs exchange, contract_code"),
         ({"contract_code": "B"}, "contract_code is only for a future"),

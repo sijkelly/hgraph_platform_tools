@@ -20,7 +20,7 @@ from hgraph_oms.products import (
     ProductSpec,
     find_product,
     hours_delivered,
-    months_in,
+    by_month,
     parse_delivery_period,
     priced_quantity,
     quantity_terms,
@@ -77,16 +77,16 @@ def _monthly_amounts(unit: str, delivery_period: str, product: ProductSpec) -> t
     A total for a period longer than a month is spread evenly over its days, as the order does not say more.
     Peak and off-peak power is spread over its hours instead.
     """
-    months = months_in(delivery_period)
+    parts = by_month(delivery_period)  # a month at either end may be only partly in the period
     terms = quantity_terms(unit, product)
     if terms.frequency != TERM:
-        return tuple((month, priced_quantity(1.0, unit, month, product)) for month in months)
+        return tuple((month, priced_quantity(1.0, unit, part, product)) for month, part in parts)
     share: list[float]
     if product.load:
-        share = [hours_delivered(month, product) for month in months]
+        share = [hours_delivered(part, product) for _, part in parts]
     else:
-        share = [(until - since).days + 1 for since, until in map(parse_delivery_period, months)]
-    return tuple((month, terms.size * part / sum(share)) for month, part in zip(months, share))
+        share = [(until - since).days + 1 for since, until in (parse_delivery_period(part) for _, part in parts)]
+    return tuple((month, terms.size * part / sum(share)) for (month, _), part in zip(parts, share))
 
 
 def desk_positions(

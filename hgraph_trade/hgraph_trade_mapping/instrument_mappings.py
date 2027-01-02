@@ -23,6 +23,7 @@ PRICING_TO_BOOKABLE = {
     "calender_spread_flfl": ("swap", "floatFloat"),
     "crack_spread": ("swap", "floatFloat"),
     "crack_spread_strip": ("swap", "floatFloat"),
+    "basis_swap": ("swap", "floatFloat"),
     "outright_box": ("swap", "fixedFloat"),
     "crack_spread_box": ("swap", "floatFloat"),
     "future": ("future", None),

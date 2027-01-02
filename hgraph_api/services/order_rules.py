@@ -16,6 +16,7 @@ from datetime import date
 from typing import Any, Iterable
 
 from hgraph_api.services.order_products import (
+    as_kind,
     as_option,
     as_physical,
     find_differential,
@@ -23,6 +24,7 @@ from hgraph_api.services.order_products import (
     find_option,
     strip_rows,
 )
+from hgraph_api.services.order_periods import find_ranges
 from hgraph_api.services.order_text import (
     CURRENCY,
     MONTH,
@@ -53,7 +55,7 @@ _HARMLESS = frozenset("""
     a all am an and are can cheers could crude delivery do for from good hello here hey hi i i'd i'm is it like limit
     looking me morning afternoon my natural need of ok okay on our please pls speak later soon thank thanks thx the
     this to us want wants we we'd we're with work would you your order at hope weekend was the
-    counterparty cpty side price px
+    counterparty cpty side price px tenor start end
     """.split())
 _WANTS = re.compile(r"\b(?:we|i|we'd|i'd|we're|i'm|wants?|looking|like|need)\b", re.IGNORECASE)
 _CORRECTION = re.compile(r"\b(?:sorry|correction|i mean|make that|actually)\b", re.IGNORECASE)
@@ -127,8 +129,9 @@ def _find_periods(text: OrderText, today: date, doubts: list[str]) -> list[str]:
                 doubts.append(f"'{match.group().strip()}' could mean this year or next")
         found.append((match.start(), f"{name} {number}"))
 
-    if ranges := text.take(rf"\b{MONTH.replace('?P<month>', '?:')}\s*(?:-|/|to)\s*{MONTH}\b(?:[\s'-]*{YEAR})?"):
-        doubts.append(f"'{ranges[0].group().strip()}' covers several months, which one order cannot")
+    found += find_ranges(text, today, doubts)
+    if spreads := text.take(rf"\b{MONTH.replace('?P<month>', '?:')}\s*/\s*{MONTH}\b(?:[\s'-]*{YEAR})?"):
+        doubts.append(f"'{spreads[0].group().strip()}' could be a strip or a spread between two months")
     for match in text.take(r"\b(20\d\d)-(0[1-9]|1[0-2])\b"):
         found.append((match.start(), f"{MONTHS[int(match.group(2)) - 1]} {match.group(1)}"))
     for match in text.take(rf"\b(?:q(?P<a>[1-4])|(?P<b>[1-4])q)(?:[\s'-]*{YEAR})?(?!\w)"):
@@ -273,10 +276,11 @@ def read_with_rules(
     ):
         notes.append(f"Not carried on the order: {match.group().strip()}")
     left.take(r"\b(?:ref(?:erence)?|deal|ticket)\.?\s*(?:no\.?|#)?\s*:?\s*[A-Za-z-]*\d[\w-]*")
-    for name in ("portfolio", "book"):
-        found = left.take(rf"\b{name}:?\s+(?=[\w-]*(?-i:[A-Z0-9]))([A-Za-z0-9][\w-]*)")
-        if value := choose(name, [match.group(1) for match in found]):
-            values[name] = value
+    found = left.take(
+        r"\b(?:portfolio|book):?\s+(?=[\w-]*(?-i:[A-Z0-9]))([A-Za-z0-9][\w-]*)"
+    )  # two words for one thing
+    if portfolio := choose("portfolio", [match.group(1) for match in found]):
+        values["portfolio"] = portfolio
 
     # Who the order is with, and whether they or the desk are speaking
     named = _known(counterparties, left.left)
@@ -289,13 +293,15 @@ def read_with_rules(
         )
         suffix = re.match(rf"(?:\s+{_COMPANY_WORD}\b\.?)*", rest, re.I)
         left.blank(start, end + (suffix.end() if suffix else 0))
+    # Not "to Nov27", which ends a period
+    company = rf"(?!(?i:{MONTH}|cal|q[1-4])(?![a-z]))[A-Z][\w&-]*"
     others = (
-        left.take(re.compile(r"\b(?:to|from|with|counterparty|cpty)\s+((?:[A-Z][\w&-]*)(?:\s+[A-Z][\w&-]*)*)"))
-        if not named
+        left.take(re.compile(rf"\b(?:to|from|with|counterparty|cpty)\s+({company}(?:\s+[A-Z][\w&-]*)*)"))
+        if not (named or speaking)
         else []
     )
     counterparty = choose("counterparty", speaking or [symbol for *_, symbol in named] or [m.group(1) for m in others])
-    if others and not speaking:
+    if others:
         notes.append(f"{counterparty} is not a known counterparty")
     if not counterparty and context:
         counterparty = choose("counterparty", [symbol for *_, symbol in _known(counterparties, context)])
@@ -320,9 +326,12 @@ def read_with_rules(
     if option_type:
         named_products = as_option(named_products, products, doubts)
     beyond_model = beyond_model or bool(option_type)
+    named_products = as_kind(left, named_products, products)
     differential = find_differential(left, products, named_products, doubts)
     named_products = as_physical(left, message, named_products, products, index_priced=differential is not None)
     periods = _find_periods(left, today, doubts) + ticker_periods
+    if any(period[0] in "QC" or " to " in period for period in periods):
+        left.take(r"\bstrip\b")
     prices, at_market = _find_prices(left, premium=bool(option_type))
     quantities = _find_quantities(left, doubts)
 
@@ -383,6 +392,9 @@ def read_with_rules(
         price = differential
         if traded and not traded.is_index_priced:
             doubts.append(f"The price is against an index, but {instrument} is not priced that way")
+    elif price and traded and traded.is_basis_swap:
+        if "." not in price and float(price.replace(",", "")):
+            doubts.append(f"A basis of {price} could be in cents")
     elif price and traded and traded.is_index_priced:
         doubts.append(f"{instrument} is priced against an index, so {price} may not be its differential")
     if option_type and price and float(price) >= float(strike):

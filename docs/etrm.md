@@ -63,7 +63,7 @@ the customer's counterparties, so **keep it out of this repository**.
 | `our_party` | Our side of every deal |
 | `counterparties` | Counterparty symbol → its name in the ETRM |
 | `portfolios` | Portfolio → the ETRM portfolio. `PORTFOLIO/BOOK` wins over `PORTFOLIO` where one book goes elsewhere |
-| `products` | A product's `commodity_reference` → the deal template or trade type to book, and the price index. Peak and off-peak power add `/peak` or `/off-peak` to it, and a product with a `pricing` adds that last: `/average`, `/last-day` or `/penultimate-day`. An option over the counter ends in `/option`, after those, and a physical deal in `/physical`, or `/physical-index` if it is priced against an index |
+| `products` | A product's `commodity_reference` → the deal template or trade type to book, and the price index. Peak and off-peak power add `/peak` or `/off-peak` to it, and a product with a `pricing` adds that last: `/average`, `/last-day` or `/penultimate-day`. An option over the counter ends in `/option`, after those, and a physical deal in `/physical`, or `/physical-index` if it is priced against an index. A basis swap ends in `/basis`, and also needs the other index as `basis_index` |
 | `futures` | Exchange and contract code of each future, such as `NYMEX NG` → the instrument it is booked on. A listed option adds `/option`: `NYMEX LN/option`. Only needed for these |
 | `delivery_points` | Each physical product's `delivery_point` → the ETRM's location. Only needed for these |
 | `units` | `MMBtu`, `MWh`, `MW`, `bbl` → the ETRM's units |
@@ -113,6 +113,12 @@ It receives one JSON object per request, by HTTP `POST` or as a Kafka message ke
 This one is a fixed-for-floating swap. The buyer pays `fixedPrice` and receives `index`. `quantity` is per
 `quantityFrequency` (`Term` for the whole period, `PerMonth`, `PerCalendarDay` or `PerHour`), and `totalQuantity` is
 the whole period. Prices can be negative.
+
+A basis swap has `basisIndex` and `differential` in place of `fixedPrice`: the buyer pays `basisIndex` plus the
+differential and receives `index`.
+
+The dates need not be whole months. A `PerMonth` quantity then counts for part of a month by its days, and
+`totalQuantity` is worked out that way.
 
 Peak and off-peak power also has `settlementPeriods`, and `PerHour` then means each of those hours:
 

@@ -44,6 +44,7 @@ from hgraph_static_admin.portfolio_store import (
 from hgraph_entitlements import get_db_connection, initialize_db, update_user_role
 from hgraph_api.services.credit_rules import credit_rules_from_settings
 from hgraph_api.services.order_engine import (
+    MARKET_RATES_DB,
     ORDER_EVENTS_DB,
     details_from_fields,
     new_order_id,
@@ -52,6 +53,7 @@ from hgraph_api.services.order_engine import (
     sync_permissions,
 )
 from hgraph_oms.engine import OrderEngine
+from hgraph_oms.market_rates import PRICE, MarketRateStore
 from hgraph_oms.model import NewOrder
 
 
@@ -371,6 +373,11 @@ def seed(db_dir: str) -> None:
     update_user_role(conn, "ai-agent", "AI Agent")
     update_user_role(conn, "seed", "Sales")  # enters the sample orders below
     conn.close()
+
+    # A basis swap is worth its index, which its price does not say. Made up, like the rest
+    rates = MarketRateStore(order_db_target(None, db_dir, MARKET_RATES_DB))
+    if not any(rate.name == "Waha Basis" for rate in rates.all()):
+        rates.set(PRICE, "Waha Basis", 2.5, set_by="seed")
 
     # -----------------------------------------------------------------------
     # Sample orders

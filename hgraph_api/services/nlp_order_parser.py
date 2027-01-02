@@ -50,7 +50,6 @@ ORDER_FIELDS = (
     "delivery_period",
     "order_type",
     "portfolio",
-    "book",
 )
 
 _FIELD_SCHEMA = {
@@ -94,10 +93,11 @@ low confidence and explain in notes.
 - counterparty: the other company. When it matches one of the known counterparties given with the \
 request, use that symbol exactly.
 - delivery_period: one month as "January 2027", a quarter as "Q3 2026", or a calendar year as \
-"Cal 2027". Resolve a period with no year to the next occurrence after today's date, which is \
+"Cal 2027". A strip from one month to another is "Feb 2027 to Nov 2027", and any other dates are \
+"12 Feb 2027 to 14 Nov 2027". Resolve a period with no year to the next occurrence after today's date, which is \
 given with the request. If the period fits none of these forms, give it as written.
 - order_type: "Limit" when there is a price, "Market" when the text asks for market or gives none.
-- portfolio and book: only if the text names them.
+- portfolio: only if the text names a portfolio or a book, which are the same thing here.
 - notes: anything a reviewer should know that the fields do not carry, such as an ambiguity you \
 resolved or a condition attached to the order. Null if there is nothing.
 
@@ -113,6 +113,7 @@ def _system_prompt(products: Iterable[ProductSpec]) -> str:
     names = "\n".join(
         f"- {product.name}"
         + (f" ({product.exchange} {product.contract_code} {product.kind}, in lots)" if product.is_listed else "")
+        + (f" (basis swap: its price is a differential to {product.basis_reference})" if product.is_basis_swap else "")
         for product in products
     )
     return f"{_SYSTEM_PROMPT}\n\nKnown products:\n{names}"

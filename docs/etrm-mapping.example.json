@@ -17,7 +17,8 @@
     "ELECTRICITY-PJM-WESTERN HUB-REAL TIME/off-peak": {"template": "OMS POWER OFF-PEAK SWAP", "index": "PJM_WH_RT"},
     "OIL-WTI-NYMEX/average/option": {"template": "OMS OIL AVERAGE PRICE OPTION", "index": "WTI_NYMEX"},
     "NATURAL GAS-HENRY HUB-NYMEX/physical": {"template": "OMS NG PHYSICAL FIXED", "index": "NG_NYMEX"},
-    "NATURAL GAS-HENRY HUB-GAS DAILY/average/physical-index": {"template": "OMS NG PHYSICAL INDEX", "index": "NG_HH_GD"}
+    "NATURAL GAS-HENRY HUB-GAS DAILY/average/physical-index": {"template": "OMS NG PHYSICAL INDEX", "index": "NG_HH_GD"},
+    "NATURAL GAS-WAHA-INSIDE FERC/basis": {"template": "OMS NG BASIS SWAP", "index": "NG_WAHA_IF", "basis_index": "NG_NYMEX"}
   },
   "futures": {
     "NYMEX NG": "NG FUTURE NYMEX",

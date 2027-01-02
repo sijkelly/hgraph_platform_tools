@@ -32,6 +32,7 @@ __all__ = (
     "MonthRow",
     "find_option",
     "as_option",
+    "as_kind",
     "find_differential",
     "as_physical",
     "find_months",
@@ -94,6 +95,27 @@ def as_option(named: Named, products: Iterable[ProductSpec], doubts: list[str]) 
         return [(start, options[0]) for start, _ in named]
     which = f"could be any of {', '.join(options)}" if options else "is not one the desk trades"
     doubts.append(f"An option on {on.name} {which}")
+    return named
+
+
+def as_kind(text: OrderText, named: Named, products: Iterable[ProductSpec]) -> Named:
+    """Take "swap", "basis" and "future" out of the text where they agree with the product named.
+
+    "Future" also turns a swap into the future on the same index, if the desk has exactly one.  A word that does not
+    fit is left in the text, to be reported as not understood.
+    """
+    by_name = {product.name: product for product in products}
+    names = {name for _, name in named}
+    if len(names) != 1:
+        return named
+    on = by_name[next(iter(names))]
+    if on.is_basis_swap:
+        text.take(r"\bbasis(?:\s+swaps?)?\b")
+    if on.kind in ("swap", "basis_swap"):
+        text.take(r"\bswaps?\b")
+    futures = [p.name for p in by_name.values() if p.is_future and p.commodity_reference == on.commodity_reference]
+    if (on.is_future or (on.kind == "swap" and len(futures) == 1)) and text.take(r"\bfutures?\b"):
+        return named if on.is_future else [(start, futures[0]) for start, _ in named]
     return named
 
 
